@@ -31,11 +31,12 @@ highlight repainted regions or [record and replay input](docs/devtools.md#record
 
 ## Build an app
 
-Add Zest to `Cargo.toml` using the path to your checkout.
+Add [`zest-ui`](https://crates.io/crates/zest-ui) to your application's
+`Cargo.toml`. Import the library as `zest`.
 
 ```toml
 [dependencies]
-zest = { path = "../zest", features = ["desktop"] }
+zest = { package = "zest-ui", version = "0.2.0", features = ["desktop"] }
 ```
 
 ```rust
@@ -56,6 +57,12 @@ fn main() -> zest::desktop::Result {
 [System appearance](docs/themes.md#platform-appearance) is optional per window.
 Zest draws its controls using platform colors, fonts and sizing where available.
 Omit `.with_native_theme(true)` to keep your application's theme.
+
+The `desktop` feature includes `widgets` and re-exports
+[`#[derive(Inspect)]`](docs/extras.md#inspecting-data-and-editing-code)
+through the prelude. You can use it without adding a separate dependency.
+See the feature guide for [local builds](docs/reference.md#start-an-app)
+and [upgrading from 0.1](docs/reference.md#upgrading-from-01).
 
 ## Platform examples
 

@@ -17,7 +17,7 @@ bitflags = "2"
 lyon_tessellation.workspace = true
 log = "0.4"
 web-time = "1"
-ab_glyph = "0.2"
+ab_glyph = "0.2.33"
 arabic = "0.2"
 unicode-bidi = "0.3"
 

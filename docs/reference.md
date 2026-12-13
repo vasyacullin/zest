@@ -6,7 +6,14 @@
 
 ## Start an app
 
-This workspace is developed as a path dependency. Set the path to your checkout.
+Use the [published library](https://crates.io/crates/zest-ui) with Rust 1.95 or newer.
+
+```toml
+[dependencies]
+zest = { package = "zest-ui", version = "0.2.0", features = ["desktop"] }
+```
+
+To work against a local checkout, use this dependency instead.
 
 ```toml
 [dependencies]
@@ -42,6 +49,15 @@ See the [frame benchmarks and GPU checks](performance.md) to measure
 redraw, editing, animation, scrolling and the cost of text rendering.
 The [gallery sources](../demos/gallery/src) use the public API throughout.
 
+### Upgrading from 0.1
+
+Update the dependency to `0.2.0` and keep the `zest` import. If you construct
+`WindowOptions` with a struct literal, use `..WindowOptions::new("My app")`
+to fill in the new `native_theme`, `decorations` and `caption_colors` fields.
+Call [`with_native_theme(true)`](themes.md#platform-appearance) to follow the
+system appearance. Exhaustive matches on `gpu::Backend` now need a
+`WebGpu` arm.
+
 ## Choose a feature set
 
 | Facade features | Included |
@@ -67,6 +83,11 @@ The [gallery sources](../demos/gallery/src) use the public API throughout.
 | `extras` | Widgets, command palette, undo history, editable grids, calendar, rich text, plots, toasts, trees, split panes and docking |
 | `desktop,extras` | Desktop runner with the editor extensions used by Material Lab |
 
+The published package also includes the workspace's `zest-immediate` and
+`zest-web` crates as `zest::immediate` and `zest::web`. Enable the `immediate`
+and `web` features respectively. With `widgets`, the prelude exports both
+the `Inspect` trait and the matching derive macro.
+
 `zest::prelude::Ui` is the widget builder. `zest::Ui` is the lower-level
 explicit-key scene builder used by `Scene::update`. The default build has no
 window, renderer, text or layout dependency. High-level API names may still
@@ -84,6 +105,9 @@ cargo run -p zest-quad -- --smoke
 cargo test --workspace --all-features --locked
 cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 ```
+
+The [publishing guide](publishing.md) covers exporting and testing both
+crates.io packages from a Git commit.
 
 The rest of this reference describes the independently usable
 [layout](#retained-flexbox-layout), [semantics](#semantic-inspection),

@@ -54,9 +54,16 @@ cargo build --release --locked -p zest-gallery -p zest-workbench -p zest-adaptiv
 
 ## Создать своё окно
 
-Рядом с каталогом `zest` выполните `cargo new hello-zest` и перейдите в
-`hello-zest`. В уже существующий раздел `[dependencies]` файла `Cargo.toml`
-добавьте строку с путём к библиотеке.
+Выполните `cargo new hello-zest` и перейдите в каталог `hello-zest`.
+В раздел `[dependencies]` файла `Cargo.toml` добавьте
+[`zest-ui` с crates.io](https://crates.io/crates/zest-ui).
+
+```toml
+zest = { package = "zest-ui", version = "0.2.0", features = ["desktop"] }
+```
+
+Для разработки с локальной копией репозитория рядом с `hello-zest`
+используйте вместо этого путь к библиотеке.
 
 ```toml
 zest = { path = "../zest", features = ["desktop"] }

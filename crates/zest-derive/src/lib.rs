@@ -10,6 +10,37 @@ pub fn inspect(input: TokenStream) -> TokenStream {
         .unwrap_or_else(syn::Error::into_compile_error)
         .into()
 }
+
+// proc-macro-crate normalizes both "zest-ui" and "zest_ui" to "zest_ui".
+// Cargo uses our lib name "zest" for the first and an explicit alias for the second.
+fn uses_underscore_alias(manifest: &str) -> bool {
+    fn has_alias(scope: &toml_edit::Item) -> bool {
+        ["dependencies", "dev-dependencies", "build-dependencies"]
+            .into_iter()
+            .filter_map(|section| scope.get(section)?.get("zest_ui"))
+            .any(|dep| {
+                dep.get("package").and_then(|v| v.as_str()) == Some("zest-ui")
+                    || dep.get("workspace").and_then(|v| v.as_bool()) == Some(true)
+            })
+    }
+
+    let Ok(doc) = toml_edit::Document::parse(manifest) else {
+        return false;
+    };
+    has_alias(doc.as_item())
+        || doc
+            .get("target")
+            .and_then(|v| v.as_table())
+            .is_some_and(|targets| targets.iter().any(|(_, scope)| has_alias(scope)))
+}
+
+fn published_lib_name() -> &'static str {
+    let aliased = std::env::var_os("CARGO_MANIFEST_DIR")
+        .and_then(|dir| std::fs::read_to_string(std::path::Path::new(&dir).join("Cargo.toml")).ok())
+        .is_some_and(|s| uses_underscore_alias(&s));
+    if aliased { "zest_ui" } else { "zest" }
+}
+
 fn expand(input: DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
     let name = input.ident;
     let Data::Struct(data) = input.data else {
@@ -22,7 +53,12 @@ fn expand(input: DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
         }
         Ok(FoundCrate::Itself) => quote!(::zest_widgets),
         Err(_) => {
-            let n = match crate_name("zest") {
+            // The published package is zest-ui, but its library target is
+            // named zest. Respect dependency aliases in the consuming crate.
+            let n = match crate_name("zest-ui").or_else(|_| crate_name("zest")) {
+                Ok(FoundCrate::Name(n)) if n == "zest_ui" => {
+                    format_ident!("{}", published_lib_name())
+                }
                 Ok(FoundCrate::Name(n)) => format_ident!("{}", n),
                 _ => format_ident!("zest"),
             };
@@ -81,4 +117,23 @@ fn expand(input: DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
             }
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::uses_underscore_alias;
+
+    #[test]
+    fn published_crate_and_explicit_alias_have_different_imports() {
+        assert!(!uses_underscore_alias("[dependencies]\nzest-ui = '0.2'"));
+        assert!(uses_underscore_alias(
+            "[dependencies]\nzest_ui = { package = 'zest-ui', version = '0.2' }"
+        ));
+        assert!(uses_underscore_alias(
+            "[dev-dependencies]\nzest_ui.workspace = true"
+        ));
+        assert!(uses_underscore_alias(
+            "[target.'cfg(windows)'.dependencies.zest_ui]\npackage = 'zest-ui'"
+        ));
+    }
 }
