@@ -2,10 +2,11 @@ use crate::{RenderError, error};
 use zest_core::geometry::{Logical, Point, Rect, ScaleFactor};
 use zest_paint::{GradientDirection, ImageId, Primitive};
 
-// Five vec4s per instance. The shader expands each into two triangles.
-pub(crate) const INSTANCE_BYTES: usize = 80;
+// Five vec4s and one off-axis displacement per instance.
+pub(crate) const INSTANCE_BYTES: usize = 88;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Draw {
+    pub backdrop: bool,
     pub image: Option<ImageId>,
     pub first: u32,
     pub count: u32,
@@ -65,6 +66,8 @@ pub(crate) fn prepare(
         ];
         (shape, center)
     };
+    use zest_core::geometry::Affine;
+    let mut matrix = Affine::<Logical, Logical>::IDENTITY;
     for (index, primitive) in primitives.enumerate() {
         let relative = |rect: Rect<Logical>, origin: Point<Logical>| {
             let x = (rect.origin.x - origin.x) * dpi;
@@ -74,7 +77,22 @@ pub(crate) fn prepare(
         let mut shape = [0.0; 4];
         let premultiply = |[r, g, b, a]: [f32; 4]| [r * a, g * a, b * a, a];
         let mut extra = [0.0; 4];
-        let (vertices, uv, color, image) = match primitive {
+        let (mut vertices, mut uv, color, image) = match primitive {
+            Primitive::Backdrop {
+                bounds,
+                visible,
+                radius,
+                blur,
+            } => {
+                let center;
+                (shape, center) = box_params(bounds, radius, -8.);
+                extra[0] = blur * dpi as f32;
+                (position(visible), relative(visible, center), [1.; 4], None)
+            }
+            Primitive::Transform(t) => {
+                matrix = t;
+                ([0.; 4], [0.; 4], [0.; 4], None)
+            }
             Primitive::Quad(q) => {
                 q.validate().map_err(|e| error("quad", e))?;
                 (
@@ -207,25 +225,52 @@ pub(crate) fn prepare(
                 )
             }
         };
+        let mut skew = [0.; 2];
+        if matrix != Affine::IDENTITY && !matches!(primitive, Primitive::Transform(_)) {
+            let map = |x: f32, y: f32| {
+                let p = matrix.map(Point::new(
+                    (f64::from(x) + 1.) * f64::from(width) * 0.5 / dpi,
+                    (1. - f64::from(y)) * f64::from(height) * 0.5 / dpi,
+                ));
+                [ndc_x(p.x * dpi), ndc_y(p.y * dpi)]
+            };
+            let [x, y, r, b] = vertices;
+            let a = map(x, y);
+            let d = map(r, b);
+            vertices = [a[0], a[1], d[0], d[1]];
+            if matches!(primitive, Primitive::Triangle(_)) {
+                let c = map(uv[0], uv[1]);
+                uv[0] = c[0];
+                uv[1] = c[1];
+            } else {
+                let top_right = map(r, y);
+                skew = [top_right[0] - d[0], top_right[1] - a[1]];
+            }
+        }
         for value in vertices
             .into_iter()
             .chain(uv)
             .chain(color)
             .chain(shape)
             .chain(extra)
+            .chain(skew)
         {
             if !value.is_finite() {
                 return Err(error("geometry", "coordinates exceed the finite GPU range"));
             }
             bytes.extend_from_slice(&value.to_ne_bytes());
         }
+        let backdrop = matches!(primitive, Primitive::Backdrop { .. });
         if let Some(last) = draws.last_mut()
+            && !last.backdrop
+            && !backdrop
             && (image.is_none() || last.image.is_none() || last.image == image)
         {
             last.image = last.image.or(image);
             last.count += 1;
         } else {
             draws.push(Draw {
+                backdrop,
                 image,
                 first: index as u32,
                 count: 1,
@@ -299,7 +344,7 @@ mod tests {
         assert_eq!(&floats[..4], &[-1.0, 1.0, 0.0, 0.0]);
         assert_eq!(&floats[4..8], &[0.0, 0.0, 1.0, 1.0]);
         assert_eq!(&floats[8..12], &[0.5, 0.25, 0.0, 0.5]);
-        assert_eq!(&floats[12..], &[0.0; 8]);
+        assert_eq!(&floats[12..], &[0.0; 10]);
     }
     #[test]
     fn solids_share_an_image_run_and_texture_changes_preserve_order() {
@@ -320,16 +365,19 @@ mod tests {
             batch.draws,
             [
                 Draw {
+                    backdrop: false,
                     image: Some(id),
                     first: 0,
                     count: 5
                 },
                 Draw {
+                    backdrop: false,
                     image: Some(id2),
                     first: 5,
                     count: 2
                 },
                 Draw {
+                    backdrop: false,
                     image: Some(id),
                     first: 7,
                     count: 1

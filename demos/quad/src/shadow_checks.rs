@@ -53,7 +53,10 @@ pub(super) fn check(renderer: &mut Renderer) -> Result<(), Box<dyn std::error::E
                 (48. * dpi) as u32,
             )?;
             assert_eq!(renderer.last_frame_stats().draw_calls, 1);
-            assert_eq!(renderer.last_frame_stats().uploaded_bytes, 160);
+            assert_eq!(
+                renderer.last_frame_stats().uploaded_bytes,
+                2 * zest::gpu::FrameStats::INSTANCE_BYTES
+            );
             for y in 0..image.height {
                 for x in 0..image.width {
                     let px = (f64::from(x) + 0.5) / dpi;

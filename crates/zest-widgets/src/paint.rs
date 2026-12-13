@@ -142,6 +142,8 @@ fn control(
     let intensity = if active { 0.18 } else { 0.08 * t };
     match &node.visual {
         Visual::Panel {
+            blur,
+            gradient,
             background,
             border,
             width,
@@ -154,7 +156,18 @@ fn control(
                 } else {
                     *background
                 };
-            rect(p, b, color, *radius, *width, *border)?;
+            if *blur != 0. {
+                p.backdrop_blur(b, *radius, *blur)?;
+            }
+            if let Some((top, bottom)) = gradient {
+                p.gradient(
+                    zest_paint::LinearGradient::vertical(b, top.linear(), bottom.linear())
+                        .radius(*radius),
+                )?;
+                rect(p, b, Color::TRANSPARENT, *radius, *width, *border)?;
+            } else {
+                rect(p, b, color, *radius, *width, *border)?;
+            }
             if enabled && id.role().focusable() && intensity > 0.0 {
                 fill(p, b, c.accent.alpha((255.0 * intensity) as u8), *radius)?;
             }
@@ -187,7 +200,7 @@ fn control(
             }
         }
         Visual::Separator(color) => fill(p, b, *color, 0.0)?,
-        Visual::Button(kind, selected, icon) => {
+        Visual::Button(kind, selected, icon, _) => {
             let (fill, edge, foreground) = match kind {
                 ButtonStyle::Primary => (c.accent, Color::TRANSPARENT, c.on_accent),
                 ButtonStyle::Secondary => (c.surface, c.border, c.text),
@@ -196,6 +209,8 @@ fn control(
                 ButtonStyle::Selectable if *selected => (c.selection, Color::TRANSPARENT, c.accent),
                 ButtonStyle::Selectable => (Color::TRANSPARENT, Color::TRANSPARENT, c.muted),
             };
+            let fill = theme.components.button_background.unwrap_or(fill);
+            let foreground = theme.components.button_text.unwrap_or(foreground);
             let (bg, border) = if enabled {
                 ink = foreground;
                 let bg = if fill == Color::TRANSPARENT {
@@ -223,7 +238,12 @@ fn control(
                 icon(
                     p,
                     Bounds::from_xywh(
-                        b.origin.x + 13.0,
+                        b.origin.x
+                            + if node.text.is_none() {
+                                (b.size.width - 18.) * 0.5
+                            } else {
+                                13.
+                            },
                         b.origin.y + b.size.height * 0.5 - 9.0,
                         18.0,
                         18.0,
@@ -327,6 +347,27 @@ fn text(
             }
         }
         crate::text::paint_tiles(p, &text.tiles, origin, scale, color)?;
+        if let Visual::Editor(e) = &node.visual
+            && let Some(syntax) = &e.syntax
+        {
+            for (r, tint) in &syntax.ranges {
+                let sel = zest_text::Selection {
+                    anchor: r.start,
+                    head: r.end,
+                };
+                if let Ok(rects) = text.paragraph.selection_rects(sel) {
+                    for r in rects {
+                        let rect =
+                            Bounds::from_xywh(origin.x + r.x, origin.y + r.y, r.width, r.height);
+                        if let Some(clip) = rect.intersection(&text.clip) {
+                            p.with_clip(clip, |p| {
+                                crate::text::paint_tiles(p, &text.tiles, origin, scale, *tint)
+                            })?;
+                        }
+                    }
+                }
+            }
+        }
         if let Some(e) = edit {
             for r in &e.underlines {
                 fill(
@@ -365,7 +406,11 @@ pub(crate) struct Paint<'a> {
 }
 
 impl Paint<'_> {
-    pub fn draw(self, build: &mut Build) -> Result<DisplayList> {
+    pub fn draw(
+        self,
+        build: &mut Build,
+        mut trace: Option<&mut devtools::PaintRanges>,
+    ) -> Result<DisplayList> {
         let mut animating = false;
         self.motion.retain(|id, _| build.nodes.contains_key(id));
         let list = DisplayList::build(|p| {
@@ -378,16 +423,27 @@ impl Paint<'_> {
             )?;
             // Paint thumbs over their children and underneath later overlays.
             let mut scrolls: Vec<&LayoutBox> = Vec::new();
-            let finish = |p: &mut Painter<'_>, node: &LayoutBox| -> Result<()> {
-                let Some(clip) = node.visible_bounds() else {
+            let finish = |p: &mut Painter<'_>,
+                          node: &LayoutBox,
+                          trace: Option<&mut devtools::PaintRanges>|
+             -> Result<()> {
+                let start = p.primitive_count();
+                let Some(clip) = node.local_visible_bounds() else {
                     return Ok(());
                 };
+                p.set_transform(node.transform)?;
                 for axis in [Axis::Row, Axis::Column] {
                     if let Some(bar) = scrollbar(node, axis) {
-                        p.with_clips(clip, &node.rounded_clips, |p| {
+                        p.with_screen_clips(clip, node.clip, &node.rounded_clips, |p| {
                             draw_scrollbar(p, node, bar, self.input, build.nodes[&node.id].theme)
                         })?;
                     }
+                }
+                p.set_transform(Affine::IDENTITY)?;
+                if let Some(ranges) = trace
+                    && let Some(pair) = ranges.get_mut(&node.id)
+                {
+                    pair[1] = start..p.primitive_count();
                 }
                 Ok(())
             };
@@ -397,24 +453,40 @@ impl Paint<'_> {
                         break;
                     }
                     scrolls.pop();
-                    finish(p, parent)?;
+                    finish(p, parent, trace.as_deref_mut())?;
                 }
+                let start = p.primitive_count();
                 let id = &layout.id;
                 let node = &build.nodes[id];
+                let transformed = layout.transform != Affine::IDENTITY;
+                if transformed {
+                    p.set_transform(layout.transform)?;
+                }
                 // The shadow can still be visible after its panel scrolled
                 // out. Only ancestors clip it, never the panel's own border.
-                if let Visual::Panel {
-                    shadow: Some(shadow),
-                    radius,
-                    ..
-                } = &node.visual
+                let shadow = match &node.visual {
+                    Visual::Panel {
+                        shadow: Some(s),
+                        radius,
+                        ..
+                    } => Some((*radius, *s)),
+                    Visual::Button(_, _, _, Some(s)) => Some((node.theme.radius, *s)),
+                    _ => None,
+                };
+                if let Some((radius, shadow)) = shadow
                     && !layout.bounds.is_empty()
                 {
-                    p.with_clips(layout.clip, layout.ancestor_clips(), |p| {
-                        p.shadow(layout.bounds, *radius, *shadow)
-                    })?;
+                    p.with_screen_clips(
+                        layout.local_clip(),
+                        layout.clip,
+                        layout.ancestor_clips(),
+                        |p| p.shadow(layout.bounds, radius, shadow),
+                    )?;
                 }
-                let Some(clip) = layout.visible_bounds() else {
+                let Some(clip) = layout.local_visible_bounds() else {
+                    if transformed {
+                        p.set_transform(Affine::IDENTITY)?;
+                    }
                     continue;
                 };
                 if layout.scroll.max_offset.x > 0.0 || layout.scroll.max_offset.y > 0.0 {
@@ -448,9 +520,14 @@ impl Paint<'_> {
                     theme: node.theme,
                     scale: self.frame.scale,
                 };
-                p.with_clips(clip, layout.ancestor_clips(), |p| {
+                p.with_screen_clips(clip, layout.clip, layout.ancestor_clips(), |p| {
                     let color = control(p, info, id, node, t)?;
                     if let Some(run) = self.paragraphs.get(id) {
+                        if let Visual::Editor(e) = &node.visual
+                            && let Some(syntax) = &e.syntax
+                        {
+                            syntax.gutter(p, run, layout.bounds, node.theme.colors.muted)?;
+                        }
                         text(p, run, node, color, state.focused())?;
                     }
                     if self.input.keyboard_focus && state.focused() && id.role() != Role::TextField
@@ -475,9 +552,31 @@ impl Paint<'_> {
                     }
                     Ok(())
                 })?;
+                if transformed {
+                    p.set_transform(Affine::IDENTITY)?;
+                }
+                if let Some(ranges) = trace.as_deref_mut() {
+                    ranges.insert(id.clone(), [start..p.primitive_count(), 0..0]);
+                }
             }
             for node in scrolls.into_iter().rev() {
-                finish(p, node)?;
+                finish(p, node, trace.as_deref_mut())?;
+            }
+            for &(b, color) in &build.highlights {
+                if !b.is_empty() {
+                    rect(p, b, color.alpha(24), 0., 2., color)?;
+                }
+            }
+            if let Some(id) = &build.outline
+                && let Some(node) = self.layout.path_to_root(id).next()
+                && let Some(clip) = node.local_visible_bounds()
+            {
+                let color = Color::rgb(0x00a1ff);
+                p.set_transform(node.transform)?;
+                p.with_screen_clips(clip, node.clip, &node.rounded_clips, |p| {
+                    rect(p, node.bounds, color.alpha(24), 0., 2., color)
+                })?;
+                p.set_transform(Affine::IDENTITY)?;
             }
             Ok(())
         })?;

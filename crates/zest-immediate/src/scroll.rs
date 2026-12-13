@@ -52,6 +52,7 @@ impl Ui {
             },
         );
         if !p.child {
+            s.last = p.parent_item;
             s.clips = std::mem::take(&mut p.clips);
         }
         drop(s);

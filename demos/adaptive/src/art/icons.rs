@@ -83,9 +83,14 @@ pub fn outline(p: &mut Painter<'_>, b: Bounds, c: Color) -> Result<(), PaintErro
         ],
     )
 }
-pub fn bookmark(p: &mut Painter<'_>, b: Bounds, _: Color) -> Result<(), PaintError> {
+pub fn bookmark(p: &mut Painter<'_>, b: Bounds, foreground: Color) -> Result<(), PaintError> {
     let at = points(b);
-    let gold = ink(0xad551f);
+    let [r, g, blue, _] = foreground.linear();
+    let gold = ink(if 0.2126 * r + 0.7152 * g + 0.0722 * blue > 0.5 {
+        0xffbb73
+    } else {
+        0xad551f
+    });
     p.quad(Quad {
         bounds: Rect::new(
             at(3., 1.),
@@ -99,15 +104,16 @@ pub fn bookmark(p: &mut Painter<'_>, b: Bounds, _: Color) -> Result<(), PaintErr
     Ok(())
 }
 pub fn marker(ui: &mut Ui<'_>) {
-    icon(ui, 18., |p, b| {
+    let palette = ui.theme().colors;
+    icon(ui, 18., move |p, b| {
         let at = points(b);
-        let color = ink(0x2e6557);
+        let color = palette.accent.linear();
         p.circle(at(10., 7.), 6.2, color)?;
         p.triangle(Triangle::new(
             [at(3.7, 9.5), at(10., 19.5), at(16.3, 9.5)],
             color,
         ))?;
-        p.circle(at(10., 7.), 2.5, Color::WHITE.linear())
+        p.circle(at(10., 7.), 2.5, palette.on_accent.linear())
     });
 }
 pub fn brand(ui: &mut Ui<'_>) {

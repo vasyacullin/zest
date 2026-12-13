@@ -17,17 +17,22 @@ pub fn measure(text: &str, wrap: f32) -> V {
     })
 }
 
+/// Встроенная гарнитура для интерфейса и внешних систем отрисовки текста.
+pub static DEFAULT_FONT_BYTES: &[u8] = include_bytes!("../../../assets/fonts/NotoSans.ttf");
+
 pub struct Font {
     faces: Vec<FontArc>,
     widths: RefCell<HashMap<char, (usize, f32)>>,
+    rtl_labels: RefCell<HashMap<String, Rc<str>>>,
 }
 impl Default for Font {
     fn default() -> Self {
-        let base = FontArc::try_from_slice(include_bytes!("../../../assets/fonts/NotoSans.ttf"))
+        let base = FontArc::try_from_slice(DEFAULT_FONT_BYTES)
             .expect("Некорректный встроенный шрифт ZEST");
         Self {
             faces: vec![base],
             widths: RefCell::default(),
+            rtl_labels: RefCell::default(),
         }
     }
 }
@@ -39,9 +44,19 @@ impl Font {
         else {
             return false;
         };
+        self.add_face(face);
+        true
+    }
+    pub(crate) fn load_bytes(&mut self, bytes: &'static [u8]) -> bool {
+        let Ok(face) = FontArc::try_from_slice(bytes) else {
+            return false;
+        };
+        self.add_face(face);
+        true
+    }
+    fn add_face(&mut self, face: FontArc) {
         self.faces.insert(self.faces.len() - 1, face);
         self.widths.get_mut().clear();
-        true
     }
     fn metrics(&self, c: char) -> (usize, f32) {
         if let Some(&value) = self.widths.borrow().get(&c) {
@@ -61,6 +76,33 @@ impl Font {
         let [x, y] = self.layout(text.as_ref(), size, wrap, |_, _| {});
         [x.min(max), y]
     }
+    // Меняется только последовательность глифов. Строки ввода и поиска остаются логическими.
+    fn visual_label(&self, text: &str) -> Option<Rc<str>> {
+        if text.is_ascii() || !text.chars().any(|c| matches!(c, '\u{0600}'..='\u{06ff}')) {
+            return None;
+        }
+        if let Some(label) = self.rtl_labels.borrow().get(text) {
+            return Some(label.clone());
+        }
+        let shaped = arabic::reshape(text, arabic::Direction::Logical);
+        let mut result = String::with_capacity(shaped.len());
+        for (index, line) in shaped.split('\n').enumerate() {
+            if index > 0 {
+                result.push('\n');
+            }
+            let bidi = unicode_bidi::ParagraphBidiInfo::new(line, None);
+            result.push_str(&bidi.reorder_line(0..line.len()));
+        }
+        let label: Rc<str> = Rc::from(result);
+        if text.len() <= 1024 {
+            let mut cache = self.rtl_labels.borrow_mut();
+            if cache.len() >= 512 {
+                cache.clear();
+            }
+            cache.insert(text.to_owned(), label.clone());
+        }
+        Some(label)
+    }
     pub(crate) fn layout(
         &self,
         text: &str,
@@ -70,7 +112,8 @@ impl Font {
     ) -> V {
         let mut pos = [0., 0.];
         let mut w = 0f32;
-        for c in text.chars() {
+        let label = self.visual_label(text);
+        for c in label.as_deref().unwrap_or(text).chars() {
             if c == '\r' {
                 continue;
             }

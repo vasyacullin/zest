@@ -14,6 +14,9 @@ pub struct FrameRenderer {
     atlas: TextAtlas,
 }
 impl FrameRenderer {
+    pub fn profile_gpu(&mut self, enable: bool) -> bool {
+        self.gpu.profile_gpu(enable)
+    }
     pub fn new(gpu: Renderer) -> Self {
         Self::with_text_atlas_budget(gpu, 4 * PAGE_BYTES)
     }
@@ -25,6 +28,36 @@ impl FrameRenderer {
             atlas: TextAtlas::new(bytes),
             textures: HashMap::new(),
         }
+    }
+    /// Reconstruct live atlas slots from the frame most recently rendered.
+    /// Retired slots are transparent. No GPU readback or stale texture handles.
+    pub fn atlas_pages(&self, frame: &Frame) -> Vec<zest_widgets::ImageData> {
+        use crate::atlas::SIDE;
+        self.atlas
+            .ids()
+            .map(|id| {
+                let mut bytes = vec![0; PAGE_BYTES as usize];
+                for (key, binding) in &self.textures {
+                    if let Binding::Slot {
+                        page,
+                        origin: [x, y],
+                        size: [w, h],
+                    } = *binding
+                        && page == id
+                        && let Some(texture) = frame.texture(*key)
+                    {
+                        let stride = w as usize * 4;
+                        for row in 0..h as usize {
+                            let at = ((y as usize + row) * SIDE as usize + x as usize) * 4;
+                            bytes[at..at + stride].copy_from_slice(
+                                &texture.rgba8()[row * stride..(row + 1) * stride],
+                            );
+                        }
+                    }
+                }
+                zest_widgets::ImageData::from_rgba8(SIDE, SIDE, bytes).unwrap()
+            })
+            .collect()
     }
     pub fn text_atlas_stats(&self) -> TextAtlasStats {
         self.atlas.stats()

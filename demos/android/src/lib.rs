@@ -34,6 +34,7 @@ fn android_main(app: AndroidApp) {
 fn run(app: AndroidApp, activity: android::Activity) -> android::Result {
     let mut journal = Journal::new()?;
     let mut options = WindowOptions::new("Полевой дневник");
+    options.native_theme = cfg!(feature = "native-theme");
     options.renderer.sample_count = 4;
     android::run(app, activity, options, context(), |ui| journal.ui(ui))
 }

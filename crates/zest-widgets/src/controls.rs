@@ -111,7 +111,11 @@ impl Widget for Label {
         text.wrap = self.wrap;
         text.ellipsis = self.ellipsis;
         text.align = self.align;
-        text.color = self.color;
+        text.color = self.color.or(if self.heading {
+            ui.theme.components.heading_text
+        } else {
+            ui.theme.components.label_text
+        });
         let style = Style {
             grow: if self.grow { 1.0 } else { 0.0 },
             shrink: if self.grow || self.ellipsis { 1.0 } else { 0.0 },
@@ -139,6 +143,11 @@ pub type Icon =
 #[derive(Clone, Debug)]
 #[must_use]
 pub struct Button {
+    bg: Option<Color>,
+    radius: Option<f32>,
+    padding: Option<f32>,
+    shadow: Option<zest_paint::Shadow>,
+    transition: Option<u64>,
     icon: Option<Icon>,
     text: String,
     style: ButtonStyle,
@@ -150,9 +159,34 @@ pub struct Button {
     semantics: SemanticProperties,
 }
 impl Button {
+    pub fn bg(mut self, color: Color) -> Self {
+        self.bg = Some(color);
+        self
+    }
+    pub fn rounded(mut self, radius: f32) -> Self {
+        self.radius = Some(radius);
+        self
+    }
+    pub fn padding(mut self, px: f32) -> Self {
+        self.padding = Some(px);
+        self
+    }
+    pub fn shadow(mut self, shadow: zest_paint::Shadow) -> Self {
+        self.shadow = Some(shadow);
+        self
+    }
+    pub fn transition(mut self, ms: u64) -> Self {
+        self.transition = Some(ms);
+        self
+    }
     pub fn new(text: impl Into<String>) -> Self {
         Self {
             text: text.into(),
+            bg: None,
+            radius: None,
+            padding: None,
+            shadow: None,
+            transition: None,
             style: ButtonStyle::Secondary,
             icon: None,
             selected: false,
@@ -224,7 +258,23 @@ impl Widget for Button {
             properties = properties.value(Value::Selected(self.selected));
         }
         ui.semantics(&response.id, properties);
-        let mut style = control(self.height.unwrap_or(ui.theme.control_height), 14.0);
+        let mut theme = ui.theme;
+        let c = theme.components;
+        theme.components.button_background = self.bg.or(c.button_background);
+        theme.radius = self.radius.or(c.button_radius).unwrap_or(theme.radius);
+        if let Some(ms) = self.transition
+            && !theme.transition.is_zero()
+        {
+            theme.transition = std::time::Duration::from_millis(ms);
+        }
+        let mut style = control(self.height.unwrap_or(theme.control_height), 14.0);
+        if let Some(pad) = self.padding.or(c.button_padding) {
+            style.padding = Edges::all(pad);
+            if self.height.is_none() {
+                style.height =
+                    Length::Px(theme.control_height.max(theme.body.size * 1.4 + 2. * pad));
+            }
+        }
         if let Some(width) = self.width {
             style.width = Length::Px(width);
         }
@@ -232,7 +282,13 @@ impl Widget for Button {
             style.grow = 1.0;
             style.shrink = 1.0;
         }
-        if self.icon.is_some() {
+        let icon_only = self.icon.is_some() && self.text.is_empty();
+        if icon_only {
+            if self.width.is_none() && !self.grow {
+                style.width = style.height;
+            }
+            style.padding = Edges::all(0.0);
+        } else if self.icon.is_some() {
             style.padding.left = 42.0;
         }
         let font = Font::new(ui.theme.body.size, if selectable { 550 } else { 620 });
@@ -241,9 +297,10 @@ impl Widget for Button {
         ui.install(
             &response.id,
             style,
-            Visual::Button(self.style, self.selected, self.icon),
-            Some(text),
+            Visual::Button(self.style, self.selected, self.icon, self.shadow),
+            (!icon_only).then_some(text),
         );
+        ui.build.nodes.get_mut(&response.id).unwrap().theme = theme;
         response
     }
 }

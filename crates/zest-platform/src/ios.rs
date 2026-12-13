@@ -1,5 +1,6 @@
 //! Single-window iOS host. Call [run] on the main thread, before UIKit starts.
 //! The event loop creates its Metal surface when the application resumes.
+mod controls;
 pub use crate::{FrameRenderer, Result, WindowOptions, run_with as run};
 use objc2::{MainThreadMarker, available};
 use objc2_foundation::{NSData, NSString};
@@ -9,6 +10,23 @@ use winit::window::Window;
 use zest_widgets::Edges;
 
 const TEXT_TYPE: &str = "public.utf8-plain-text";
+
+#[allow(deprecated)]
+pub(crate) fn appearance() -> Option<winit::window::Theme> {
+    use objc2_ui_kit::{UIColor, UITraitCollection, UITraitEnvironment, UIUserInterfaceStyle};
+    use winit::window::Theme;
+    let window = UIApplication::sharedApplication(MainThreadMarker::new()?).keyWindow()?;
+    let background = UIColor::systemBackgroundColor();
+    let actual = background.resolvedColorWithTraitCollection(&window.traitCollection());
+    let dark = UITraitCollection::traitCollectionWithUserInterfaceStyle(UIUserInterfaceStyle::Dark);
+    Some(
+        if actual == background.resolvedColorWithTraitCollection(&dark) {
+            Theme::Dark
+        } else {
+            Theme::Light
+        },
+    )
+}
 
 pub(crate) fn copy(text: &str) -> bool {
     let Some(_) = MainThreadMarker::new() else {
@@ -69,6 +87,7 @@ pub(crate) fn insets(window: &Window) -> Edges {
 
 #[derive(Default)]
 pub(crate) struct Keyboard {
+    pub(crate) controls: controls::Controls,
     check_until: Option<Instant>,
 }
 

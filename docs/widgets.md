@@ -766,3 +766,91 @@ the intermediate MSAA target and reusable draw buffers. It releases idle upload
 storage without waiting for the GPU. It leaves host polling and application
 textures alone. A retained snapshot or bundle remains valid and can keep
 its own resources alive.
+
+## Grid and styled controls
+
+Flexbox panels and CSS Grid panels can be nested. Supply static slices of
+`Track::Px`, `Track::Percent` (a fraction), `Track::Fr` or `Track::Auto`.
+Grid lines start at 1. Zero means automatic placement. A span counts tracks.
+
+```rust
+use zest::prelude::*;
+
+let mut ctx = Context::new();
+ctx.frame(FrameInput::new(680., 400.), |ui| {
+    let grid = Panel::grid(&[Track::Px(180.), Track::Fr(1.)],
+                           &[Track::Auto, Track::Auto]).gap(12.);
+    ui.panel(grid, |ui| {
+        ui.panel(Panel::column().cell(1, 1).span(2, 1), |ui| {
+            ui.heading("Document");
+        });
+        ui.label("Actions");
+        let save = Button::new("Save").primary()
+            .bg(Color::rgb(0x0067c0)).rounded(12.).padding(16.)
+            .shadow(Shadow::medium()).transition(150);
+        if ui.add(save).clicked() {
+            ui.request_repaint();
+        }
+    });
+})?;
+# Ok::<(), UiError>(())
+```
+
+`transition` accepts milliseconds and honors a theme with motion disabled.
+[Component defaults](themes.md) also apply to the standard button helpers.
+
+## Panels, images and effects
+
+Use `Panel::gradient(top, bottom)` for a vertical fill. A glass panel samples
+earlier content in the same render target, then applies a translucent tint.
+Draw the content behind it first. Blur introduces extra work on the GPU.
+
+```rust
+use zest::prelude::*;
+
+let mut ctx = Context::new();
+ctx.frame(FrameInput::new(560., 300.), |ui| {
+    let colors = ui.theme().colors;
+    ui.panel(Panel::column().height(200.).padding(32.)
+        .gradient(colors.accent, colors.raised), |ui| {
+        ui.panel(Panel::row().radius(10.).padding(12.)
+            .glass(9., colors.surface.alpha(160)).rotate(-0.04).scale(0.95), |ui| {
+            ui.label("Rotated content");
+        });
+    });
+})?;
+# Ok::<(), UiError>(())
+```
+
+Transforms preserve the original layout footprint. Angles are in radians.
+The layout snapshot accounts for nested transforms during picking and
+clipping. Use `ui.transformed(widget, affine)` for a single widget.
+
+With the optional `images` feature, decode PNG, JPEG, WebP or a UTF-8 SVG
+with `ImageData::decode(bytes)`. `ImageData::load(path)` reads a file.
+Use `ImageData::from_svg(bytes, scale)` to rasterize at a chosen resolution.
+External file references are disabled. The maximum side is 16,384 pixels
+and the total output is limited to 33,554,432 pixels. Keep the result
+outside the UI closure so it can reuse a texture across frames.
+
+See [developer tools](devtools.md) for custom WESL materials and profiling.
+
+## Window chrome and desktop services
+
+Leave `WindowOptions::decorations` enabled for the platform frame.
+`caption_colors` accepts a background and foreground on Windows.
+For a custom title bar, set `options.decorations = false` and call
+`ui.title_bar("Document")` in a full-width panel. Drag the title to move
+the window, double-click it to toggle maximization, or right-click it on
+Windows to open the system menu. On Windows and Linux drag the edges or
+corners of an undecorated window to resize it. The caption buttons have
+accessible names.
+
+The optional `shell` feature exposes `zest::desktop::shell`. Create
+`shell::menu_channel(ctx.repaint_signal())` once before handling menus.
+On the event-loop thread, call `shell::tray(tooltip, &image, &items)` with
+unique string ID and label pairs. Keep the returned handle alive. Drain
+`receiver.try_iter()` in the view and dispatch by `event.id()`.
+`shell::menu` also exposes a standalone native menu. Availability depends
+on the host desktop. `shell::notify(title, body)` requests a notification.
+The OS controls permission and delivery. See the [Studio example](../demos/gallery/examples/studio.rs).

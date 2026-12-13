@@ -1,6 +1,8 @@
 //! A frozen header and a virtual body. The application keeps its own sorted or
 //! filtered order. Only the key and cell callbacks for mounted rows are needed.
 use zest_widgets::prelude::*;
+mod grid;
+pub use grid::DataGrid;
 
 #[derive(Clone, Debug)]
 #[must_use]

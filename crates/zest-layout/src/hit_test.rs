@@ -7,7 +7,7 @@ impl LayoutSnapshot {
     /// the same layering. Minimum edges belong to a box, maximum edges do not.
     /// The predicate selects interactive/enabled IDs; containers can be excluded.
     /// Uses this immutable snapshot only: compute current geometry before input.
-    /// Includes all rectangular and rounded clips. Transforms are not supported.
+    /// Includes all rectangular and rounded clips. Transforms are inverted before local hit testing.
     pub fn hit_test(
         &self,
         point: Point<Logical>,
@@ -45,6 +45,7 @@ mod tests {
             viewport,
             boxes: vec![
                 LayoutBox {
+                    transform: Affine::IDENTITY,
                     id: a.clone(),
                     bounds: bounds[0],
                     rounded_clips: Arc::from([]),
@@ -54,6 +55,7 @@ mod tests {
                     clip: Rect::from_xywh(0.0, 0.0, viewport.width, viewport.height),
                 },
                 LayoutBox {
+                    transform: Affine::IDENTITY,
                     id: b.clone(),
                     bounds: bounds[1],
                     rounded_clips: Arc::from([]),

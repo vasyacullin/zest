@@ -50,23 +50,29 @@ impl Contact {
 
     // Measure both the changing distance and the moving midpoint. Continuing
     // with one finger should pan without starting a new press or click.
-    fn measure(&self) -> (Point<Logical>, f64) {
-        let a = self.last;
+    fn measure(&self, layout: &LayoutSnapshot) -> (Point<Logical>, f64) {
+        let local = |p| {
+            self.target
+                .as_ref()
+                .map_or(p, |target| layout.local_point(target.id(), p))
+        };
+        let a = local(self.last);
         let Some((_, b)) = self.second else {
             return (a, 1.);
         };
+        let b = local(b);
         let center = Point::new(a.x.midpoint(b.x), a.y.midpoint(b.y));
         (center, (a.x - b.x).hypot(a.y - b.y).max(1.))
     }
 
-    fn transform(&mut self, id: u64, p: Point<Logical>) -> Option<Action> {
-        let (from, before) = self.measure();
+    fn transform(&mut self, layout: &LayoutSnapshot, id: u64, p: Point<Logical>) -> Option<Action> {
+        let (from, before) = self.measure(layout);
         if self.id == id {
             self.last = p;
         } else {
             self.second = Some((id, p));
         }
-        let (to, after) = self.measure();
+        let (to, after) = self.measure(layout);
         let factor = after / before;
         (factor.is_finite() && factor > 0. && (from != to || factor != 1.))
             .then_some(Action::Transform { from, to, factor })
@@ -86,7 +92,14 @@ impl Contact {
             return Mode::Pending;
         }
         let target = self.target.as_ref().map(SemanticTarget::id);
-        let slide = dx > dy && target.is_some_and(|t| t.role() == Role::Slider);
+        let slide = target.is_some_and(|t| {
+            if t.role() != Role::Slider {
+                return false;
+            }
+            let from = layout.local_point(t, self.start);
+            let to = layout.local_point(t, p);
+            (to.x - from.x).abs() > (to.y - from.y).abs()
+        });
         if !tap && !slide {
             return Mode::Pan;
         }
@@ -216,7 +229,7 @@ impl Input {
                 changed |= self.move_pointer(scene, layout, p);
             }
             Mode::Transform => {
-                if let Some(action) = contact.transform(id, p)
+                if let Some(action) = contact.transform(layout, id, p)
                     && let Some(target) = &contact.target
                     && target.input_allowed(scene)
                     && self.views.contains(target.id())

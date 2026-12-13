@@ -13,6 +13,9 @@ pub struct Shadow {
 }
 
 impl Shadow {
+    pub const fn medium() -> Self {
+        Self::new(12., [0., 0., 0., 0.24]).offset(0., 4.)
+    }
     pub const fn new(blur_radius: f32, color: [f32; 4]) -> Self {
         Self {
             offset: Point::new(0., 0.),

@@ -25,10 +25,7 @@ pub fn context() -> Context {
     t.body = Font::new(15., 490);
     t.caption = Font::new(13.5, 500);
     t.heading = Font::new(24., 750);
-    ctx.root = Panel::row()
-        .align(Align::Stretch)
-        .fill()
-        .background(t.colors.surface);
+    ctx.root = Panel::row().align(Align::Stretch).fill();
     ctx
 }
 
@@ -118,7 +115,7 @@ impl Journal {
             };
             ui.panel_with(
                 "browser",
-                panel.background(ui.theme().colors.background),
+                panel.scroll().background(ui.theme().colors.background),
                 |ui, _| {
                     ui.enabled(self.draft.is_none(), |ui| self.list(ui, wide));
                 },
@@ -141,7 +138,13 @@ impl Journal {
                 ui.viewport().width as f32
             };
             let inset = (width * 0.063).clamp(16., 64.);
-            ui.panel_with("page", Panel::column().width(0.).grow(), |ui, _| {
+            // Read the live palette after the host has applied system appearance.
+            let page = Panel::column()
+                .width(0.)
+                .grow()
+                .scroll()
+                .background(ui.theme().colors.surface);
+            ui.panel_with("page", page, |ui, _| {
                 if let Some(draft) = &mut self.draft {
                     match draft.ui(ui, inset, &self.art) {
                         Intent::Keep => return,
@@ -165,9 +168,16 @@ impl Journal {
             0.
         };
         let show_error = self.browser.query_rejected;
-        let filters = if show_error { 150. } else { 124. };
+        let theme = ui.theme();
+        let filters = theme.control_height * 2.
+            + 28.
+            + if show_error {
+                (theme.caption.size * 1.4 + 8.).max(26.)
+            } else {
+                0.
+            };
         let top = bar + cover + filters;
-        let footer = 76.;
+        let footer = theme.control_height.max(52.) + 24.;
         if bar > 0. {
             ui.panel(
                 Panel::row().height(bar).padding_xy(20., 0.).gap(12.),
@@ -219,10 +229,21 @@ impl Journal {
                     );
                 }
                 ui.panel(Panel::row().gap(2.), |ui| {
+                    // Keep both counts legible with the system text scale.
+                    let separator = if theme.body.size > 16. {
+                        " · "
+                    } else {
+                        "  ·  "
+                    };
                     for (flag, label) in [
-                        (false, format!("Все  ·  {}", self.entries.len())),
-                        (true, format!("Избранное  ·  {favorites}")),
+                        (false, format!("Все{separator}{}", self.entries.len())),
+                        (true, format!("Избранное{separator}{favorites}")),
                     ] {
+                        let label = if flag && theme.body.size > 20. {
+                            "Избранное".to_owned()
+                        } else {
+                            label
+                        };
                         let tab = ui.add_keyed(
                             flag,
                             Button::new(label)
@@ -232,6 +253,7 @@ impl Journal {
                                     "Все записи"
                                 })
                                 .selected(b.favorites == flag)
+                                .padding(4.)
                                 .align(Align::Center)
                                 .width(0.)
                                 .grow(),
@@ -254,7 +276,9 @@ impl Journal {
                 (!b.favorites || e.favorite) && e.matches(&query)
             })
             .collect();
-        let room = (height - top - footer).max(1.);
+        // When the landscape keyboard occupies most of the screen, allow
+        // the whole column to scroll instead of collapsing the list to 1 px.
+        let room = (height - top - footer).max(78.);
         let mut clicked = None;
         if ids.is_empty() {
             ui.panel(
@@ -339,7 +363,7 @@ impl Journal {
                                     );
                                 });
                                 if e.favorite {
-                                    art::icon(ui, 16., |p, r| art::bookmark(p, r, Color::WHITE));
+                                    art::icon(ui, 16., move |p, r| art::bookmark(p, r, c.text));
                                 }
                             },
                         );
@@ -368,7 +392,7 @@ impl Journal {
                     Button::new("Новая запись")
                         .icon(art::plus)
                         .primary()
-                        .height(52.)
+                        .height(footer - 24.)
                         .align(Align::Center),
                 )
                 .clicked()
@@ -428,74 +452,73 @@ impl Journal {
             self.browser.focus_row = true;
             ui.request_repaint();
         }
-        ui.panel_with(
-            format!("note-{}", self.selected),
-            Panel::column().height(0.).grow().scroll(),
-            |ui, _| {
-                let short = ui.viewport().height < 460.;
-                if !short {
-                    let height = (width * 0.41)
-                        .clamp(160., (ui.viewport().height as f32 * 0.38).clamp(160., 370.));
-                    self.art.cover(ui, entry.cover, height);
-                }
-                ui.panel(
-                    Panel::column()
-                        .padding_xy(
-                            inset,
-                            if short {
-                                6.
-                            } else if width >= 540. {
-                                28.
-                            } else {
-                                21.
-                            },
-                        )
-                        .gap(9.),
-                    |ui| {
-                        if !wide {
-                            ui.caption(entry.date);
-                        }
-                        ui.add(Label::new(&entry.title).heading().font(Font::new(
-                            if short {
-                                26.
-                            } else {
-                                (width * 0.06).clamp(28., 40.)
-                            },
-                            780,
-                        )));
-                        if !entry.place.is_empty() {
-                            ui.panel(Panel::row().gap(6.), |ui| {
-                                art::marker(ui);
-                                ui.add(
-                                    Label::new(&entry.place)
-                                        .font(Font::new(15., 610))
-                                        .color(c.accent)
-                                        .grow(),
-                                );
-                            });
-                        }
-                        if !entry.note.is_empty() {
-                            ui.panel(
-                                Panel::column().edges(Edges {
-                                    top: 12.,
-                                    ..Default::default()
-                                }),
-                                |ui| {
-                                    ui.add(
-                                        Label::new(&entry.note)
-                                            .font(Font::new(
-                                                if width >= 540. { 18. } else { 16. },
-                                                440,
-                                            ))
-                                            .color(Color::rgb(0x314a43)),
-                                    );
-                                },
+        let article = if ui.viewport().height < 220. {
+            // Scroll the header, note and actions together on a short viewport.
+            Panel::column()
+        } else {
+            Panel::column().height(0.).grow().scroll()
+        };
+        ui.panel_with(format!("note-{}", self.selected), article, |ui, _| {
+            let short = ui.viewport().height < 460.;
+            if !short {
+                let height = (width * 0.41)
+                    .clamp(160., (ui.viewport().height as f32 * 0.38).clamp(160., 370.));
+                self.art.cover(ui, entry.cover, height);
+            }
+            ui.panel(
+                Panel::column()
+                    .padding_xy(
+                        inset,
+                        if short {
+                            6.
+                        } else if width >= 540. {
+                            28.
+                        } else {
+                            21.
+                        },
+                    )
+                    .gap(9.),
+                |ui| {
+                    if !wide {
+                        ui.caption(entry.date);
+                    }
+                    ui.add(Label::new(&entry.title).heading().font(Font::new(
+                        if short {
+                            26.
+                        } else {
+                            (width * 0.06).clamp(28., 40.)
+                        },
+                        780,
+                    )));
+                    if !entry.place.is_empty() {
+                        ui.panel(Panel::row().gap(6.), |ui| {
+                            art::marker(ui);
+                            ui.add(
+                                Label::new(&entry.place)
+                                    .font(Font::new(15., 610))
+                                    .color(c.accent)
+                                    .grow(),
                             );
-                        }
-                    },
-                );
-            },
-        );
+                        });
+                    }
+                    if !entry.note.is_empty() {
+                        ui.panel(
+                            Panel::column().edges(Edges {
+                                top: 12.,
+                                ..Default::default()
+                            }),
+                            |ui| {
+                                ui.add(
+                                    Label::new(&entry.note)
+                                        .font(Font::new(if width >= 540. { 18. } else { 16. }, 440))
+                                        .color(c.text),
+                                );
+                            },
+                        );
+                    }
+                },
+            );
+        });
         ui.separator();
         let remaining = self.copied_until.saturating_sub(ui.time());
         if !remaining.is_zero() {

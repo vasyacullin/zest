@@ -18,23 +18,37 @@ accesskit_winit = { workspace = true, optional = true }
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 arboard.workspace = true
+sysinfo = { version = "=0.33.1", default-features = false, features = ["system"] }
+notify-rust = { version = "=4.19.0", optional = true }
+tray-icon = { version = "=0.26.1", default-features = false, features = ["ksni"], optional = true }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows = { version = "=0.62.2", features = ["UI_ViewManagement"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["std", "NSColor", "NSColorSpace", "NSFont", "objc2-core-foundation"] }
 
 [target.'cfg(target_os = "ios")'.dependencies]
 objc2 = "=0.6.5"
 objc2-foundation = { version = "=0.3.2", default-features = false, features = ["std", "NSData", "NSString"] }
 objc2-ui-kit = { version = "=0.3.2", default-features = false, features = [
-    "std", "objc2-core-foundation", "UIApplication", "UIResponder", "UIWindow",
-    "UIView", "UIKeyboardLayoutGuide", "UITrackingLayoutGuide", "UILayoutGuide", "UIPasteboard",
+    "std", "objc2-core-foundation", "UIApplication", "UIResponder", "UIWindow", "UITraitCollection", "UIInterface",
+    "UIView", "UIAccessibility", "UIAccessibilityConstants", "UIControl", "UIButton", "UILabel", "UITextView", "UIScrollView", "UIFont", "UIColor", "UITextInput", "UITextInputTraits", "UIKeyboardLayoutGuide", "UITrackingLayoutGuide", "UILayoutGuide", "UIPasteboard",
 ] }
 
 [target.'cfg(target_os = "android")'.dependencies]
 winit = { workspace = true, features = ["android-native-activity"] }
 jni = "=0.22.4"
+serde_json.workspace = true
+serde.workspace = true
 
 [features]
+shell = ["dep:notify-rust", "dep:tray-icon"]
 accessibility = ["dep:accesskit", "dep:accesskit_winit"]
 
 [dev-dependencies]
+serde_json.workspace = true
+serde.workspace = true
 accesskit_consumer.workspace = true
 
 [lints]

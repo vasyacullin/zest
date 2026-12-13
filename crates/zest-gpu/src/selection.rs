@@ -9,6 +9,7 @@ pub enum Backend {
     Dx12,
     Vulkan,
     Metal,
+    WebGpu,
 }
 impl fmt::Display for Backend {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -17,6 +18,7 @@ impl fmt::Display for Backend {
             Self::Dx12 => "dx12",
             Self::Vulkan => "vulkan",
             Self::Metal => "metal",
+            Self::WebGpu => "webgpu",
         })
     }
 }
@@ -28,9 +30,10 @@ impl FromStr for Backend {
             "dx12" => Ok(Self::Dx12),
             "vulkan" => Ok(Self::Vulkan),
             "metal" => Ok(Self::Metal),
+            "webgpu" => Ok(Self::WebGpu),
             _ => Err(error(
                 "backend",
-                format!("unknown choice {value:?}; expected auto, dx12, vulkan or metal"),
+                format!("unknown choice {value:?}; expected auto, dx12, vulkan, metal or webgpu"),
             )),
         }
     }
@@ -52,9 +55,17 @@ pub(crate) fn compiled_backends() -> &'static [Backend] {
     {
         &[Backend::Metal]
     }
-    #[cfg(all(not(target_os = "windows"), not(target_vendor = "apple")))]
+    #[cfg(all(
+        not(target_os = "windows"),
+        not(target_vendor = "apple"),
+        not(target_arch = "wasm32")
+    ))]
     {
         &[Backend::Vulkan]
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        &[Backend::WebGpu]
     }
 }
 
@@ -188,7 +199,13 @@ mod tests {
         assert_eq!(compiled_backends(), WINDOWS);
         #[cfg(target_vendor = "apple")]
         assert_eq!(compiled_backends(), [Backend::Metal]);
-        #[cfg(all(not(target_os = "windows"), not(target_vendor = "apple")))]
+        #[cfg(all(
+            not(target_os = "windows"),
+            not(target_vendor = "apple"),
+            not(target_arch = "wasm32")
+        ))]
         assert_eq!(compiled_backends(), [Backend::Vulkan]);
+        #[cfg(target_arch = "wasm32")]
+        assert_eq!(compiled_backends(), [Backend::WebGpu]);
     }
 }

@@ -206,7 +206,9 @@ fn bar_at<'a>(
         [Axis::Column, Axis::Row]
             .into_iter()
             .filter_map(|axis| scrollbar(node, axis))
-            .find(|bar| bar.track().contains(point) && scene.input_allowed(&node.id))
+            .find(|bar| {
+                bar.track().contains(node.local_point(point)) && scene.input_allowed(&node.id)
+            })
             .map(|bar| (node, bar))
     })
 }
@@ -350,7 +352,8 @@ impl Input {
         let mut changed = self.hover(scene, layout);
         if let Some((id, axis, grab)) = &self.bar_drag {
             if let Some(node) = layout.boxes().iter().find(|n| &n.id == id)
-                && let Some(offset) = scrollbar(node, *axis).and_then(|b| b.drag_offset(p, *grab))
+                && let Some(offset) =
+                    scrollbar(node, *axis).and_then(|b| b.drag_offset(node.local_point(p), *grab))
             {
                 self.offsets
                     .insert(id.clone(), with_axis(node, *axis, offset));
@@ -362,7 +365,7 @@ impl Input {
                 Role::Slider | Role::TextField | Role::InteractiveCanvas | Role::Tab
             )
         {
-            self.action(&id, Action::Drag(p));
+            self.action(&id, Action::Drag(layout.local_point(&id, p)));
             changed = true;
         }
         changed
@@ -446,13 +449,15 @@ impl Input {
         let mut rest = delta;
         let mut moved = false;
         if let Some(editor) = self.editors.get_mut(target)
-            && let Some((next, remaining)) = editor.consume(delta)
+            && let Some(node) = layout.path_to_root(target).next()
+            && let Some(inverse) = node.transform.inverse()
+            && let Some((next, remaining)) = editor.consume(inverse.map_vector(delta))
             && next != editor.offset
         {
             let used = Point::new(next.x - editor.offset.x, next.y - editor.offset.y);
             editor.offset = next;
             self.action(target, Action::Scroll(used));
-            rest = remaining;
+            rest = node.transform.map_vector(remaining);
             moved = true;
         }
         if (rest.x != 0.0 || rest.y != 0.0)
@@ -614,6 +619,7 @@ impl Input {
                 self.hover(scene, layout);
                 if let Some((node, bar)) = bar_at(layout, scene, position) {
                     self.activation.cancel(scene);
+                    let position = node.local_point(position);
                     if let Some(grab) = bar.grab_offset(position) {
                         self.bar_drag = Some((node.id.clone(), bar.axis(), grab));
                     } else if let Some(part) = bar.hit_test(position) {
@@ -627,7 +633,10 @@ impl Input {
                 self.keyboard_focus = false;
                 if let Some(id) = self.hovered.clone() {
                     scene.focus(&id);
-                    self.action(&id, Action::Press(position, modifiers, clicks));
+                    self.action(
+                        &id,
+                        Action::Press(layout.local_point(&id, position), modifiers, clicks),
+                    );
                 } else if scene.modal_root().is_none() {
                     scene.clear_focus();
                 }
@@ -645,7 +654,7 @@ impl Input {
                 let changed = self.hover(scene, layout);
                 let captured = self.activation.captured().cloned();
                 if let (Some(id), Some(position)) = (&captured, self.pointer) {
-                    self.action(id, Action::Release(position));
+                    self.action(id, Action::Release(layout.local_point(id, position)));
                 }
                 let result = self
                     .activation
@@ -693,6 +702,7 @@ impl Input {
                 if !self.views.contains(&id) || self.captured().is_some_and(|held| held != &id) {
                     return false;
                 }
+                let position = layout.local_point(&id, position);
                 self.action(
                     &id,
                     Action::Transform {
@@ -756,6 +766,13 @@ impl Context {
     /// frame before the next geometry-dependent event. Plain moves over an idle
     /// widget and ignored events do not require a redraw.
     pub fn handle_event(&mut self, event: Event) -> bool {
+        if self.inspector.event(&event, self.layout.snapshot()) {
+            return true;
+        }
+        self.dispatch_input(event)
+    }
+
+    pub(crate) fn dispatch_input(&mut self, event: Event) -> bool {
         let Some(layout) = self.layout.snapshot() else {
             return false;
         };
@@ -877,6 +894,55 @@ impl Context {
         true
     }
 
+    /// Apply a replacement from a UTF-16 editor without splitting a surrogate
+    /// pair. The editor still enforces the text buffer's grapheme boundaries.
+    pub fn native_edit_utf16(
+        &mut self,
+        target: &SemanticTarget,
+        text: String,
+        anchor: usize,
+        head: usize,
+    ) -> bool {
+        fn byte(text: &str, offset: usize) -> Option<usize> {
+            let mut n = 0;
+            for (i, c) in text.char_indices() {
+                if n == offset {
+                    return Some(i);
+                }
+                n += c.len_utf16();
+            }
+            (n == offset).then_some(text.len())
+        }
+        let (Some(anchor), Some(head)) = (byte(&text, anchor), byte(&text, head)) else {
+            return false;
+        };
+        self.native_edit(target, text, Selection { anchor, head })
+    }
+
+    /// Apply a native editor update and its selection together. The selection
+    /// is validated against the new text again when the editor processes it.
+    pub fn native_edit(
+        &mut self,
+        target: &SemanticTarget,
+        text: String,
+        selection: Selection,
+    ) -> bool {
+        if !selection.is_valid_for(&text) || self.composing() {
+            return false;
+        }
+        if self
+            .editor_snapshot(target.id())
+            .is_some_and(|e| e.text() == text)
+        {
+            return self.select_text(target, selection);
+        }
+        if !self.replace_text(target, text.clone()) {
+            return false;
+        }
+        self.input
+            .action(target.id(), Action::SelectText(text, selection));
+        true
+    }
     /// Focus a field and queue a directional selection in committed UTF-8 bytes.
     /// Endpoints must be grapheme boundaries in the last completed frame.
     /// If text changes before delivery the editor rejects the stale request.

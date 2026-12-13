@@ -4,8 +4,8 @@ use std::{
     collections::{HashMap, HashSet},
     hash::{DefaultHasher, Hash, Hasher},
     rc::Rc,
-    time::Instant,
 };
+use web_time::Instant;
 use zest_text::TextBuffer;
 
 pub trait ClipboardBackend {
@@ -57,6 +57,10 @@ impl Context {
     }
     pub fn load_font(&mut self, path: &str) -> bool {
         Rc::get_mut(&mut self.ui.font).is_some_and(|f| f.load(path))
+    }
+    /// Добавляет встроенный шрифт без обращения к файловой системе.
+    pub fn load_font_bytes(&mut self, bytes: &'static [u8]) -> bool {
+        Rc::get_mut(&mut self.ui.font).is_some_and(|font| font.load_bytes(bytes))
     }
     pub fn font_atlas(&self, size: f32) -> Atlas {
         let mut atlas = Atlas::default();

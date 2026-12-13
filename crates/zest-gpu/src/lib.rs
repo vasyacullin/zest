@@ -13,6 +13,11 @@ use zest_paint::{DisplayList, ImageId, Primitive};
 #[cfg(feature = "widgets")]
 mod atlas;
 mod backend;
+#[cfg(feature = "shaders")]
+mod material;
+pub use backend::profiler::GpuTimings;
+#[cfg(feature = "shaders")]
+pub use material::Material;
 #[cfg(feature = "widgets")]
 mod frame;
 #[cfg(feature = "widgets")]
@@ -61,10 +66,15 @@ pub struct FrameStats {
     pub draw_calls: u32,
     /// Instance bytes for this render/capture; excludes separate image uploads.
     pub uploaded_bytes: u64,
-    /// Separate rounded clipping data. Zero for rectangular clips.
+    /// Separate mask data for rounded and transformed clipping.
     pub clip_bytes: u64,
     /// Capacity in bytes of the selected slot, retained until growth or drop.
     pub vertex_capacity: u64,
+}
+
+impl FrameStats {
+    /// GPU upload stride of a single primitive in this renderer version.
+    pub const INSTANCE_BYTES: u64 = batch::INSTANCE_BYTES as u64;
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -141,6 +151,14 @@ pub struct Renderer {
 }
 
 impl Renderer {
+    /// Returns whether timestamp queries are enabled on this device.
+    pub fn profile_gpu(&mut self, enable: bool) -> bool {
+        let device = self.device().clone();
+        self.inner.profiler.enable(&device, enable)
+    }
+    pub fn gpu_timings(&self) -> Option<GpuTimings> {
+        self.inner.profiler.latest()
+    }
     /// Key caches of pipelines and registered images by this ID. It survives
     /// a surface resize, and changes on recreation, including device recovery.
     pub fn id(&self) -> RendererId {

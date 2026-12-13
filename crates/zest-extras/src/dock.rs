@@ -3,11 +3,14 @@
 use crate::{Side, SplitPane, split::sized};
 use std::{collections::BTreeMap, fmt};
 use zest_widgets::prelude::*;
+mod persistence;
 mod view;
-pub use view::DockResponse;
+pub use view::{DockResponse, DockWindows};
 
 /// A handle local to one [Dock]. IDs of removed panes are not reused.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
 pub struct PaneId(u64);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -41,13 +44,13 @@ impl fmt::Display for DockError {
 }
 impl std::error::Error for DockError {}
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 struct Group<T> {
     tabs: Vec<T>,
     active: usize,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 enum Layout {
     Pane(PaneId),
     Split {

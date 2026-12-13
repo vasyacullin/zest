@@ -28,6 +28,24 @@ Each run warms up for 24 frames, then measures 200. `--smoke` uses 2 warmup
 frames and 14 measured frames for CI. It checks cache behavior, focus, text
 input, scroll offsets, scene size and layout reuse. There is no timing gate.
 
+### Repeating the comparison without background builds
+
+On Windows, first build the benchmark and copy the path of the printed
+`frames-*.exe`. Run the [measurement script](../crates/zest-widgets/benches/quiet.ps1)
+with that executable after the build finishes.
+
+```powershell
+cargo bench --locked -p zest-widgets --bench frames --no-run
+.\crates\zest-widgets\benches\quiet.ps1 -Executable "<path to frames.exe>" -MaxWaitSeconds 1200
+```
+
+The script waits for Cargo, compiler and linker processes to exit. It checks
+again after a quiet interval, samples activity every 100 ms during each
+trial and discards trials that overlap a detected build. It runs the cache
+off, on, on, off, off, on and reports the median of three values for each
+percentile in milliseconds. A timeout invalidates the incomplete series.
+The script never pauses or interrupts another process.
+
 ### Example results
 
 On Windows x86-64 with an Intel Core i7-6950X, the High Performance power plan
@@ -50,7 +68,7 @@ three corresponding percentiles. The order was off, on, on, off, off, on.
 
 The machine also ran background builds. The cache reduced the typical cost
 of editing and jumping through this list. Scroll p95 and p99 increased in
-this sample. Repeat on an idle machine before estimating frame budgets.
+this sample. See the [repeat measurement](#scroll-without-background-builds) below.
 
 The work counters were identical across runs for each setting. Redraw and
 Animate reused layout and all text pixels. Edit and Scroll each shaped and
@@ -60,7 +78,42 @@ glyph requests during Jump, 30,792 hit the mask cache. The masks used
 short labels share many glyphs. Large fonts and varied scripts can yield
 different hit rates. See [memory management](widgets.md#memory-pressure).
 
+### Scroll without background builds
+
+On 2026-12-13, two series on the same Windows i7-6950X setup used Rust
+1.100.1 and the High Performance power plan. Both used one optimized
+`frames` executable. The [script](../crates/zest-widgets/benches/quiet.ps1)
+discarded one trial in the first series when another build started. All
+12 accepted trials ran without detected build activity. Each row summarizes
+three runs of 200 measured frames after 24 warmup frames. Times are in
+milliseconds. The last three columns are medians of the per-run percentiles.
+
+| Series | Cache | Individual p95 values | p50 | p95 | p99 |
+| --- | --- | --- | ---: | ---: | ---: |
+| 1 | Off | 0.417, 0.396, 0.395 | 0.379 | 0.396 | 0.424 |
+| 1 | On | 0.347, 0.333, 0.329 | 0.311 | 0.333 | 0.350 |
+| 2 | Off | 0.397, 0.402, 0.395 | 0.379 | 0.397 | 0.421 |
+| 2 | On | 0.330, 0.334, 0.342 | 0.311 | 0.334 | 0.360 |
+
+The cache reduced scroll p95 by about 16% in both series. Each frame still
+shaped and rasterized one new label. With caching, 2,192 of 2,200 glyph
+requests per run hit the mask cache. The earlier slowdown did not recur,
+so the scrolling code was left unchanged. These results apply to this
+list and font configuration. They do not establish what caused the
+earlier spike.
+
 ## GPU checks
+
+Run the hardware tests explicitly. These cover nested clipping under
+rotation, translated controls, blur, atlas previews, custom WESL images and
+timestamp readback. See [profiling](devtools.md#reading-the-graphs) for
+the meaning of each timing and the limits of the GPU percentage.
+
+```sh
+cargo test --locked -p zest-gpu --all-features --test effects --test material --test profile -- --ignored --nocapture
+```
+
+Run the interactive examples in smoke mode with
 
 ```sh
 cargo run -p zest-gallery --locked -- --smoke

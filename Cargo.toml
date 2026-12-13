@@ -1,9 +1,10 @@
 [workspace]
 members = [
+    "crates/zest-derive",
     "crates/zest-web", "crates/zest-immediate",
     "crates/zest-core", "crates/zest-paint", "crates/zest-gpu", "crates/zest-text",
     "crates/zest-layout", "crates/zest-widgets", "crates/zest-platform", "crates/zest-extras",
-    "demos/headless", "demos/quad", "demos/text", "demos/layout", "demos/layout-text",
+    "demos/webgpu", "demos/headless", "demos/quad", "demos/text", "demos/layout", "demos/layout-text",
     "demos/common", "demos/gallery", "demos/workbench", "demos/adaptive", "demos/android",
 ]
 exclude = ["examples"]
@@ -27,7 +28,7 @@ zest-widgets = { path = "crates/zest-widgets" }
 zest-extras = { path = "crates/zest-extras" }
 zest-platform = { path = "crates/zest-platform" }
 zest-demo = { path = "demos/common" }
-taffy = { version = "=0.15.1", default-features = false, features = ["std", "taffy_tree", "flexbox"] }
+taffy = { version = "=0.15.1", default-features = false, features = ["std", "taffy_tree", "flexbox", "grid"] }
 unicode-segmentation = "=1.13.3"
 naga = { version = "=30.0.1", features = ["wgsl-in"] }
 wesl = "=0.4.0"
@@ -68,6 +69,7 @@ zest-platform = { workspace = true, optional = true }
 [features]
 default = []
 gpu = ["dep:zest-gpu"]
+shaders = ["gpu", "widgets", "zest-gpu/shaders"]
 text = ["dep:zest-text"]
 text-raster = ["text", "zest-text/raster"]
 layout = ["dep:zest-layout"]
@@ -75,8 +77,11 @@ paths = ["zest-paint/paths", "zest-widgets?/paths"]
 layout-text = ["layout", "text-raster", "zest-layout/text"]
 widgets = ["dep:zest-widgets", "layout-text", "zest-gpu?/widgets"]
 theme-files = ["widgets", "zest-widgets/theme-files"]
+images = ["widgets", "zest-widgets/images"]
 extras = ["widgets", "dep:zest-extras"]
+dialogs = ["extras", "zest-extras/dialogs"]
 desktop = ["widgets", "gpu", "dep:zest-platform"]
+shell = ["desktop", "zest-platform/shell"]
 android = ["widgets", "gpu", "dep:zest-platform"]
 ios = ["widgets", "gpu", "dep:zest-platform"]
 accessibility = ["desktop", "zest-platform/accessibility"]

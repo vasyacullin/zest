@@ -6,10 +6,23 @@ mod background;
 mod canvas;
 mod color_picker;
 mod context;
+mod devtools;
+pub use devtools::{Inspector, PerformanceSample, Recording};
+mod code;
 mod controls;
+pub use code::CodeEditor;
+#[cfg(feature = "images")]
+mod decode;
 mod editor;
 mod image;
+#[cfg(feature = "theme-files")]
+mod theme_editor;
+#[cfg(feature = "theme-files")]
+pub use theme_editor::ThemeEditor;
 mod input;
+mod inspect;
+pub use inspect::Inspect;
+pub use zest_derive::Inspect;
 mod list;
 mod motion;
 mod paint;
@@ -36,20 +49,19 @@ pub use motion::Transition;
 pub use popup::{ComboBox, MenuItem};
 pub use shortcut::Shortcut;
 pub use text::CanvasText;
-pub use theme::{Color, Font, Palette, Theme};
+pub use theme::{Color, Components, Font, Palette, Theme};
 #[cfg(feature = "theme-files")]
 pub use theme_file::{ThemeError, ThemeWatcher};
-pub use ui::{CanvasInfo, Panel, Response, Ui, Widget};
+pub use ui::{CanvasInfo, Panel, Response, Ui, Widget, WindowCommands};
 pub use zest_core::geometry::{
     Affine, Canvas, CanvasTransform, Logical, Point, Rect, ScaleFactor, Size,
 };
 pub use zest_core::{WidgetId, WidgetState};
-pub use zest_layout::{Align, Axis, Edges, Justify, Length, Style};
+pub use zest_layout::{
+    Align, Axis, Edges, Grid, GridCell, Justify, LayoutBox, LayoutSnapshot, Length, Style, Track,
+};
 
 pub mod prelude {
-    pub use crate::Cursor;
-    #[cfg(feature = "theme-files")]
-    pub use crate::ThemeWatcher;
     pub use crate::{
         Affine, Align, Axis, Button, ButtonStyle, Canvas, CanvasInfo, CanvasProjection, CanvasText,
         CanvasTransform, CanvasView, Color, ColorPicker, Context, Edges, Event, Font, Frame,
@@ -62,6 +74,9 @@ pub mod prelude {
         AsyncResource, ComboBox, ListAnchor, ListRange, LoadState, MenuItem, RepaintSignal,
         Shortcut,
     };
+    pub use crate::{CodeEditor, Cursor, Grid, GridCell, Inspect, Track};
+    #[cfg(feature = "theme-files")]
+    pub use crate::{ThemeEditor, ThemeWatcher};
     pub use zest_core::semantics::{SemanticProperties, SemanticRole, SemanticValue};
     #[cfg(feature = "paths")]
     pub use zest_paint::path::PathMesh;

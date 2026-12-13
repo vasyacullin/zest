@@ -7,7 +7,7 @@ use zest_paint::{Image, Uv};
 use zest_widgets::{ImageFilter, Texture};
 mod rgba;
 
-const SIDE: u32 = 512;
+pub(crate) const SIDE: u32 = 512;
 pub(crate) const PAGE_BYTES: u64 = SIDE as u64 * SIDE as u64 * 4;
 
 /// The current UI's automatic text atlas, excluding standalone textures and
@@ -121,6 +121,9 @@ pub(crate) struct TextAtlas {
 }
 
 impl TextAtlas {
+    pub(crate) fn ids(&self) -> impl Iterator<Item = ImageId> + '_ {
+        self.pages.iter().map(|p| p.id)
+    }
     pub fn new(bytes: u64) -> Self {
         Self {
             pages: Vec::new(),

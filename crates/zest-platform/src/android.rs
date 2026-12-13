@@ -37,11 +37,30 @@ pub(crate) struct Platform {
     insets: Arc<Insets>,
     settle: Instant,
     api: i32,
+    bridge: Option<crate::mobile::Bridge>,
+    sent: String,
+    sequence: u64,
 }
 
 impl Platform {
     pub fn new(app: AndroidApp, activity: Activity) -> Self {
+        let native = java(|env| {
+            let class = env.get_object_class(activity.as_obj())?;
+            let name = env
+                .call_method(
+                    &class,
+                    jni_str!("getName"),
+                    jni_sig!("()Ljava/lang/String;"),
+                    &[],
+                )?
+                .l()?;
+            Ok(env.as_cast::<JString>(&name)?.try_to_string(env)? == "org.zestui.ZestActivity")
+        })
+        .unwrap_or(false);
         Self {
+            bridge: native.then(crate::mobile::Bridge::default),
+            sent: String::new(),
+            sequence: 0,
             app,
             activity: Arc::new(activity),
             insets: Arc::default(),
@@ -58,6 +77,179 @@ impl Platform {
             top,
             right,
             bottom,
+        }
+    }
+
+    pub fn native(&self) -> bool {
+        self.bridge.is_some()
+    }
+
+    pub fn theme(&self) -> zest_widgets::Theme {
+        use winit::platform::android::activity::ndk::configuration::UiModeNight;
+        use zest_widgets::Color;
+        // The NativeActivity configuration snapshot can lag a Java
+        // onConfigurationChanged callback. Read appearance and type scale
+        // from the same live Resources instance.
+        let (dark, scale) = java(|env| {
+            let resources = env
+                .call_method(
+                    self.activity.as_obj(),
+                    jni_str!("getResources"),
+                    jni_sig!("()Landroid/content/res/Resources;"),
+                    &[],
+                )?
+                .l()?;
+            let config = env
+                .call_method(
+                    &resources,
+                    jni_str!("getConfiguration"),
+                    jni_sig!("()Landroid/content/res/Configuration;"),
+                    &[],
+                )?
+                .l()?;
+            let scale = env
+                .get_field(&config, jni_str!("fontScale"), jni_sig!("F"))?
+                .f()?;
+            let mode = env
+                .get_field(&config, jni_str!("uiMode"), jni_sig!("I"))?
+                .i()?;
+            // Configuration.UI_MODE_NIGHT_MASK and UI_MODE_NIGHT_YES.
+            Ok((mode & 0x30 == 0x20, scale))
+        })
+        .unwrap_or_else(|| {
+            (
+                matches!(self.app.config().ui_mode_night(), UiModeNight::Yes),
+                1.,
+            )
+        });
+        let mut theme = crate::native::native_theme(dark);
+        theme.body.size *= scale.clamp(0.5, 3.);
+        if self.native() {
+            java(|env| {
+                env.call_method(
+                    self.activity.as_obj(),
+                    jni_str!("zestSystemBars"),
+                    jni_sig!("(Z)V"),
+                    &[JValue::Bool(dark)],
+                )?
+                .v()
+            });
+        }
+        if self.api >= 31 {
+            let color = |field, default| {
+                java(|env| {
+                    let resource = env
+                        .get_static_field(jni_str!("android/R$color"), field, jni_sig!("I"))?
+                        .i()?;
+                    let value = env
+                        .call_method(
+                            self.activity.as_obj(),
+                            jni_str!("getColor"),
+                            jni_sig!("(I)I"),
+                            &[JValue::Int(resource)],
+                        )?
+                        .i()?;
+                    Ok(Color::rgb(value as u32))
+                })
+                .unwrap_or(default)
+            };
+            let c = &mut theme.colors;
+            c.accent = color(
+                if dark {
+                    jni_str!("system_accent1_200")
+                } else {
+                    jni_str!("system_accent1_600")
+                },
+                c.accent,
+            );
+            c.background = color(
+                if dark {
+                    jni_str!("system_neutral1_900")
+                } else {
+                    jni_str!("system_neutral1_50")
+                },
+                c.background,
+            );
+            c.surface = color(
+                if dark {
+                    jni_str!("system_neutral1_800")
+                } else {
+                    jni_str!("system_neutral1_10")
+                },
+                c.surface,
+            );
+            c.text = color(
+                if dark {
+                    jni_str!("system_neutral1_100")
+                } else {
+                    jni_str!("system_neutral1_900")
+                },
+                c.text,
+            );
+        }
+        crate::native::finish(&mut theme);
+        theme
+    }
+    pub fn poll_actions(&mut self, ctx: &mut zest_widgets::Context, native_theme: bool) -> bool {
+        let Some(bridge) = self.bridge.as_ref() else {
+            return false;
+        };
+        let Some(data) = java(|env| {
+            let result = env
+                .call_method(
+                    self.activity.as_obj(),
+                    jni_str!("zestPoll"),
+                    jni_sig!("()Ljava/lang/String;"),
+                    &[],
+                )?
+                .l()?;
+            if result.is_null() {
+                return Ok(None);
+            }
+            Ok(Some(env.as_cast::<JString>(&result)?.try_to_string(env)?))
+        })
+        .flatten() else {
+            return false;
+        };
+        let Ok(events) = serde_json::from_str::<Vec<crate::mobile::Action>>(&data) else {
+            return false;
+        };
+        for e in events {
+            self.sequence = self.sequence.max(e.seq);
+            if native_theme && e.kind == "appearance" {
+                crate::native::apply(ctx, self.theme(), false);
+            } else {
+                bridge.apply(ctx, e);
+            }
+        }
+        self.sent.clear();
+        true
+    }
+    pub fn publish(&mut self, ctx: &zest_widgets::Context, scale: f64) {
+        let Some(bridge) = self.bridge.as_mut() else {
+            return;
+        };
+        let Ok(data) = serde_json::to_string(
+            &serde_json::json!({"seq":self.sequence,"items":bridge.snapshot(ctx,scale)}),
+        ) else {
+            return;
+        };
+        if self.sent == data {
+            return;
+        }
+        if java(|env| {
+            let json = env.new_string(&data)?;
+            env.call_method(
+                self.activity.as_obj(),
+                jni_str!("zestPublish"),
+                jni_sig!("(Ljava/lang/String;)V"),
+                &[JValue::Object(&json)],
+            )?
+            .v()
+        })
+        .is_some()
+        {
+            self.sent = data;
         }
     }
 

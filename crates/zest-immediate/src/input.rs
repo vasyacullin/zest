@@ -1,9 +1,6 @@
 use super::*;
-use std::{
-    cell::Cell,
-    collections::HashSet,
-    time::{Duration, Instant},
-};
+use std::{cell::Cell, collections::HashSet};
+use web_time::{Duration, Instant};
 pub use winit::event::MouseButton;
 use winit::{
     event::{Ime, MouseScrollDelta, WindowEvent},

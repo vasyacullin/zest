@@ -8,6 +8,11 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+zest-derive = { path = "../zest-derive" }
+rustc_lexer = "=0.1.0"
+image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg", "webp"], optional = true }
+resvg = { version = "=0.47.0", default-features = false, features = ["text", "raster-images"], optional = true }
+tempfile = { version = "3", optional = true }
 zest-core.workspace = true
 zest-paint.workspace = true
 zest-text = { workspace = true, features = ["raster"] }
@@ -19,7 +24,8 @@ serde_json = { workspace = true, optional = true }
 [features]
 default = ["default-fonts"]
 default-fonts = []
-theme-files = ["dep:serde", "dep:serde_json"]
+theme-files = ["dep:serde", "dep:serde_json", "dep:tempfile"]
+images = ["dep:image", "dep:resvg"]
 paths = ["zest-paint/paths"]
 
 [lints]

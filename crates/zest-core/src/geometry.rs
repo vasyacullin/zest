@@ -129,11 +129,30 @@ impl<Space> Rect<Space> {
 pub struct RoundedClip {
     pub bounds: Rect<Logical>,
     pub radius: f32,
+    /// Map the original shape to the window, including ancestor transforms.
+    pub transform: Affine<Logical, Logical>,
 }
 
 impl RoundedClip {
     pub const fn new(bounds: Rect<Logical>, radius: f32) -> Self {
-        Self { bounds, radius }
+        Self {
+            bounds,
+            radius,
+            transform: Affine::IDENTITY,
+        }
+    }
+
+    pub fn transformed(mut self, transform: Affine<Logical, Logical>) -> Self {
+        self.transform = self.transform.then(transform);
+        self
+    }
+
+    pub fn extent(self) -> Rect<Logical> {
+        if self.transform == Affine::IDENTITY {
+            self.bounds
+        } else {
+            self.transform.map_rect(self.bounds)
+        }
     }
 
     pub fn effective_radius(self) -> f64 {
@@ -145,6 +164,13 @@ impl RoundedClip {
 
     /// Inherits the rectangle's half-open edges. Invalid radii reject all hits.
     pub fn contains(self, point: Point<Logical>) -> bool {
+        let point = if self.transform == Affine::IDENTITY {
+            point
+        } else if let Some(inverse) = self.transform.inverse() {
+            inverse.map(point)
+        } else {
+            return false;
+        };
         let b = self.bounds;
         if !b.contains(point) || !self.radius.is_finite() || self.radius < 0.0 {
             return false;

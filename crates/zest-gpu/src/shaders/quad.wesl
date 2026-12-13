@@ -32,7 +32,8 @@ fn vs_main(
     @location(1) uv: vec4<f32>,
     @location(2) color: vec4<f32>,
     @location(3) shape: vec4<f32>,
-    @location(4) extra: vec4<f32>
+    @location(4) extra: vec4<f32>,
+    @location(5) skew: vec2<f32>
 ) -> VertexOut {
     let corners = array<vec2<f32>, 6>(
         vec2(0.0, 0.0), vec2(0.0, 1.0), vec2(1.0, 0.0),
@@ -40,7 +41,7 @@ fn vs_main(
     );
     let corner = corners[index];
     var result: VertexOut;
-    result.position = vec4(mix(rect.xy, rect.zw, corner), 0.0, 1.0);
+    result.position = vec4(mix(rect.xy, rect.zw, corner) + (corner.x - corner.y) * skew, 0.0, 1.0);
     if shape.w == TRIANGLE {
         // A path uses the first triangle, followed by a degenerate one.
         let points = array<vec2<f32>, 3>(rect.xy, rect.zw, uv.xy);
@@ -58,6 +59,21 @@ fn shade(input: VertexOut) -> vec4<f32> {
     // Shape coordinates are in physical pixels relative to the *unclipped*
     // primitive. One pixel of coverage smoothing is independent of window DPI.
     let shape = input.shape;
+    if shape.w == -8.0f {
+        let pixel = 1.0 / vec2<f32>(textureDimensions(image_texture));
+        var blurred = vec4(0.0);
+        var total = 0.0;
+        for (var i = -4; i <= 4; i++) {
+            for (var j = -4; j <= 4; j++) {
+                let delta = vec2(f32(i), f32(j));
+                let weight = exp(-dot(delta, delta) * 0.14);
+                let uv = (input.position.xy + delta * input.extra.x * 0.25) * pixel;
+                blurred += weight * textureSampleLevel(image_texture, image_sampler, uv, 0.0);
+                total += weight;
+            }
+        }
+        return (blurred / total) * rounded_box(input.uv, shape.xy, shape.z, 0.0).x;
+    }
     if shape.w == IMAGE {
         let texel = textureSampleLevel(image_texture, image_sampler, input.uv, 0.0);
         return vec4(texel.rgb * select(texel.a, 1.0, shape.x > 0.5) * input.color.rgb, texel.a * input.color.a);

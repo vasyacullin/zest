@@ -7,6 +7,9 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+native-theme = []
+
 [lib]
 crate-type = ["cdylib"]
 
@@ -32,7 +35,7 @@ theme = "@style/Journal"
 
 [package.metadata.android.application.activity]
 exported = true
-config_changes = "orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|keyboard|density|uiMode"
+config_changes = "orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|keyboard|density|uiMode|fontScale"
 
 [lints.rust]
 unsafe_code = "deny"

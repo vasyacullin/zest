@@ -1,3 +1,12 @@
+## Mobile accessibility
+
+The [Android activity](android.md) projects Zest's active semantic scope
+onto native controls for TalkBack. Text input uses an Android editor with
+IME composition and selection handles. The [experimental iOS host](ios.md)
+uses UIKit for editing and VoiceOver. Both bridges use UTF-16 selection
+offsets and retain widget identities across updates. Give each field a
+stable key and a descriptive accessible name.
+
 ## Desktop accessibility
 
 Enable `accessibility` on `zest` to include the desktop runner and

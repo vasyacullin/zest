@@ -23,6 +23,32 @@ use zest_gpu::{RenderError, RenderStatus, Renderer, RendererOptions};
 use zest_text::Selection;
 use zest_widgets::prelude::*;
 
+#[cfg(any(target_os = "windows", target_os = "linux"))]
+fn resize_edge(
+    point: Point<Logical>,
+    size: Size<Logical>,
+) -> Option<winit::window::ResizeDirection> {
+    use winit::window::ResizeDirection::*;
+    if !Rect::from_xywh(0., 0., size.width, size.height).contains(point) {
+        return None;
+    }
+    let x = point.x < 5.;
+    let y = point.y < 5.;
+    let right = point.x >= size.width - 5.;
+    let bottom = point.y >= size.height - 5.;
+    match (x, right, y, bottom) {
+        (true, _, true, _) => Some(NorthWest),
+        (_, true, true, _) => Some(NorthEast),
+        (true, _, _, true) => Some(SouthWest),
+        (_, true, _, true) => Some(SouthEast),
+        (true, _, _, _) => Some(West),
+        (_, true, _, _) => Some(East),
+        (_, _, true, _) => Some(North),
+        (_, _, _, true) => Some(South),
+        _ => None,
+    }
+}
+
 fn surface_size(window: &Window) -> PhysicalSize<u32> {
     #[cfg(target_os = "ios")]
     return window.outer_size();
@@ -32,6 +58,14 @@ fn surface_size(window: &Window) -> PhysicalSize<u32> {
 
 #[derive(Clone, Debug)]
 pub struct WindowOptions {
+    /// Follow the system appearance and prefer the platform UI font.
+    /// Defaults to false, leaving the application's theme untouched.
+    pub native_theme: bool,
+    /// Keep the platform title bar and frame. For a client-side title bar,
+    /// disable this and build one with [Ui::title_bar].
+    pub decorations: bool,
+    /// Native Windows caption background and foreground.
+    pub caption_colors: Option<(Color, Color)>,
     pub title: String,
     /// Native window icon. The Windows host also uses it in the taskbar.
     /// Platforms with application-wide icons use their bundle or launcher.
@@ -41,8 +75,16 @@ pub struct WindowOptions {
     pub renderer: RendererOptions,
 }
 impl WindowOptions {
+    pub fn with_native_theme(mut self, enabled: bool) -> Self {
+        self.native_theme = enabled;
+        self
+    }
+
     pub fn new(title: impl Into<String>) -> Self {
         Self {
+            native_theme: false,
+            decorations: true,
+            caption_colors: None,
             title: title.into(),
             icon: None,
             size: Size::new(960.0, 680.0),
@@ -80,6 +122,8 @@ pub struct DesktopWindow<'a> {
     repaint: Option<Instant>,
     ime: bool,
     occluded: bool,
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    metrics: Option<crate::native::Metrics>,
 }
 
 type WindowView<'a> = dyn FnMut(&mut Ui<'_>, &mut FrameRenderer) -> Result + 'a;
@@ -122,6 +166,8 @@ impl<'a> DesktopWindow<'a> {
             repaint: None,
             ime: false,
             occluded: false,
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            metrics: None,
         }
     }
 
@@ -139,12 +185,20 @@ impl<'a> DesktopWindow<'a> {
             let options = &self.options;
             let mut attrs = attrs
                 .with_title(&options.title)
+                .with_decorations(options.decorations)
                 .with_window_icon(options.icon.clone())
                 .with_inner_size(LogicalSize::new(options.size.width, options.size.height));
             #[cfg(target_os = "windows")]
             {
                 use winit::platform::windows::WindowAttributesExtWindows;
                 attrs = attrs.with_taskbar_icon(options.icon.clone());
+                if let Some((bg, fg)) = options.caption_colors {
+                    let convert =
+                        |Color([r, g, b, _])| winit::platform::windows::Color::from_rgb(r, g, b);
+                    attrs = attrs
+                        .with_title_background_color(Some(convert(bg)))
+                        .with_title_text_color(convert(fg));
+                }
             }
             if let Some(min) = options.min_size {
                 attrs = attrs.with_min_inner_size(LogicalSize::new(min.width, min.height));
@@ -152,6 +206,13 @@ impl<'a> DesktopWindow<'a> {
             attrs
         };
         let window = Arc::new(events.create_window(attrs)?);
+        if self.options.native_theme {
+            #[cfg(not(any(target_os = "ios", target_os = "android")))]
+            let appearance = window.theme();
+            #[cfg(any(target_os = "ios", target_os = "android"))]
+            let appearance = None;
+            self.sync_native(appearance, true);
+        }
         #[cfg(feature = "accessibility")]
         {
             self.access = Some(WindowAdapter::new(events, &window, proxy));
@@ -164,6 +225,19 @@ impl<'a> DesktopWindow<'a> {
         window.set_visible(true);
         window.request_redraw();
         Ok(())
+    }
+
+    fn sync_native(&mut self, appearance: Option<winit::window::Theme>, fonts: bool) {
+        #[cfg(target_os = "android")]
+        let theme = self
+            .keyboard
+            .android
+            .as_ref()
+            .map(|p| p.theme())
+            .unwrap_or_else(|| crate::native::resolve(appearance));
+        #[cfg(not(target_os = "android"))]
+        let theme = crate::native::resolve(appearance);
+        crate::native::apply(&mut self.context, theme, fonts);
     }
 
     fn create_renderer(&mut self) -> Result {
@@ -241,6 +315,25 @@ impl<'a> DesktopWindow<'a> {
         );
         let mut result = Ok(());
         let renderer = self.renderer.as_mut().expect("initialized window");
+        self.context.screen_origin = window
+            .inner_position()
+            .ok()
+            .map(|p| [f64::from(p.x), f64::from(p.y)]);
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        if self.context.inspector().open {
+            renderer.profile_gpu(true);
+            self.metrics
+                .get_or_insert_with(Default::default)
+                .sample(&mut self.context, renderer.renderer().gpu_timings());
+        } else if self.metrics.take().is_some() {
+            renderer.profile_gpu(false);
+        }
+        if self.context.inspector().open
+            && self.context.inspector().atlas
+            && let Some(last) = &self.last
+        {
+            self.context.inspector_mut().pages = renderer.atlas_pages(last);
+        }
         let frame = self.context.frame(
             FrameInput {
                 viewport,
@@ -253,9 +346,40 @@ impl<'a> DesktopWindow<'a> {
         self.repaint = frame
             .repaint_after
             .and_then(|delay| Instant::now().checked_add(delay));
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        {
+            let commands = &frame.window_commands;
+            if let Some(title) = &commands.title
+                && title != &self.options.title
+            {
+                window.set_title(title);
+                self.options.title.clone_from(title);
+            }
+            if commands.toggle_maximize {
+                window.set_maximized(!window.is_maximized());
+            }
+            if commands.drag {
+                let _ = window.drag_window();
+            }
+            #[cfg(target_os = "windows")]
+            if let Some(p) = commands.system_menu {
+                window.show_window_menu(LogicalPosition::new(p.x, p.y));
+            }
+        }
+        #[cfg(target_os = "android")]
+        if let Some(host) = self.keyboard.android.as_mut() {
+            host.publish(&self.context, scale.get());
+        }
+        #[cfg(target_os = "ios")]
+        self.keyboard.ios.controls.publish(&self.context);
         if self.ime != frame.wants_text_input {
             self.ime = frame.wants_text_input;
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
             window.set_ime_allowed(self.ime);
+            #[cfg(target_os = "android")]
+            if !self.keyboard.android.as_ref().is_some_and(|p| p.native()) {
+                window.set_ime_allowed(self.ime);
+            }
             #[cfg(target_os = "ios")]
             self.keyboard.ios.changed();
             #[cfg(target_os = "android")]
@@ -283,7 +407,37 @@ impl<'a> DesktopWindow<'a> {
             window.set_minimized(true);
         }
         #[cfg(not(target_os = "ios"))]
-        window.set_cursor(match frame.cursor {
+        self.set_cursor(window, frame.cursor);
+        #[cfg(feature = "accessibility")]
+        if let Some(access) = &mut self.access {
+            access.publish(&self.context, scale, &self.options.title);
+        }
+        self.last = Some(frame);
+        Ok(())
+    }
+
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
+    fn resize_handle(&self, window: &Window) -> Option<winit::window::ResizeDirection> {
+        if self.options.decorations
+            || self.context.pointer_captured()
+            || window.is_maximized()
+            || !window.is_resizable()
+            || window.fullscreen().is_some()
+        {
+            return None;
+        }
+        let size = window.inner_size().to_logical::<f64>(window.scale_factor());
+        resize_edge(self.pointer?, Size::new(size.width, size.height))
+    }
+
+    #[cfg(not(target_os = "ios"))]
+    fn set_cursor(&self, window: &Window, cursor: Cursor) {
+        #[cfg(any(target_os = "windows", target_os = "linux"))]
+        if let Some(edge) = self.resize_handle(window) {
+            window.set_cursor(CursorIcon::from(edge));
+            return;
+        }
+        window.set_cursor(match cursor {
             Cursor::Pointer => CursorIcon::Pointer,
             Cursor::Text => CursorIcon::Text,
             Cursor::ResizeHorizontal => CursorIcon::EwResize,
@@ -293,12 +447,6 @@ impl<'a> DesktopWindow<'a> {
             Cursor::Crosshair => CursorIcon::Crosshair,
             Cursor::Default => CursorIcon::Default,
         });
-        #[cfg(feature = "accessibility")]
-        if let Some(access) = &mut self.access {
-            access.publish(&self.context, scale, &self.options.title);
-        }
-        self.last = Some(frame);
-        Ok(())
     }
 
     fn redraw(&mut self, window: &Window) -> Result {
@@ -361,10 +509,25 @@ impl<'a> DesktopWindow<'a> {
         };
         let input = match event {
             WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
+                #[cfg(any(target_os = "android", target_os = "ios"))]
+                if self.options.native_theme {
+                    self.sync_native(None, false);
+                }
                 let size = surface_size(window);
                 self.resize(size)?;
                 self.context.handle_event(Event::Cancel);
                 self.pointer = None;
+                self.rebuild(window)?;
+                window.request_redraw();
+                None
+            }
+            WindowEvent::ThemeChanged(appearance) if self.options.native_theme => {
+                self.sync_native(Some(appearance), false);
+                self.rebuild(window)?;
+                window.request_redraw();
+                None
+            }
+            WindowEvent::Moved(_) => {
                 self.rebuild(window)?;
                 window.request_redraw();
                 None
@@ -387,10 +550,19 @@ impl<'a> DesktopWindow<'a> {
             WindowEvent::CursorMoved { position, .. } if self.context.active_touch().is_none() => {
                 let point = Point::new(position.x / dpi, position.y / dpi);
                 self.pointer = Some(point);
+                #[cfg(any(target_os = "windows", target_os = "linux"))]
+                if !self.options.decorations
+                    && let Some(frame) = &self.last
+                {
+                    // The native cursor must also change over otherwise idle pixels.
+                    self.set_cursor(window, frame.cursor);
+                }
                 Some(Event::Move(point))
             }
             WindowEvent::CursorLeft { .. } if self.context.active_touch().is_none() => {
-                self.pointer = None;
+                if !self.context.pointer_captured() {
+                    self.pointer = None;
+                }
                 Some(Event::Leave)
             }
             WindowEvent::MouseInput {
@@ -398,7 +570,17 @@ impl<'a> DesktopWindow<'a> {
                 state,
                 ..
             } if self.context.active_touch().is_none() => match state {
-                ElementState::Pressed => self.pointer.map(|p| self.press(p)),
+                ElementState::Pressed => {
+                    #[cfg(any(target_os = "windows", target_os = "linux"))]
+                    if let Some(edge) = self.resize_handle(window)
+                        && window.drag_resize_window(edge).is_ok()
+                    {
+                        self.click = None;
+                        self.context.handle_event(Event::Cancel);
+                        return Ok(());
+                    }
+                    self.pointer.map(|p| self.press(p))
+                }
                 ElementState::Released => Some(self.pointer.map_or(Event::Cancel, Event::Release)),
             },
             WindowEvent::MouseInput {
@@ -406,6 +588,16 @@ impl<'a> DesktopWindow<'a> {
                 state: ElementState::Pressed,
                 ..
             } if self.context.active_touch().is_none() => {
+                #[cfg(target_os = "windows")]
+                if let Some(p) = self.pointer
+                    && let Some(last) = &self.last
+                    && let Some(id) = &last.window_commands.title_region
+                    && self.context.scene().input_allowed(id)
+                    && last.layout.hit_test(p, |id| id.role().focusable()) == Some(id)
+                {
+                    window.show_window_menu(LogicalPosition::new(p.x, p.y));
+                    return Ok(());
+                }
                 self.pointer.map(|p| Event::ContextMenu(Some(p)))
             }
             WindowEvent::MouseWheel { delta, .. } => self.pointer.map(|position| {
@@ -493,6 +685,7 @@ impl<'a> DesktopWindow<'a> {
             if let Some(point) = touch_end
                 && self.ime
                 && let Some(platform) = &mut self.keyboard.android
+                && !platform.native()
                 && !platform.keyboard_visible()
                 && let Some(target) = self.context.press_target(point)
                 && self.context.scene().focused() == Some(target.id())
@@ -730,11 +923,11 @@ impl ApplicationHandler<Wake> for App<'_> {
     fn about_to_wait(&mut self, events: &ActiveEventLoop) {
         let now = Instant::now();
         let mut next: Option<Instant> = None;
-        for view in self.windows.iter().flatten() {
+        for view in self.windows.iter_mut().flatten() {
             #[cfg(target_os = "android")]
             if let Some(window) = &view.window
                 && !view.occluded
-                && let Some(platform) = &view.keyboard.android
+                && let Some(platform) = &mut view.keyboard.android
             {
                 let signal = view.context.repaint_signal();
                 // An asynchronous inset update can land between reading
@@ -742,16 +935,34 @@ impl ApplicationHandler<Wake> for App<'_> {
                 if view.context.safe_area != platform.insets(window.scale_factor()) {
                     signal.request();
                 }
+                if platform.poll_actions(&mut view.context, view.options.native_theme) {
+                    signal.request();
+                }
                 next = platform.refresh(signal, now, view.ime);
+                if platform.native() {
+                    let poll = now + Duration::from_millis(if view.ime { 32 } else { 120 });
+                    next = Some(next.map_or(poll, |t| t.min(poll)));
+                }
             }
             #[cfg(target_os = "ios")]
             if !view.occluded
                 && let Some(window) = &view.window
-                && let Some(check) = view.keyboard.ios.next_check(now, view.ime)
             {
-                if view.context.safe_area != crate::ios::insets(window) {
+                let controls = &mut view.keyboard.ios.controls;
+                let poll = now
+                    + Duration::from_millis(if controls.editing() || controls.voiceover() {
+                        32
+                    } else {
+                        500
+                    });
+                let changed = controls.poll(&mut view.context);
+                let check = view.keyboard.ios.next_check(now, view.ime);
+                if changed
+                    || (check.is_some() && view.context.safe_area != crate::ios::insets(window))
+                {
                     view.context.repaint_signal().request();
                 }
+                let check = check.map_or(poll, |check| check.min(poll));
                 next = Some(next.map_or(check, |old| old.min(check)));
             }
             let (Some(window), Some(at)) = (&view.window, view.repaint) else {
@@ -768,5 +979,27 @@ impl ApplicationHandler<Wake> for App<'_> {
             }
         }
         events.set_control_flow(next.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
+    }
+}
+
+#[cfg(all(test, any(target_os = "windows", target_os = "linux")))]
+mod resize_tests {
+    use super::*;
+    use winit::window::ResizeDirection::*;
+
+    #[test]
+    fn frameless_edges_use_logical_pixels_and_exclude_client_content() {
+        let at = |x, y| resize_edge(Point::new(x, y), Size::new(600., 400.));
+        assert_eq!(at(3., 2.), Some(NorthWest));
+        assert_eq!(at(596., 0.), Some(NorthEast));
+        assert_eq!(at(598., 397.), Some(SouthEast));
+        assert_eq!(at(0., 399.), Some(SouthWest));
+        assert_eq!(at(326., 398.), Some(South));
+        assert_eq!(at(3.5, 20.), Some(West));
+        assert_eq!(at(200., 4.9), Some(North));
+        assert_eq!(at(596., 33.), Some(East));
+        assert_eq!(at(600., 20.), None);
+        assert_eq!(at(-1., 11.), None);
+        assert_eq!(at(20., 14.), None);
     }
 }

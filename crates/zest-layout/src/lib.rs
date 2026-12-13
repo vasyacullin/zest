@@ -43,13 +43,13 @@ use std::{
     fmt,
     sync::Arc,
 };
-pub use style::{Align, Axis, Edges, Justify, Length, Style};
+pub use style::{Align, Axis, Edges, Grid, GridCell, Justify, Length, Style, Track};
 use taffy::{AvailableSpace, NodeId, TaffyTree};
 #[cfg(feature = "text")]
 pub use text::TextContent;
 use zest_core::{
     Scene, WidgetId,
-    geometry::{Logical, Point, Rect, RoundedClip, Size},
+    geometry::{Affine, Logical, Point, Rect, RoundedClip, Size},
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -116,6 +116,7 @@ pub struct ComputeStats {
 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct LayoutBox {
+    pub transform: Affine<Logical, Logical>,
     pub id: WidgetId,
     /// Absolute, unrounded logical bounds after ancestor scrolling, relative to
     /// the viewport origin. Used for painting, clipping and hit testing.
@@ -133,20 +134,48 @@ pub struct LayoutBox {
     pub rounds_children: bool,
 }
 impl LayoutBox {
-    /// Conservative rectangular extent for culling. Use `contains` for hits.
+    /// Conservative screen-space extent for accessibility, picking and damage.
     pub fn visible_bounds(&self) -> Option<Rect<Logical>> {
-        self.bounds.intersection(&self.clip)
+        self.transformed_bounds().intersection(&self.clip)
     }
 
-    /// Effective rounded masks for painting the node's own background/border.
+    /// Conservative local-space culling rectangle. The painter also applies
+    /// the exact screen-space masks after transforming the geometry.
+    pub fn local_clip(&self) -> Rect<Logical> {
+        if self.transform == Affine::IDENTITY {
+            return self.clip;
+        }
+        self.transform
+            .inverse()
+            .expect("validated transform")
+            .map_rect(self.clip)
+    }
+
+    pub fn local_visible_bounds(&self) -> Option<Rect<Logical>> {
+        self.bounds.intersection(&self.local_clip())
+    }
+
+    /// Effective masks for painting the node's own background and border.
     pub fn ancestor_clips(&self) -> &[RoundedClip] {
         &self.rounded_clips[..self.rounded_clips.len() - usize::from(self.rounds_children)]
     }
 
     pub fn contains(&self, point: Point<Logical>) -> bool {
         self.clip.contains(point)
-            && self.bounds.contains(point)
-            && self.rounded_clips.iter().all(|clip| clip.contains(point))
+            && self.bounds.contains(self.local_point(point))
+            && self.rounded_clips.iter().all(|mask| mask.contains(point))
+    }
+    pub fn local_point(&self, point: Point<Logical>) -> Point<Logical> {
+        if self.transform == Affine::IDENTITY {
+            return point;
+        }
+        self.transform.inverse().map_or(point, |m| m.map(point))
+    }
+    pub fn transformed_bounds(&self) -> Rect<Logical> {
+        if self.transform == Affine::IDENTITY {
+            return self.bounds;
+        }
+        self.transform.map_rect(self.bounds)
     }
 }
 #[derive(Debug)]
@@ -178,6 +207,12 @@ impl LayoutSnapshot {
     pub fn path_to_root(&self, id: &WidgetId) -> impl Iterator<Item = &LayoutBox> {
         std::iter::successors(self.0.index.get(id).copied(), |&i| self.0.parents[i])
             .map(|i| &self.0.boxes[i])
+    }
+    pub fn local_point(&self, id: &WidgetId, p: Point<Logical>) -> Point<Logical> {
+        self.0
+            .index
+            .get(id)
+            .map_or(p, |&i| self.0.boxes[i].local_point(p))
     }
     pub fn bounds(&self, id: &WidgetId) -> Option<Rect<Logical>> {
         self.0
@@ -626,20 +661,36 @@ impl LayoutTree {
                 let node = &boxes[index[parent]];
                 if self.entries[parent].style.clip_children {
                     node.clip
-                        .intersection(&node.bounds)
+                        .intersection(&node.transformed_bounds())
                         .unwrap_or(Rect::from_xywh(0.0, 0.0, 0.0, 0.0))
                 } else {
                     node.clip
                 }
             });
             let parent = entry.parent.as_ref().map(|parent| index[parent]);
+            let inherited = parent.map_or(Affine::IDENTITY, |i| boxes[i].transform);
+            let transform = if entry.style.transform == Affine::IDENTITY {
+                inherited
+            } else {
+                let x = bounds.origin.x + bounds.size.width * 0.5;
+                let y = bounds.origin.y + bounds.size.height * 0.5;
+                Affine::translation(-x, -y)
+                    .then(entry.style.transform)
+                    .then(Affine::translation(x, y))
+                    .then(inherited)
+            };
+            if transform != Affine::IDENTITY && transform.inverse().is_none() {
+                return Err(LayoutError::InvalidGeometry(id.clone()));
+            }
             let inherited = parent.map_or(&no_masks, |i| &boxes[i].rounded_clips);
-            let rounds_children =
-                entry.style.clip_children && entry.style.clip_radius > 0.0 && !bounds.is_empty();
+            let rounds_children = entry.style.clip_children
+                && (entry.style.clip_radius > 0.0 || transform != Affine::IDENTITY)
+                && !bounds.is_empty();
             let rounded_clips = if rounds_children {
                 let mut masks = Vec::with_capacity(inherited.len() + 1);
                 masks.extend_from_slice(inherited);
-                masks.push(RoundedClip::new(bounds, entry.style.clip_radius));
+                masks
+                    .push(RoundedClip::new(bounds, entry.style.clip_radius).transformed(transform));
                 masks.into()
             } else {
                 Arc::clone(inherited)
@@ -648,6 +699,7 @@ impl LayoutTree {
             clipping.push(entry.style.clip_children);
             index.insert(id.clone(), boxes.len());
             boxes.push(LayoutBox {
+                transform,
                 id: id.clone(),
                 bounds,
                 layout_bounds: Rect::from_xywh(

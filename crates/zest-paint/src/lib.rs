@@ -15,7 +15,7 @@ pub use shape::{Line, RoundedRect};
 use std::fmt;
 pub use triangle::Triangle;
 pub use zest_core::geometry::RoundedClip;
-use zest_core::geometry::{Logical, Rect};
+use zest_core::geometry::{Affine, Logical, Rect};
 use zest_core::resource::ResourceId;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -66,6 +66,14 @@ impl Image {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Primitive {
+    Backdrop {
+        bounds: Rect<Logical>,
+        visible: Rect<Logical>,
+        radius: f32,
+        blur: f32,
+    },
+    /// Set the logical transform for subsequent geometry. Has no area.
+    Transform(zest_core::geometry::Affine<Logical, Logical>),
     Quad(Quad),
     Image(Image),
     Triangle(Triangle),
@@ -207,6 +215,7 @@ impl DisplayList {
         build(&mut Painter {
             list: &mut list,
             clip: Clip::Unbounded,
+            transform: Affine::IDENTITY,
         })?;
         Ok(list)
     }
@@ -268,10 +277,59 @@ enum Clip {
 pub struct Painter<'a> {
     list: &'a mut DisplayList,
     clip: Clip,
+    transform: Affine<Logical, Logical>,
 }
 impl Painter<'_> {
+    /// Number of commands emitted so far, in display list order.
+    /// Use this to associate a range of primitives with a painted widget.
+    pub fn primitive_count(&self) -> usize {
+        self.list.len()
+    }
+
     /// Invalid input is rejected even in a fully clipped region. Fully clipped
     /// or transparent quads emit no geometry; all other calls retain their order.
+    /// Blur only the content painted before this command.
+    pub fn backdrop_blur(
+        &mut self,
+        bounds: Rect<Logical>,
+        radius: f32,
+        blur: f32,
+    ) -> Result<(), PaintError> {
+        Quad {
+            bounds,
+            color: [0.; 4],
+        }
+        .validate()?;
+        if !radius.is_finite() || radius < 0. || !blur.is_finite() || blur < 0. {
+            return Err(PaintError::InvalidStroke);
+        }
+        if blur > 0. {
+            self.shape(bounds, |visible| Primitive::Backdrop {
+                bounds,
+                visible,
+                radius: radius.min((bounds.size.width.min(bounds.size.height) * 0.5) as f32),
+                blur,
+            });
+        }
+        Ok(())
+    }
+    /// Position subsequent commands in the current scope. Child clips
+    /// inherit this transform and restore it when they finish.
+    pub fn set_transform(
+        &mut self,
+        matrix: zest_core::geometry::Affine<Logical, Logical>,
+    ) -> Result<(), PaintError> {
+        if matrix.inverse().is_none() {
+            return Err(PaintError::InvalidBounds);
+        }
+        if matrix == self.transform {
+            return Ok(());
+        }
+        self.transform = matrix;
+        self.list.order.push(Command::Shape(self.list.shapes.len()));
+        self.list.shapes.push(Primitive::Transform(matrix));
+        Ok(())
+    }
     pub fn quad(&mut self, mut quad: Quad) -> Result<(), PaintError> {
         quad.validate()?;
         if quad.color[3] == 0.0 {
@@ -375,10 +433,41 @@ impl Painter<'_> {
         masks: &[RoundedClip],
         build: impl FnOnce(&mut Painter<'_>) -> Result<R, PaintError>,
     ) -> Result<R, PaintError> {
-        if !finite_rect(bounds) {
+        self.clip_scope(bounds, None, masks, build)
+    }
+
+    /// Paint local geometry with the exact ancestor clips of a transformed
+    /// layout box. `bounds` is local and `screen` and `masks` are in window space.
+    pub fn with_screen_clips<R>(
+        &mut self,
+        bounds: Rect<Logical>,
+        screen: Rect<Logical>,
+        masks: &[RoundedClip],
+        build: impl FnOnce(&mut Painter<'_>) -> Result<R, PaintError>,
+    ) -> Result<R, PaintError> {
+        if self.transform == Affine::IDENTITY {
+            if !finite_rect(bounds) || !finite_rect(screen) {
+                return Err(PaintError::InvalidClip);
+            }
+            let visible = bounds
+                .intersection(&screen)
+                .unwrap_or_else(|| Rect::from_xywh(0., 0., 0., 0.));
+            return self.with_clips(visible, masks, build);
+        }
+        self.clip_scope(bounds, Some(screen), masks, build)
+    }
+
+    fn clip_scope<R>(
+        &mut self,
+        bounds: Rect<Logical>,
+        screen: Option<Rect<Logical>>,
+        masks: &[RoundedClip],
+        build: impl FnOnce(&mut Painter<'_>) -> Result<R, PaintError>,
+    ) -> Result<R, PaintError> {
+        if !finite_rect(bounds) || screen.is_some_and(|s| !finite_rect(s)) {
             return Err(PaintError::InvalidClip);
         }
-        let mut clip = if bounds.is_empty() {
+        let mut clip = if bounds.is_empty() || screen.is_some_and(|s| s.is_empty()) {
             Clip::Empty
         } else {
             match self.clip {
@@ -390,15 +479,19 @@ impl Painter<'_> {
             }
         };
         for mask in masks {
-            if !finite_rect(mask.bounds) {
+            if !finite_rect(mask.bounds)
+                || (mask.transform != Affine::IDENTITY && mask.transform.inverse().is_none())
+            {
                 return Err(PaintError::InvalidClip);
             }
             if !mask.radius.is_finite() || mask.radius < 0.0 {
                 return Err(PaintError::InvalidStroke);
             }
-            if let Clip::Bounds(b) = clip {
+            if screen.is_none()
+                && let Clip::Bounds(b) = clip
+            {
                 clip = b
-                    .intersection(&mask.bounds)
+                    .intersection(&mask.extent())
                     .map_or(Clip::Empty, Clip::Bounds);
             }
         }
@@ -409,10 +502,15 @@ impl Painter<'_> {
             self.list.shapes.len(),
             self.list.masks.len(),
         );
-        let result = build(&mut Painter {
+        let mut child = Painter {
             list: self.list,
             clip,
-        });
+            transform: self.transform,
+        };
+        let result = build(&mut child);
+        if result.is_ok() && child.transform != self.transform {
+            child.set_transform(self.transform)?;
+        }
         if result.is_err() {
             self.list.quads.truncate(start.0);
             self.list.images.truncate(start.1);
@@ -421,9 +519,24 @@ impl Painter<'_> {
             self.list.masks.truncate(start.4);
         } else if start.2 < self.list.order.len() {
             let end = self.list.order.len();
-            for &clip in masks.iter().rev().filter(|mask| mask.radius > 0.0) {
+            for &mask in masks
+                .iter()
+                .rev()
+                .filter(|m| m.radius > 0. || m.transform != Affine::IDENTITY)
+            {
+                let clip = if screen.is_none() && self.transform != Affine::IDENTITY {
+                    mask.transformed(self.transform)
+                } else {
+                    mask
+                };
                 self.list.masks.push(RoundedClipSpan {
                     clip,
+                    range: start.2..end,
+                });
+            }
+            if let Some(screen) = screen {
+                self.list.masks.push(RoundedClipSpan {
+                    clip: RoundedClip::new(screen, 0.),
                     range: start.2..end,
                 });
             }
@@ -676,6 +789,16 @@ mod tests {
         .unwrap();
         assert_eq!(list.len(), 1);
         assert_eq!(list.quads()[0].bounds.size.width, 10.0);
+    }
+
+    #[test]
+    fn screen_clip_restricts_untransformed_geometry() {
+        let screen = Rect::from_xywh(3., 2., 4., 5.);
+        let list = DisplayList::build(|p| {
+            p.with_screen_clips(quad(0.).bounds, screen, &[], |p| p.quad(quad(0.)))
+        })
+        .unwrap();
+        assert_eq!(list.quads()[0].bounds, screen);
     }
 
     #[test]

@@ -209,3 +209,73 @@ fn touch_targets_fit_their_pane_and_use_at_least_48_logical_pixels() -> Result {
     }
     Ok(())
 }
+
+#[test]
+fn detail_and_draft_follow_the_live_palette_after_rotation() {
+    let mut ctx = context();
+    let original = ctx.theme;
+    let mut journal = Journal::new().unwrap();
+    journal.detail = true;
+    for editing in [false, true] {
+        if editing {
+            journal.edit_selected();
+        }
+        for (width, height, theme) in [
+            (390., 800., original),
+            (850., 390., Theme::dark()),
+            (390., 800., Theme::dark()),
+            (850., 390., Theme::light()),
+        ] {
+            ctx.theme = theme;
+            let frame = ctx
+                .frame(FrameInput::new(width, height), |ui| journal.ui(ui))
+                .unwrap();
+            let paper = frame.display_list.quads().iter().find(|q| {
+                let b = q.bounds;
+                b.size.height == height
+                    && b.origin.x + b.size.width == width
+                    && b.origin.x == if width > 780. { 331. } else { 0. }
+                    && q.color == theme.colors.surface.linear()
+            });
+            assert!(
+                paper.is_some(),
+                "wrong page surface at {width} × {height}, editing={editing}"
+            );
+            if !editing && width < 780. {
+                let note = &crate::journal::samples()[0].note;
+                let tree = ctx.semantics();
+                let id = &tree.nodes().iter().find(|n| n.name == *note).unwrap().id;
+                let body = frame.layout.visible_bounds(id).unwrap();
+                assert!(
+                    frame.display_list.images().iter().any(|image| {
+                        image.bounds.intersection(&body).is_some()
+                            && image.tint == theme.colors.text.linear()
+                    }),
+                    "the paragraph must use the active theme's text color"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn landscape_keyboard_keeps_both_columns_reachable_with_large_text() -> Result {
+    let mut ctx = context();
+    ctx.theme.body.size = 19.2;
+    let mut app = Harness::new(
+        ctx,
+        FrameInput::new(808., 118.),
+        Journal::new().unwrap(),
+        Journal::ui,
+    )?;
+    app.find(input("Поиск"))?.type_text("query")?;
+    app.find_visible(named("Избранное"))?;
+    for target in ["Новая запись", "Копировать", "Изменить"] {
+        app.find(button(target))?.focus()?;
+        let visible = app.find_visible(button(target))?.bounds().unwrap();
+        assert!(visible.size.height >= 48., "clipped action {target}");
+    }
+    app.find(input("Поиск"))?.focus()?;
+    app.find_visible(input("Поиск").value(&SemanticValue::Text("query".into())))?;
+    Ok(())
+}

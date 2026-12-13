@@ -1,6 +1,54 @@
 # Zest demos
 
-[Component gallery](#component-gallery) · [Material Lab](#material-lab) · [Field journal](#adaptive-field-journal) · [Back to Zest](../README.md)
+[Studio](#studio) · [Two-window docking](#two-window-docking) · [Component gallery](#component-gallery) · [Material Lab](#material-lab) · [Field journal](#adaptive-field-journal) · [Back to Zest](../README.md)
+
+## Studio
+
+```sh
+cargo run -p zest-gallery --example studio --features studio --locked
+```
+
+<p align="center">
+  <a href="studio-source.png"><img src="studio-source.png" width="49%" alt="Rust source, editable properties and a glass preview in Studio"></a>
+  <a href="studio-theme.png"><img src="studio-theme.png" width="49%" alt="Theme editor with live previews of controls"></a>
+</p>
+
+[Studio](../demos/gallery/examples/studio.rs) follows the system appearance.
+Append `-- --classic` to use the Zest default, `-- --source` to open the code
+editor or `-- --theme` to start in the theme editor. Edit a run size in
+**Editions** to update the bar chart. Move columns with the arrow beside
+each filter. In **Source**, type `Col` and choose a completion. Changing
+the color or opacity adjusts the gradient behind a rotated glass panel.
+
+**Show tray icon** installs an optional native menu until the icon is
+hidden or the app exits. The `--tray` flag requests it at startup. **Notify**
+asks the desktop to deliver a notification. **F12** opens the
+[inspector](devtools.md) in any demo using the standard window host.
+Use `--inspect` to include its hierarchy in an offscreen capture.
+
+For standalone Windows GUI executables, build both examples with
+
+```sh
+cargo build -p zest-gallery --release --locked --features studio,windows-gui --example studio --example dock_windows
+```
+
+With the default Cargo target directory, the executables are in
+`target/release/examples`. Omit `windows-gui` to keep console output.
+
+See the [WebGPU demo](../demos/webgpu) for a browser build.
+
+## Two-window docking
+
+```sh
+cargo run -p zest-gallery --example dock_windows --locked
+```
+
+Place the two windows side by side, choose **Save layout** and drag **Copy**
+onto the second window. Edit the text, then choose **Restore layout**.
+Both layouts return to their saved state while your edits stay in the
+document. The [example](../demos/gallery/examples/dock_windows.rs) keeps
+two JSON snapshots in memory for the session. Both windows must be open to
+restore. Moving the last tab out of a window closes it.
 
 ## Component gallery
 

@@ -8,8 +8,18 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+chrono = { version = "=0.4.45", default-features = false, features = ["std"] }
+zest-text.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 zest-widgets.workspace = true
 zest-core.workspace = true
+
+[target.'cfg(any(target_os="windows",target_os="macos",target_os="linux"))'.dependencies]
+rfd = { version = "=0.17.2", optional = true }
+
+[features]
+dialogs = ["dep:rfd"]
 
 [lints]
 workspace = true

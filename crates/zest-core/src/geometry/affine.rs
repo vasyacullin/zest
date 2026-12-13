@@ -37,6 +37,29 @@ impl<From, To> Affine<From, To> {
         self.matrix.iter().all(|n| n.is_finite())
     }
 
+    /// Columns of the linear part followed by the translation.
+    pub const fn coefficients(&self) -> [f64; 6] {
+        self.matrix
+    }
+
+    /// The axis-aligned extent of all four transformed corners. An empty
+    /// rectangle stays empty, even when rotated.
+    pub fn map_rect(&self, rect: Rect<From>) -> Rect<To> {
+        let origin = self.map(Point::new(rect.origin.x, rect.origin.y));
+        if rect.is_empty() {
+            return Rect::from_xywh(origin.x, origin.y, 0., 0.);
+        }
+        let [a, b, c, d, _, _] = self.matrix;
+        let (u, v) = (a * rect.size.width, b * rect.size.width);
+        let (s, t) = (c * rect.size.height, d * rect.size.height);
+        Rect::from_xywh(
+            origin.x + u.min(0.) + s.min(0.),
+            origin.y + v.min(0.) + t.min(0.),
+            u.abs() + s.abs(),
+            v.abs() + t.abs(),
+        )
+    }
+
     /// Scale each axis independently to fill the target rectangle.
     pub fn fit(source: Rect<From>, target: Rect<To>) -> Option<Self> {
         if source.is_empty() || target.is_empty() {
@@ -48,6 +71,12 @@ impl<From, To> Affine<From, To> {
         let ty = target.origin.y - sy * source.origin.y;
         let result = Self::new([sx, 0., 0., sy, tx, ty]);
         (sx > 0. && sy > 0. && result.is_finite()).then_some(result)
+    }
+
+    /// Map a displacement (such as a scroll delta) without translating it.
+    pub fn map_vector(&self, delta: Point<From>) -> Point<To> {
+        let [a, b, c, d, _, _] = self.matrix;
+        Point::new(a * delta.x + c * delta.y, b * delta.x + d * delta.y)
     }
 
     pub fn map(&self, point: Point<From>) -> Point<To> {

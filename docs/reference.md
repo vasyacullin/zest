@@ -49,18 +49,22 @@ The [gallery sources](../demos/gallery/src) use the public API throughout.
 | Default | ECS scene, events, semantic queries, typed geometry, resources and paint commands |
 | `text` | Unicode buffer, selection, IME and bounded undo/redo |
 | `text-raster` | Text plus explicit fonts, shaping, navigation and CPU bitmaps |
-| `layout` | Retained Flexbox, clipping, scrolling and hit testing |
-| `layout-text` | Flexbox measurement using shaped text |
-| `widgets` | Immediate UI, built-in controls, Noto fonts and owned CPU frames |
+| `layout` | Retained Flexbox and CSS Grid, clipping, scrolling and transformed hit testing |
+| `layout-text` | Layout measurement using shaped text |
+| `widgets` | Immediate UI, built-in controls, Noto fonts, owned CPU frames and the [F12 inspector](devtools.md) |
 | `paths` | Optional reusable Bézier fills and strokes for the painter |
-| `theme-files` | Widgets plus versioned JSON themes and optional file observation |
+| `theme-files` | Widgets, versioned JSON themes, file observation and a visual theme editor |
+| `images` | PNG, JPEG, WebP and SVG decoding for widgets |
+| `shaders` | WESL materials rendered to a widget texture |
 | `gpu` | Native `wgpu` renderer, WESL shaders, textures and readback |
 | `widgets,gpu` | `FrameRenderer` for offscreen rendering and GPU embedding |
 | `desktop` | Widgets, GPU bridge, winit windows, keyboard, pointer, touch, clipboard and IME |
+| `shell` | Desktop plus native menus, tray icons and notifications |
+| `dialogs` | Extras plus desktop file and directory pickers |
 | `android` | Widgets, GPU bridge and [NativeActivity integration](android.md) on Android |
 | `ios` | Widgets, GPU bridge and experimental [UIKit integration](ios.md) on iOS |
 | `accessibility` | Desktop plus an [AccessKit bridge](accessibility.md) for each window |
-| `extras` | Widgets, command palette, undo history, virtual tables and trees, split panes and docking |
+| `extras` | Widgets, command palette, undo history, editable grids, calendar, rich text, plots, toasts, trees, split panes and docking |
 | `desktop,extras` | Desktop runner with the editor extensions used by Material Lab |
 
 `zest::prelude::Ui` is the widget builder. `zest::Ui` is the lower-level
@@ -90,6 +94,11 @@ The rest of this reference describes the independently usable
 low-level bindings and exercise the individual subsystems.
 
 ## Retained Flexbox layout
+
+Flexbox is the default. Set `Style::grid` to `Some(Grid { columns, rows })`
+for explicit tracks and use `Style::cell` for placement and spans. Both
+layout modes use the same text measurement, scroll, transform and hit-test
+code. See the [widget examples](widgets.md#grid-and-styled-controls).
 
 Enable `zest`'s `layout` feature to use `zest::layout`, or depend directly on
 `zest-layout`. It keeps a private [Taffy 0.15.1](https://docs.rs/taffy/0.15.1/taffy/)
@@ -770,17 +779,18 @@ surface with FIFO presentation. A zero-sized surface remains suspended until
 a nonzero resize. The window path owns its window through `Arc` and confines
 surface operations to the creation thread.
 
-`Renderer::render_list` uploads 80 bytes of instance data per visible primitive.
+Each visible primitive uses `zest::gpu::FrameStats::INSTANCE_BYTES` of
+instance data (currently 88 bytes, including the off-axis displacement).
 The vertex shader expands a rectangle into two triangles and a triangle
 instance into one visible triangle. Solids, lines, gradients, path triangles
-and rounded rectangles can share a draw with images. Only a change of sampled
-texture starts a new run. An image between two solids takes one draw and
+and rounded rectangles can share a draw with images. A change of sampled
+texture or a backdrop operation starts a new run. An image between two solids takes one draw and
 keeps painter order. Small text bitmaps share a bounded atlas. Two reusable buffer
 slots grow to a power-of-two capacity within device limits. An empty list
 clears the target without allocating an instance buffer. The CPU counters
 in `last_frame_stats()` cover primitive count, draw calls, uploaded instance
 bytes and selected buffer capacity. `clip_bytes` counts a separate mask table
-only on frames with rounded clipping. The renderer uses a second pipeline
+for rounded and transformed clips. The renderer uses a second pipeline
 on demand. It requires two bind groups and one read-only fragment storage
 buffer on a host device. The default pipeline needs neither the mask buffer
 nor a mask lookup.
@@ -909,7 +919,8 @@ top-to-bottom straight-alpha sRGB RGBA8 data and returns an `ImageId`. Use
 linear RGBA. Sampling defaults to nearest with clamp-to-edge at mip level zero.
 Use [linear filtering](widgets.md#images) for smooth scaling. The shader
 decodes sRGB through the texture format and respects the premultiplied flag.
-Image decoders are application dependencies. Use `ImageData::from_rgba8`
+Enable `images` for `ImageData::decode` and `ImageData::load`. For raw pixels,
+use `ImageData::from_rgba8`
 and `ui.image(&data)` for CPU images, or `Renderer::register_texture` and
 `Image::from_texture` for an existing same-device texture. The widget API
 supports contain, cover, stretch and tint. `ui.image_id` also makes the same

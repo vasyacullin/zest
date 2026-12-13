@@ -47,7 +47,7 @@ fn texture(device: &wgpu::Device, width: u32, height: u32) -> wgpu::Texture {
     })
 }
 
-fn bind(
+pub(super) fn bind(
     device: &wgpu::Device,
     texture: &wgpu::Texture,
     layout: &wgpu::BindGroupLayout,

@@ -370,7 +370,7 @@ impl Gallery {
                                 return;
                             }
                             if self.tab == Tab::Inspect {
-                                inspector(ui, body);
+                                ui.frame_inspector(body);
                             }
                             match self.page {
                                 Page::Controls => self.controls.ui(ui),
@@ -446,51 +446,6 @@ impl Gallery {
             );
         });
     }
-}
-
-fn inspector(ui: &mut Ui<'_>, body: &WidgetId) {
-    let stats = ui.previous_stats();
-    let snapshot = ui.previous_scene().semantic_snapshot();
-    let Some(layout) = ui.previous_layout().cloned() else {
-        return;
-    };
-    ui.panel(surface(ui), |ui| {
-        section(ui, "Frame inspector");
-        ui.caption(format!(
-            "{} nodes    /    {} primitives    /    {} new shapes    /    {} new text bitmaps",
-            snapshot.nodes().len(),
-            stats.primitives,
-            stats.shaped,
-            stats.rasterized
-        ));
-        ui.separator();
-        ui.scroll_area(130.0, |ui| {
-            for (i, node) in snapshot
-                .nodes()
-                .iter()
-                .enumerate()
-                .filter(|(_, n)| n.role.focusable() && n.id.is_descendant_of(body))
-            {
-                let Some(b) = layout.bounds(&node.id) else {
-                    continue;
-                };
-                let state = if node.state.focused {
-                    "Focused"
-                } else if node.state.hovered {
-                    "Hovered"
-                } else if !node.state.enabled {
-                    "Disabled"
-                } else {
-                    ""
-                };
-                let line = format!(
-                    "{:?}    {}    {:.0} × {:.0}    {}",
-                    node.role, node.name, b.size.width, b.size.height, state
-                );
-                ui.add_keyed(i, Label::new(line).font(ui.theme().caption));
-            }
-        });
-    });
 }
 
 pub fn smoke(renderer: &mut FrameRenderer) -> Result {

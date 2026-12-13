@@ -44,9 +44,17 @@ one application window with winit's application lifecycle.
   the window. `ui.viewport()` excludes system insets and the docked keyboard
   measured with UIKit's [keyboard layout guide](https://developer.apple.com/documentation/uikit/uiview/keyboardlayoutguide).
 - Enter text in a draft, rotate and return from the background. Check the
-  cursor, visible field and save button. Text input uses winit's UIKeyInput
-  events. Rich composition, system text selection and VoiceOver integration
-  need further work.
+  cursor, visible field and save button. The focused editor uses a UIKit
+  `UITextView` over the corresponding logical bounds. Try selecting a
+  word, moving the selection handles and using the native edit menu.
+  Include a non-BMP character when testing the conversion between UTF-16
+  and Rust byte offsets.
+- Turn VoiceOver on and off while the app is running. The host maps visible
+  Zest nodes to UIKit labels and controls with names, values and enabled
+  states. Swipe between elements, activate a note, open a modal and verify
+  that focus stays inside it. The editor itself is a UIKit accessibility
+  element. Selection and VoiceOver are cross-compiled and still need a
+  physical device test.
 - Simulate a [memory warning](widgets.md#memory-pressure) while editing.
   Continue typing and confirm the draft and insertion point survive.
 - Try **Копировать** with a Cyrillic note. The

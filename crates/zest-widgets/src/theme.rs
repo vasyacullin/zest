@@ -2,7 +2,25 @@
 use std::time::Duration;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(
+    feature = "theme-files",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(try_from = "String", into = "String")
+)]
 pub struct Color(pub [u8; 4]);
+#[cfg(feature = "theme-files")]
+impl TryFrom<String> for Color {
+    type Error = &'static str;
+    fn try_from(s: String) -> Result<Self, Self::Error> {
+        Self::from_hex(&s).ok_or("invalid hex color")
+    }
+}
+#[cfg(feature = "theme-files")]
+impl From<Color> for String {
+    fn from(c: Color) -> Self {
+        c.to_hex()
+    }
+}
 
 impl Color {
     pub const TRANSPARENT: Self = Self([0; 4]);
@@ -107,7 +125,40 @@ pub struct Palette {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(
+    feature = "theme-files",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(default, deny_unknown_fields)
+)]
+pub struct Components {
+    pub button_background: Option<Color>,
+    pub button_text: Option<Color>,
+    pub button_radius: Option<f32>,
+    pub button_padding: Option<f32>,
+    pub label_text: Option<Color>,
+    pub heading_text: Option<Color>,
+    pub editor_height: Option<f32>,
+}
+impl Components {
+    pub const INHERIT: Self = Self {
+        button_background: None,
+        button_text: None,
+        button_padding: None,
+        button_radius: None,
+        label_text: None,
+        heading_text: None,
+        editor_height: None,
+    };
+}
+impl Default for Components {
+    fn default() -> Self {
+        Self::INHERIT
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Theme {
+    pub components: Components,
     pub colors: Palette,
     pub body: Font,
     pub heading: Font,
@@ -140,6 +191,7 @@ impl Theme {
                 focus: Color::rgb(0x1244cc),
                 danger: Color::rgb(0xb22243),
             },
+            components: Components::INHERIT,
             body: Font::new(15.0, 450),
             heading: Font::new(26.0, 720),
             caption: Font::new(13.0, 450),

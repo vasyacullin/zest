@@ -189,3 +189,133 @@ branch. One tab must remain in the workspace.
 
 See [Material Lab](../demos/workbench/src/app.rs) for these pieces working
 together with a live GPU preview, a data model and a keyboard command palette.
+
+### Saving a workspace
+
+Persist the dock separately from application data. Choose durable tab
+identifiers that implement Serde serialization and deserialization. A layout
+stores the split tree, sizes, pane IDs, tab order and active selections.
+
+```rust
+use zest::extras::{Dock, Edge};
+
+let mut dock = Dock::new(["Map", "History"])?;
+let inspector = dock.split(dock.first_pane(), Edge::Right, 0.30, ["Inspector"])?;
+let saved = dock.save_layout()?;
+let restored = Dock::<String>::load_layout(&saved)?;
+assert_eq!(restored.active(inspector).map(String::as_str), Some("Inspector"));
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+Load into a temporary value before replacing a running workspace.
+`load_layout` checks the version, tree, ratios, identifiers and active indices.
+A new session begins without an unfinished drag.
+
+For tabs shared across native windows, create a `DockWindows<T>` and insert
+one dock per window with a unique `u64` key. Share it between window closures
+and call `show(ui, key, ui.viewport(), render)` in each. The native host
+supplies the physical client origin and scale. A drop respects each pane's
+rotation, scaling and clips, including across displays with different DPI.
+The transfer wakes both views.
+Moving a window's final tab closes the empty window. Remove closed windows
+with `remove(key)`. A compositor that hides global positions limits dragging
+to the local window. See the [two-window example](demos.md#two-window-docking) and
+[multi-window tests](../crates/zest-extras/tests/windows.rs).
+
+## Editable grids and dates
+
+`DataGrid` owns string cells. Editing, sorting, filtering and moving a
+column preserve source indices. Enter saves a cell, Escape cancels and
+leaving a cell commits the edit. `visible_rows` returns source indices in
+display order. The table builds only visible rows.
+
+```rust
+use zest::{extras::{Column, DataGrid, Date, DatePicker, Plot}, prelude::*};
+
+let mut grid = DataGrid::new("Orders", [Column::new("Stock").sortable(), Column::new("Run")]);
+grid.push(["Linen", "120"]);
+grid.push(["Hemp", "80"]);
+let mut picker = DatePicker::new(Date::from_ymd_opt(2026, 12, 1).unwrap()).range();
+let mut plot = Plot::new(vec![120., 80.]).bars();
+let mut ctx = Context::new();
+ctx.frame(FrameInput::new(720., 850.), |ui| {
+    grid.show(ui, "orders", 220.);
+    if picker.show(ui, "ship") && let Some((start, end)) = picker.selection() {
+        ui.label(format!("{start} to {end}"));
+    }
+    plot.show(ui, "Copies", 120.);
+})?;
+# Ok::<(), UiError>(())
+```
+
+Omit `.range()` for a single day. Omit `.bars()` for a line plot. Select
+a sample by pointer or arrow keys and read `plot.selection()`. Non-finite
+samples create gaps. Arrow keys skip those gaps.
+
+## Inspecting data and editing code
+
+The `widgets` feature includes `Inspect` and `CodeEditor`. Derived controls
+use field names as stable keys. Use `#[inspect(name = "...")]` to change
+a label or `#[inspect(skip)]` for fields outside the inspector.
+Built-in implementations cover booleans, numbers, colors, strings and
+text buffers. String fields preserve the selection and undo history while
+displayed. Nested structs can implement or derive the same trait.
+
+```rust
+use zest::prelude::*;
+
+#[derive(Inspect)]
+struct Material {
+    color: Color,
+    #[inspect(name = "Surface roughness")]
+    roughness: f32,
+    enabled: bool,
+}
+
+fn properties(ui: &mut Ui<'_>, material: &mut Material, source: &mut TextBuffer) {
+    if ui.inspect(material) {
+        ui.request_repaint();
+    }
+    ui.add(CodeEditor::new(source).height(280.).completions(["Color", "Material"]));
+}
+```
+
+The editor renders line numbers and Rust syntax highlighting. Prefix
+completions come from keywords, names in the document and caller-provided
+symbols. It uses the regular text buffer for editing and undo.
+
+## Rich text, notifications and drag and drop
+
+```rust
+use std::time::Duration;
+use zest::{extras::{DragDrop, RichText, Toast}, prelude::*};
+
+fn view(ui: &mut Ui<'_>, drag: &mut DragDrop<u32, u32>, toast: &mut Toast) {
+    let source = ui.button("Invoice 42");
+    drag.source(&source, || 42);
+    let target = ui.button("Archive");
+    drag.target(ui, &target, 1);
+    if let Some((folder, item)) = drag.finish(ui) {
+        toast.push(format!("Moved {item} to folder {folder}"), Duration::from_secs(3));
+    }
+    let help = RichText::new()
+        .styled("Tip ", Font::new(14., 600), ui.theme().colors.accent)
+        .text("Drag an invoice or ").link("open help", "help");
+    if help.show(ui, "tip") == Some("help") {
+        toast.push("Drop on Archive to move an invoice", Duration::from_secs(4));
+    }
+    toast.show(ui, "notifications");
+}
+```
+
+Retain the drag state and toast queue between frames. Register targets and
+sources in either order, then call `finish` once. Escape cancels a drag.
+Rich links return their destination to your application for handling.
+Toasts stay in the window. Use [desktop services](widgets.md#window-chrome-and-desktop-services)
+to request a system notification.
+
+The optional `dialogs` feature re-exports `zest::extras::FileDialog` and
+`AsyncFileDialog` on Windows, macOS and Linux. For example, call
+`FileDialog::new().pick_folder()` after a button click. Cancellation returns
+`None`. The [Studio example](../demos/gallery/examples/studio.rs) uses
+file filters and explicit open and save actions.

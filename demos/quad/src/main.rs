@@ -530,7 +530,7 @@ fn check_batch_pixels(renderer: &mut Renderer) -> Result<(), Box<dyn std::error:
     let grown = renderer.last_frame_stats();
     if grown.quads != 129
         || grown.draw_calls != 1
-        || grown.uploaded_bytes != 129 * 80
+        || grown.uploaded_bytes != 129 * zest::gpu::FrameStats::INSTANCE_BYTES
         || grown.vertex_capacity < grown.uploaded_bytes
     {
         return Err("batch growth or draw counters are incorrect".into());

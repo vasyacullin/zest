@@ -16,6 +16,46 @@ from the accent's luminance. **Copy JSON** exports a complete theme to the clipb
 discards the preview, and **Apply** keeps changes in memory. The gallery
 leaves the original file untouched.
 
+## Platform appearance
+
+Platform styling is opt-in per window. The default leaves the context's theme
+and fonts unchanged. With the desktop feature, start a window like this.
+
+```no_run
+# #[cfg(feature = "desktop")] {
+use zest::prelude::*;
+
+let options = WindowOptions::new("Notes").with_native_theme(true);
+run_with(options, Context::new(), |ui| {
+    ui.heading("Notes");
+    ui.primary_button("Create");
+})?;
+# }
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+The host reads the system appearance when opening the window and updates the
+theme on supported appearance changes. Zest draws its own controls using
+the resulting colors, fonts, spacing and corner radii. Windows uses
+UISettings and looks for Segoe UI. macOS uses AppKit colors and font size.
+On Linux the host consults GNOME settings and fontconfig when available.
+Android uses the system font scale and, on API 31 or later, system palette
+resources. UIKit supplies appearance information on iOS. The host keeps
+bundled fallback fonts if a system font is unavailable.
+
+For a one-time palette without changing the font collection, call
+`zest::desktop::native_theme(dark)`. Explicit styles on a button take
+precedence over its component defaults. To try the editor and compare
+the two startup modes, run [Studio](demos.md#studio).
+
+The [Android journal](android.md) running with `-NativeTheme` changes its
+palette and system bar icons when Android switches modes.
+
+<p align="center">
+  <img src="android-native-light.png" width="32%" alt="Journal in the Android light theme">
+  <img src="android-native-dark.png" width="32%" alt="Same journal after Android switched to dark mode">
+</p>
+
 ## File format
 
 Every file needs `"version": 1`. Unspecified tokens inherit from `base`.
@@ -32,6 +72,12 @@ let theme = Theme::from_json(r##"{
         "accent": "#74f0d4",
         "selection": "#369e8760",
         "on_accent": "#112921"
+    },
+    "components": {
+        "button_background": "#305f53",
+        "button_text": "#ffffff",
+        "button_radius": 9,
+        "button_padding": 12
     },
     "body": { "size": 15, "weight": 520 },
     "radius": 12,
@@ -54,6 +100,13 @@ assert_eq!(Theme::from_json(&export)?, theme);
 
 The color tokens are `background`, `surface`, `raised`, `text`, `muted`,
 `border`, `control`, `accent`, `on_accent`, `selection`, `focus` and `danger`.
+The optional `components` object accepts `button_background`,
+`button_text`, `label_text` and `heading_text` as hex colors, plus
+`button_radius` and `button_padding` from 0 to 512 logical pixels and
+`editor_height` from 1 to 512 logical pixels.
+Omit a field to use the normal component style. The Rust equivalents live
+on `Theme::components`.
+
 Test the chosen font sizes with the application's scale factors, layout and
 fallback fonts.
 
@@ -89,3 +142,29 @@ The watcher retains the last valid theme through a parse failure or deletion.
 Before the first successful read it uses the supplied fallback. Dropping it
 stops observation. The [gallery integration](../demos/gallery/src/theme.rs)
 uses `ui.set_theme` when polling from inside an existing view.
+
+## Visual editing
+
+`ThemeEditor::new(theme)` creates an in-memory draft. The editor includes
+a color picker, component overrides and controls for spacing, typography
+and transition timing. Its `show` method updates the window on the next frame.
+Put it in a scrollable panel and keep the editor between frames.
+
+```rust
+use zest::prelude::*;
+
+let mut ctx = Context::new();
+let mut editor = ThemeEditor::new(ctx.theme);
+ctx.frame(FrameInput::new(700., 600.), |ui| {
+    ui.panel(Panel::column().height(540.).scroll(), |ui| editor.show(ui));
+})?;
+# Ok::<(), UiError>(())
+```
+
+`editor.save_as(path, ctx.repaint_signal())` creates a new file without
+replacing an existing one. `ThemeEditor::open(path, ctx.repaint_signal())`
+starts with an existing file. Both watch for external changes. A clean draft
+updates automatically. If both versions change, the editor keeps the local
+draft and reports the conflict. Choose **Reload** to discard local edits or
+**Save as** in Studio to keep a separate copy. Failed reads preserve the draft.
+Only an explicit save writes to disk.

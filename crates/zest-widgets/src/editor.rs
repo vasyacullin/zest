@@ -82,6 +82,7 @@ impl Ui<'_> {
 type Drag = (LayoutSelection, SelectionGranularity);
 
 pub(crate) struct EditorVisual {
+    pub syntax: Option<crate::code::Syntax>,
     pub multiline: bool,
     pub placeholder: bool,
     selection: Option<Selection>,
@@ -393,6 +394,7 @@ impl Widget for TextEdit<'_> {
         let previous = ui.previous.text.get(&response.id);
         let old = previous.and_then(|p| p.editor.as_ref());
         let mut visual = EditorVisual {
+            syntax: None,
             multiline: self.height.is_some(),
             placeholder: false,
             selection: None,
@@ -454,7 +456,11 @@ impl Widget for TextEdit<'_> {
         }
         let style = Style {
             width: self.width.map_or(Length::Auto, Length::Px),
-            height: Length::Px(self.height.unwrap_or(ui.theme.control_height)),
+            height: Length::Px(
+                self.height
+                    .or(ui.theme.components.editor_height)
+                    .unwrap_or(ui.theme.control_height),
+            ),
             intrinsic_size: Size::new(180.0, 0.0),
             padding: Edges {
                 left: 12.0,

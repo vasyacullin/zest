@@ -11,7 +11,81 @@ notes in memory. It needs no network or storage permissions.
 Use Rust 1.95 or newer, a JDK, Android SDK platform 35, Build Tools 35,
 platform-tools and the Android NDK. Set `ANDROID_HOME` to the SDK folder and
 `ANDROID_NDK_ROOT` to the selected NDK directory. Put `adb` on `PATH`. From the
-workspace root, use [cargo-apk](https://github.com/rust-mobile/cargo-apk).
+workspace root you can build the sample with the native text and accessibility
+bridge or with the stock NativeActivity.
+
+### Native editor and TalkBack
+
+On Windows set `JAVA_HOME` to the JDK directory. The
+[debug packaging script](../demos/android/build-native.ps1) uses
+`cargo-ndk`, SDK Build Tools 35.0.0 and a local debug signing key.
+Select your emulator from `adb devices` and replace the example serial.
+
+```powershell
+rustup target add x86_64-linux-android aarch64-linux-android
+cargo install cargo-ndk --version 4.1.2 --locked
+.\demos\android\build-native.ps1 -Abi x86_64
+# Add -NativeTheme to follow Android colors and type scale.
+# Select -Abi arm64-v8a for an ARM64 build.
+adb -s emulator-5554 install -r target/android-native/x86_64/zest-journal.apk
+adb -s emulator-5554 shell am start -n org.zestui.journal/org.zestui.ZestActivity
+```
+
+For a phone, select `-Abi arm64-v8a` and use the printed APK path.
+The two packaging methods use different debug keys. Use a clean test
+device or sign both builds with the same key. Both packages have the
+same app ID.
+
+For a custom build, include
+[ZestActivity.java](../crates/zest-platform/android/org/zestui/ZestActivity.java)
+in the Android application and register `org.zestui.ZestActivity` as in the
+[manifest](../demos/android/AndroidManifest.xml). Preserve the class name
+and its `zestPublish`, `zestPoll` and `zestSystemBars` methods when using a shrinker.
+Keep the native library name consistent with the `cdylib` target.
+Retain `uiMode` and `fontScale` in `android:configChanges` so appearance
+changes reach the current activity. The native theme reads both values
+from Android resources without recreating the editor.
+
+The focused text field uses a real `EditText`. The IME manages composing
+spans, selection handles, magnification and the system edit menu. Native
+UTF-16 offsets are checked and converted to UTF-8 byte offsets before
+updating a Zest buffer. The adapter mirrors visible semantic nodes as
+Android views for TalkBack. Name custom controls and provide semantic
+values so the adapter can describe them. An open modal limits the exposed
+tree. Actions carry the target's identity, so a delayed action cannot edit
+a control that was replaced under the same key.
+
+For a manual check, focus the search field, type a word on the software
+keyboard, long-press to select it, then use Cut and Paste. Verify the
+list updates. With `-NativeTheme`, type in the search field, increase the
+system text size, enable dark mode and rotate the emulator while the
+keyboard is visible. Continue typing, then restore the previous settings.
+The field should keep focus and its contents. The detail pane should
+follow the appearance in both orientations.
+
+With TalkBack enabled, explore the filter buttons, activate
+one and check the list again. `adb shell uiautomator dump` can inspect
+the native nodes independently of speech output.
+
+To run the [instrumentation test](../demos/android/tests/TestJournal.java),
+install the native debug APK first. These commands launch a fresh journal
+process on a disposable emulator. The test exercises a scroll action,
+filter activation, native text editing and a UTF-16 selection spanning an
+emoji. It also works while TalkBack is running.
+
+```powershell
+.\demos\android\build-native.ps1 -TestOnly
+adb -s emulator-5554 install -r target/android-native/tests/zest-test.apk
+adb -s emulator-5554 shell am instrument -w -r org.zestui.journal.test/org.zestui.TestJournal
+```
+
+A passing run prints `PASS` and `INSTRUMENTATION_CODE: -1`.
+
+### Stock NativeActivity
+
+For the smaller Rust-only host, use
+[cargo-apk](https://github.com/rust-mobile/cargo-apk). This variant
+has basic key and clipboard support and omits the Java bridge.
 
 ```sh
 rustup target add aarch64-linux-android x86_64-linux-android
@@ -66,13 +140,12 @@ application as needed.
   `ui.viewport()` to choose the layout and `ui.content_rect()` for placement
   in window coordinates. The host checks for a keyboard hidden by Back
   without redrawing when the insets stay unchanged.
-- A field requests the system keyboard on focus or a new tap. Android
-  key events and plain-text clipboard operations are wired up. NativeActivity
-  does not provide a complete rich IME or selection-handle integration here.
+- A field requests the system keyboard when focused. The
+  [native editor](#native-editor-and-talkback) adds system selection,
+  IME integration and TalkBack to the shared touch and clipboard support.
 - Back maps to `ui.escape_pressed()` after the system keyboard dismisses.
   The sample closes popups, asks about unsaved edits, returns to the list,
-  or calls `ui.minimize()` at the root. The Android accessibility bridge
-  for TalkBack is still pending.
+  or calls `ui.minimize()` at the root.
 
 ## Repeat the emulator checks
 
@@ -94,7 +167,7 @@ For a Rust-only cross-check run
 `cargo check -p zest-android --target aarch64-linux-android --locked`.
 To exercise the rendered UI on Windows, use a dedicated, unlocked Android 15
 x86_64 emulator with gesture navigation and the default light keyboard. The
-[PowerShell test](../demos/android/emulator-smoke.ps1) restarts the demo,
+[PowerShell test](../demos/android/emulator-smoke.ps1) restarts the stock NativeActivity demo,
 types in a draft, sends the activity to the background and resumes editing.
 It checks the save state, cancel prompt, rotation and Back behavior, and
 verifies that resume keeps the same process. It checks the serial and AVD name before

@@ -30,23 +30,39 @@ pub(super) fn encode(
     // The painter closes nested ranges inside-out. Reversing them lets each
     // new link inherit its enclosing head without a per-instance stack.
     for span in spans.iter().rev() {
-        let b = span.clip.bounds.to_physical(scale);
+        let b = span.clip.bounds;
         let half_w = b.size.width * 0.5;
         let half_h = b.size.height * 0.5;
-        let fields = [
+        let transform = span.clip.transform;
+        let center = transform.map(zest_core::geometry::Point::new(
             b.origin.x + half_w,
             b.origin.y + half_h,
-            half_w,
-            half_h,
+        ));
+        let [a, b, c, d, _, _] = transform
+            .inverse()
+            .ok_or_else(|| error("rounded clips", "invalid mask transform"))?
+            .coefficients();
+        let fields = [
+            center.x * scale.get(),
+            center.y * scale.get(),
+            half_w * scale.get(),
+            half_h * scale.get(),
             span.clip.effective_radius() * scale.get(),
+            a,
+            b,
+            c,
+            d,
         ]
         .map(|n| n as f32);
         if !fields.iter().all(|n| n.is_finite()) {
             return Err(error("rounded clips", "mask geometry exceeds f32 range"));
         }
         let parent = u32::from_ne_bytes(words[span.range.start]);
-        let [x, y, w, h, r] = fields.map(f32::to_bits);
-        let key = [parent, x, y, w, h, r];
+        // Inverting an axis-aligned transform can introduce negative zeros.
+        // Equivalent masks must produce the same binary deduplication key.
+        let [x, y, w, h, r, a, b, c, d] =
+            fields.map(|value| if value == 0. { 0 } else { value.to_bits() });
+        let key = [parent, x, y, w, h, r, a, b, c, d];
         let head = if let Some(&head) = links.get(&key) {
             head
         } else {
@@ -168,7 +184,7 @@ mod tests {
             },
         ];
         let scale = ScaleFactor::new(1.5).unwrap();
-        let size = 4 * (6 + 3 * 6);
+        let size = 4 * (6 + 3 * 10);
         let packed = encode(6, &spans, scale, size).unwrap();
         assert_eq!(packed.len() as u64, size);
         let words: Vec<_> = packed
@@ -177,11 +193,14 @@ mod tests {
             .iter()
             .map(|b| u32::from_ne_bytes(*b))
             .collect();
-        assert_eq!(&words[..6], &[12, 18, 18, 18, 0, 6]);
-        assert_eq!(words[18], 12);
-        assert_eq!(words[12], 0);
+        assert_eq!(&words[..6], &[16, 26, 26, 26, 0, 6]);
+        assert_eq!(words[26], 16);
+        assert_eq!(words[16], 0);
         assert_eq!(words[6], 0);
-        assert_eq!(&words[13..18], &[33., 21., 30., 15., 15.].map(f32::to_bits));
+        assert_eq!(
+            &words[17..26],
+            &[33., 21., 30., 15., 15., 1., 0., 0., 1.].map(f32::to_bits)
+        );
         for limit in [0, 23, size - 1] {
             assert!(encode(6, &spans, scale, limit).is_err());
         }

@@ -48,12 +48,41 @@ impl Edges {
     }
 }
 
-/// Flexbox style. Sizes, gap and padding must be nonnegative
+/// A CSS grid track. Percentages use fractions of available space.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Track {
+    Auto,
+    Px(f32),
+    Percent(f32),
+    Fr(f32),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Grid {
+    pub columns: &'static [Track],
+    pub rows: &'static [Track],
+}
+
+/// CSS line numbers start at one. Zero requests automatic placement.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct GridCell {
+    pub column: i16,
+    pub row: i16,
+    pub columns: u16,
+    pub rows: u16,
+}
+
+/// Flexbox or grid style. Sizes, gap and padding must be nonnegative
 /// and finite. Minimum sizes default to zero; leaves use caller-provided
 /// intrinsic content sizes when their dimensions are auto. Containers measure
 /// their children instead. Text/font measurement remains the caller's job.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Style {
+    /// Paint and input transformation around this widget's center. Layout
+    /// dimensions are unchanged. Children inherit the composed matrix.
+    pub transform: zest_core::geometry::Affine<Logical, Logical>,
+    pub grid: Option<Grid>,
+    pub cell: GridCell,
     pub axis: Axis,
     /// Allow a row or column to wrap onto additional lines.
     pub wrap: bool,
@@ -83,6 +112,9 @@ pub struct Style {
 impl Default for Style {
     fn default() -> Self {
         Self {
+            grid: None,
+            cell: GridCell::default(),
+            transform: zest_core::geometry::Affine::IDENTITY,
             axis: Axis::Column,
             wrap: false,
             absolute: None,
@@ -122,6 +154,29 @@ impl Style {
         }
     }
     pub fn invalid_field(self) -> Option<&'static str> {
+        if self.transform.inverse().is_none() {
+            return Some("transform");
+        }
+        if let Some(grid) = self.grid
+            && (grid.columns.len().max(grid.rows.len()) > 4096
+                || grid.columns.iter().chain(grid.rows).any(|t| match *t {
+                    Track::Auto => false,
+                    Track::Px(n) | Track::Fr(n) | Track::Percent(n) => !n.is_finite() || n < 0.,
+                }))
+        {
+            return Some("grid");
+        }
+        if self
+            .cell
+            .column
+            .unsigned_abs()
+            .max(self.cell.row.unsigned_abs())
+            .max(self.cell.columns)
+            .max(self.cell.rows)
+            > 4096
+        {
+            return Some("cell");
+        }
         if let Some(point) = self.absolute
             && [point.x, point.y].iter().any(|n| !(*n as f32).is_finite())
         {
@@ -176,8 +231,32 @@ impl Style {
             Length::Px(value) => Dimension::length(value),
             Length::Percent(value) => Dimension::percent(value),
         };
+        use taffy::prelude::{auto, fr, length, line, percent, span};
+        let tracks = |list: &[Track]| {
+            list.iter()
+                .map(|t| match *t {
+                    Track::Auto => auto(),
+                    Track::Px(n) => length(n),
+                    Track::Percent(n) => percent(n),
+                    Track::Fr(n) => fr(n),
+                })
+                .collect()
+        };
+        let placement = |start: i16, count: u16| taffy::Line {
+            start: if start == 0 { auto() } else { line(start) },
+            end: if count == 0 { auto() } else { span(count) },
+        };
+        let grid = self.grid.unwrap_or_default();
         taffy::Style {
-            display: taffy::Display::Flex,
+            display: if self.grid.is_some() {
+                taffy::Display::Grid
+            } else {
+                taffy::Display::Flex
+            },
+            grid_template_columns: tracks(grid.columns),
+            grid_template_rows: tracks(grid.rows),
+            grid_column: placement(self.cell.column, self.cell.columns),
+            grid_row: placement(self.cell.row, self.cell.rows),
             flex_wrap: if self.wrap {
                 taffy::FlexWrap::Wrap
             } else {

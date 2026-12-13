@@ -1,8 +1,8 @@
 //! Zest provides a headless ECS scene and an optional wgpu renderer
 //! behind the `gpu` feature. The `text` feature adds a window-independent Unicode
 //! editing model; `text-raster` adds explicit-font paragraph rasterization.
-//! The optional `layout` feature adds retained headless Flexbox scene layout.
-//! `layout-text` connects shaped paragraph measurement to Flexbox leaves.
+//! The optional `layout` feature adds retained headless Flexbox and Grid layout.
+//! `layout-text` connects shaped paragraph measurement to layout leaves.
 //! Enable `widgets` for immediate controls, themes, input and painted frames.
 //! `desktop`, `android` and `ios` add native event loops on the corresponding
 //! platforms. `extras` adds optional editor controls.
@@ -17,6 +17,7 @@
 //! # Ok::<(), zest::geometry::InvalidScaleFactor>(())
 //! ```
 #![cfg_attr(feature = "desktop", doc = include_str!("../docs/widgets.md"))]
+#![cfg_attr(feature = "widgets", doc = include_str!("../docs/devtools.md"))]
 #![cfg_attr(feature = "extras", doc = include_str!("../docs/extras.md"))]
 #![cfg_attr(feature = "theme-files", doc = include_str!("../docs/themes.md"))]
 #![cfg_attr(feature = "paths", doc = include_str!("../docs/paths.md"))]

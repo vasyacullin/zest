@@ -99,6 +99,8 @@ palette_fields!(
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct FileTheme {
+    #[serde(default)]
+    components: crate::Components,
     version: u32,
     #[serde(default, skip_serializing)]
     base: Base,
@@ -114,6 +116,21 @@ struct FileTheme {
 }
 
 fn validate(theme: &Theme) -> Result<(), ThemeError> {
+    let c = theme.components;
+    if c.editor_height
+        .is_some_and(|height| !(1.0..=512.0).contains(&height))
+    {
+        return Err(ThemeError::Invalid(
+            "editor_height must be between 1 and 512",
+        ));
+    }
+    if [c.button_radius, c.button_padding]
+        .into_iter()
+        .flatten()
+        .any(|n| !(0.0..=512.0).contains(&n))
+    {
+        return Err(ThemeError::Invalid("invalid component metric"));
+    }
     for (font, message) in [
         (theme.body, "invalid body font"),
         (theme.heading, "invalid heading font"),
@@ -163,6 +180,7 @@ fn parse(bytes: &[u8]) -> Result<Theme, ThemeError> {
         None => base.transition,
     };
     let theme = Theme {
+        components: file.components,
         colors: file.colors.resolve(base.colors),
         body: file.body.unwrap_or(base.body),
         heading: file.heading.unwrap_or(base.heading),
@@ -207,6 +225,7 @@ impl Theme {
         validate(self)?;
         serde_json::to_string_pretty(&FileTheme {
             version: VERSION,
+            components: self.components,
             base: Base::default(),
             colors: self.colors.into(),
             body: Some(self.body),
@@ -226,12 +245,18 @@ struct Update {
     error: Option<String>,
 }
 
+#[derive(Default)]
+struct PendingUpdate {
+    revision: u64,
+    update: Option<Update>,
+}
+
 /// One watched file. The worker reads on startup and every 350 ms. Only
 /// content or error changes wake the UI. Dropping the watcher stops polling.
 /// Read [Self::theme] after [Self::poll] at a frame boundary.
 pub struct ThemeWatcher {
     current: Update,
-    pending: Arc<Mutex<Option<Update>>>,
+    pending: Arc<Mutex<PendingUpdate>>,
     _stop: mpsc::Sender<()>,
 }
 
@@ -245,7 +270,7 @@ impl ThemeWatcher {
     ) -> io::Result<Self> {
         let path = path.into();
         let (stop, rx) = mpsc::channel();
-        let pending = Arc::new(Mutex::new(None));
+        let pending = Arc::new(Mutex::new(PendingUpdate::default()));
         let output = pending.clone();
         std::thread::Builder::new()
             .name("zest-theme".into())
@@ -253,6 +278,7 @@ impl ThemeWatcher {
                 let mut last = None;
                 let mut theme = fallback;
                 loop {
+                    let revision = output.lock().unwrap().revision;
                     let bytes = read(&path).map_err(|e| e.to_string());
                     if last.as_ref() != Some(&bytes) {
                         let result = bytes
@@ -266,8 +292,15 @@ impl ThemeWatcher {
                             }
                             Err(e) => Some(e),
                         };
+                        let mut pending = output.lock().unwrap();
+                        // An explicit save or reload may have raced this read.
+                        if pending.revision != revision {
+                            last = None;
+                            continue;
+                        }
                         last = Some(bytes);
-                        *output.lock().unwrap() = Some(Update { theme, error });
+                        pending.update = Some(Update { theme, error });
+                        drop(pending);
                         if !signal.request() {
                             break;
                         }
@@ -290,9 +323,15 @@ impl ThemeWatcher {
         })
     }
 
+    pub(crate) fn invalidate_pending(&self) {
+        let mut pending = self.pending.lock().unwrap();
+        pending.update = None;
+        pending.revision = pending.revision.wrapping_add(1);
+    }
+
     /// Publish the latest update. Returns true once per new result, including errors.
     pub fn poll(&mut self) -> bool {
-        if let Some(next) = self.pending.lock().unwrap().take() {
+        if let Some(next) = self.pending.lock().unwrap().update.take() {
             self.current = next;
             true
         } else {

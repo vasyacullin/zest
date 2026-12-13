@@ -78,6 +78,7 @@ pub(crate) struct Panel {
     pub horizontal: bool,
     pub nav: bool,
     pub clips: Vec<Bounds>,
+    pub parent_item: Item,
 }
 impl Panel {
     pub fn root(size: V) -> Self {
@@ -105,6 +106,7 @@ impl Panel {
             scroll_x: 0.,
             max_x: 0.,
             clips: Vec::new(),
+            parent_item: Item::default(),
         }
     }
     pub fn base(&self) -> V {
@@ -225,6 +227,8 @@ impl<'a> Window<'a> {
             });
         }
         if !self.child {
+            // Всплывающее окно не должно менять позицию следующего элемента родителя.
+            panel.parent_item = std::mem::take(&mut s.last);
             panel.clips = std::mem::take(&mut s.clips);
         }
         panel.pos = add(panel.base(), panel.pad);

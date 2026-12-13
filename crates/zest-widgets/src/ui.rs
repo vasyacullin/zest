@@ -12,6 +12,24 @@ use zest_core::{
 use zest_layout::LayoutSnapshot;
 use zest_paint::{PaintError, Painter, Shadow};
 
+fn caption_strokes(
+    p: &mut Painter<'_>,
+    b: Rect<Logical>,
+    ink: Color,
+    lines: &[[f64; 4]],
+) -> Result<(), PaintError> {
+    let pos = |x, y| Point::new(b.origin.x + x, b.origin.y + y);
+    for &[x, y, u, v] in lines {
+        p.line(zest_paint::Line::new(
+            pos(x, y),
+            pos(u, v),
+            1.2,
+            ink.linear(),
+        ))?;
+    }
+    Ok(())
+}
+
 /// Result of declaring a widget. Input is routed against the last completed layout.
 /// The ID can also be used to inspect this frame's new bounds after building it.
 #[derive(Debug)]
@@ -102,6 +120,8 @@ impl Response {
             .iter()
             .any(|a| matches!(a, Action::Release(_)))
     }
+    /// Latest pointer action in the untransformed layout coordinates of
+    /// this widget. Map through its LayoutBox transform to compare other widgets.
     pub fn pointer_position(&self) -> Option<Point<Logical>> {
         self.input.actions.iter().rev().find_map(|a| match a {
             Action::Press(p, ..) | Action::Drag(p) | Action::Release(p) => Some(*p),
@@ -127,6 +147,8 @@ pub trait Widget {
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[must_use]
 pub struct Panel {
+    pub blur: f32,
+    pub gradient: Option<(Color, Color)>,
     pub style: Style,
     pub background: Color,
     pub border: Color,
@@ -141,6 +163,8 @@ impl Default for Panel {
                 shrink: 0.0,
                 ..Default::default()
             },
+            blur: 0.,
+            gradient: None,
             background: Color::TRANSPARENT,
             border: Color::TRANSPARENT,
             border_width: 0.0,
@@ -150,6 +174,46 @@ impl Default for Panel {
     }
 }
 impl Panel {
+    pub fn gradient(mut self, top: Color, bottom: Color) -> Self {
+        self.gradient = Some((top, bottom));
+        self
+    }
+    pub fn backdrop_blur(mut self, blur: f32) -> Self {
+        self.blur = blur;
+        self
+    }
+    pub fn glass(self, blur: f32, tint: Color) -> Self {
+        self.backdrop_blur(blur)
+            .background(tint)
+            .border(1., Color::WHITE.alpha(96))
+    }
+    pub fn transform(mut self, t: Affine<Logical, Logical>) -> Self {
+        self.style.transform = t;
+        self
+    }
+    pub fn rotate(mut self, radians: f64) -> Self {
+        self.style.transform = self.style.transform.then(Affine::rotation(radians));
+        self
+    }
+    pub fn scale(mut self, factor: f64) -> Self {
+        self.style.transform = self.style.transform.then(Affine::scale(factor, factor));
+        self
+    }
+    pub fn grid(columns: &'static [Track], rows: &'static [Track]) -> Self {
+        let mut panel = Self::column();
+        panel.style.grid = Some(Grid { columns, rows });
+        panel
+    }
+    pub fn cell(mut self, column: i16, row: i16) -> Self {
+        self.style.cell.column = column;
+        self.style.cell.row = row;
+        self
+    }
+    pub fn span(mut self, columns: u16, rows: u16) -> Self {
+        self.style.cell.columns = columns;
+        self.style.cell.rows = rows;
+        self
+    }
     /// Position a window root in the host's usable rectangle without adding
     /// an identity scope as system chrome appears or disappears.
     pub(crate) fn in_content(mut self, content: Rect<Logical>) -> Self {
@@ -274,6 +338,8 @@ pub struct CanvasInfo {
 type PaintFn = dyn Fn(&mut Painter<'_>, CanvasInfo) -> Result<(), PaintError>;
 pub(crate) enum Visual {
     Panel {
+        blur: f32,
+        gradient: Option<(Color, Color)>,
         background: Color,
         shadow: Option<Shadow>,
         border: Color,
@@ -281,7 +347,7 @@ pub(crate) enum Visual {
         radius: f32,
     },
     Label,
-    Button(ButtonStyle, bool, Option<Icon>),
+    Button(ButtonStyle, bool, Option<Icon>, Option<Shadow>),
     ComboBox(bool),
     Toggle(bool),
     Slider {
@@ -305,6 +371,7 @@ pub(crate) struct Node {
 
 #[derive(Clone, Copy)]
 pub(crate) struct Previous<'a> {
+    pub screen_origin: Option<[f64; 2]>,
     pub content: Rect<Logical>,
     pub animations: &'a HashMap<zest_core::ScopedKey, crate::motion::Motion>,
     pub hovered_files: &'a [std::path::PathBuf],
@@ -318,11 +385,23 @@ pub(crate) struct Previous<'a> {
     pub offsets: &'a HashMap<WidgetId, Point<Logical>>,
 }
 
+#[derive(Default, Clone, Debug)]
+pub struct WindowCommands {
+    pub title: Option<String>,
+    pub drag: bool,
+    pub toggle_maximize: bool,
+    pub system_menu: Option<Point<Logical>>,
+    pub title_region: Option<WidgetId>,
+}
 #[derive(Default)]
 pub(crate) struct Build {
+    pub window_commands: WindowCommands,
+    pub outline: Option<WidgetId>,
+    pub highlights: Vec<(Rect<Logical>, Color)>,
     pub views: Vec<WidgetId>,
     pub context_menus: std::collections::HashSet<WidgetId>,
     pub animations: HashMap<zest_core::ScopedKey, crate::motion::Motion>,
+    pub edited_strings: crate::inspect::EditedStrings,
     pub dropped_files: Vec<std::path::PathBuf>,
     pub cursor: Option<Cursor>,
     pub shortcuts: Vec<Shortcut>,
@@ -510,6 +589,84 @@ impl Ui<'_> {
     pub fn minimize(&mut self) {
         self.build.minimize = true;
     }
+    pub fn screen_origin(&self) -> Option<[f64; 2]> {
+        self.previous.screen_origin
+    }
+    pub fn window_title(&mut self, title: impl Into<String>) {
+        self.build.window_commands.title = Some(title.into());
+    }
+    pub fn drag_window(&mut self) {
+        self.build.window_commands.drag = true;
+    }
+    pub fn toggle_maximize(&mut self) {
+        self.build.window_commands.toggle_maximize = true;
+    }
+    /// Request the operating system's window menu at a client coordinate.
+    /// Currently supported by the Windows host.
+    pub fn show_window_menu(&mut self, point: Point<Logical>) {
+        if point.x.is_finite() && point.y.is_finite() {
+            self.build.window_commands.system_menu = Some(point);
+        }
+    }
+    /// Use with native decorations disabled. Double-click the title to maximize.
+    pub fn title_bar(&mut self, title: &str) {
+        self.window_title(title);
+        self.row(|ui| {
+            let grip = ui.add(
+                Button::new(title)
+                    .style(ButtonStyle::Quiet)
+                    .align(Align::Start)
+                    .grow(),
+            );
+            ui.build.window_commands.title_region = Some(grip.id.clone());
+            if grip.press_count() == Some(2) {
+                ui.toggle_maximize();
+            } else if grip.drag_started() {
+                ui.drag_window();
+            }
+            let action = |name: &str, icon| {
+                Button::new("")
+                    .icon(icon)
+                    .width(40.)
+                    .named(name)
+                    .style(ButtonStyle::Quiet)
+            };
+            if ui
+                .add(action("Minimize", |p, b, ink| {
+                    caption_strokes(p, b, ink, &[[4., 9., 14., 9.]])
+                }))
+                .clicked()
+            {
+                ui.minimize();
+            }
+            if ui
+                .add(action("Maximize or restore", |p, b, ink| {
+                    caption_strokes(
+                        p,
+                        b,
+                        ink,
+                        &[
+                            [4., 4., 14., 4.],
+                            [14., 4., 14., 14.],
+                            [14., 14., 4., 14.],
+                            [4., 14., 4., 4.],
+                        ],
+                    )
+                }))
+                .clicked()
+            {
+                ui.toggle_maximize();
+            }
+            if ui
+                .add(action("Close window", |p, b, ink| {
+                    caption_strokes(p, b, ink, &[[4., 4., 14., 14.], [14., 4., 4., 14.]])
+                }))
+                .clicked()
+            {
+                ui.close();
+            }
+        });
+    }
     pub fn scale(&self) -> ScaleFactor {
         self.frame.scale
     }
@@ -583,6 +740,14 @@ impl Ui<'_> {
     pub fn add(&mut self, widget: impl Widget) -> Response {
         self.add_keyed(call_site(), widget)
     }
+    #[track_caller]
+    pub fn transformed(&mut self, widget: impl Widget, t: Affine<Logical, Logical>) -> Response {
+        let r = self.add(widget);
+        if let Some(node) = self.build.nodes.get_mut(&r.id) {
+            node.style.transform = t;
+        }
+        r
+    }
     pub fn add_keyed(&mut self, key: impl ToString, widget: impl Widget) -> Response {
         self.push_id(key, |ui| widget.ui(ui))
     }
@@ -646,6 +811,8 @@ impl Ui<'_> {
                     enabled: self.enabled,
                     text: None,
                     visual: Visual::Panel {
+                        blur: panel.blur,
+                        gradient: panel.gradient,
                         background: panel.background,
                         shadow: panel.shadow,
                         border: panel.border,

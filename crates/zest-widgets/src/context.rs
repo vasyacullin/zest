@@ -28,6 +28,12 @@ pub struct EditorSnapshot<'a> {
 }
 
 impl<'a> EditorSnapshot<'a> {
+    /// UTF-16 offsets used by UIKit, Android and browser text fields.
+    pub fn selection_utf16(&self) -> [usize; 2] {
+        let offset = |i| self.text().get(..i).unwrap_or("").encode_utf16().count();
+        [offset(self.selection.anchor), offset(self.selection.head)]
+    }
+
     pub fn text(&self) -> &'a str {
         if self.placeholder {
             ""
@@ -105,6 +111,7 @@ pub struct FrameStats {
 /// as this snapshot, even if controls are removed or the context changes DPI.
 #[derive(Clone)]
 pub struct Frame {
+    pub window_commands: WindowCommands,
     pub layout: LayoutSnapshot,
     pub display_list: Arc<DisplayList>,
     pub stats: FrameStats,
@@ -132,6 +139,9 @@ impl Frame {
 /// Persistent state for one window or offscreen UI. Keep it between frames.
 /// No native handles, event loop or renderer are required.
 pub struct Context {
+    /// Physical screen position of the client area, when known by the host.
+    pub screen_origin: Option<[f64; 2]>,
+    pub(crate) inspector: Inspector,
     popup: Option<crate::popup::Popup>,
     pub(crate) wake: Arc<crate::background::Wake>,
     pub theme: Theme,
@@ -150,6 +160,7 @@ pub struct Context {
     paragraphs: HashMap<WidgetId, Positioned>,
     motion: HashMap<WidgetId, Motion>,
     animations: HashMap<zest_core::ScopedKey, Motion>,
+    edited_strings: crate::inspect::EditedStrings,
     stats: FrameStats,
 }
 
@@ -174,6 +185,8 @@ impl Context {
     pub fn with_fonts(fonts: &[&[u8]]) -> Result<Self, RasterError> {
         let theme = Theme::default();
         Ok(Self {
+            screen_origin: None,
+            inspector: Inspector::default(),
             popup: None,
             wake: Arc::default(),
             theme,
@@ -187,6 +200,7 @@ impl Context {
             paragraphs: HashMap::new(),
             motion: HashMap::new(),
             animations: HashMap::new(),
+            edited_strings: HashMap::new(),
             stats: FrameStats::default(),
         })
     }
@@ -212,6 +226,21 @@ impl Context {
         }
     }
 
+    /// Replace the font stack without losing widget state or the glyph budget.
+    /// Invalid fonts leave the previous stack and measurements intact.
+    pub fn set_fonts(&mut self, fonts: &[&[u8]]) -> Result<(), RasterError> {
+        let mut cache = TextCache::new(fonts)?;
+        cache.set_glyph_cache_budget(self.glyph_cache_stats().budget);
+        self.cache = cache;
+        // Even with the same text, a new face can change intrinsic sizes.
+        self.layout = LayoutTree::default();
+        self.paragraphs.clear();
+        self.repaint_signal().request();
+        Ok(())
+    }
+    pub fn pointer_captured(&self) -> bool {
+        self.input.captured().is_some()
+    }
     pub fn scene(&self) -> &Scene {
         &self.scene
     }
@@ -312,6 +341,8 @@ impl Context {
         build_ui: impl FnOnce(&mut Ui<'_>),
     ) -> Result<Frame, UiError> {
         let frame = input.into();
+        #[cfg(not(target_arch = "wasm32"))]
+        let start = self.inspector.open.then(std::time::Instant::now);
         let area = self.safe_area;
         if [
             frame.viewport.width,
@@ -340,8 +371,17 @@ impl Context {
         self.wake
             .pending
             .swap(false, std::sync::atomic::Ordering::AcqRel);
+        let playback = self.inspector.playback_step(frame);
+        let repaint = playback.and_then(|(events, next)| {
+            for event in events {
+                self.dispatch_input(event);
+            }
+            next
+        });
         let mut tree = zest_core::Ui::default();
         let mut build = Build {
+            repaint,
+            edited_strings: std::mem::take(&mut self.edited_strings),
             dropped_files: std::mem::take(&mut self.input.dropped_files),
             shortcuts: std::mem::take(&mut self.input.shortcuts),
             press: self.input.press.take(),
@@ -351,6 +391,7 @@ impl Context {
             ..Default::default()
         };
         let previous = Previous {
+            screen_origin: self.screen_origin,
             content,
             animations: &self.animations,
             hovered_files: &self.input.hovered_files,
@@ -382,6 +423,7 @@ impl Context {
         if ui.build.modal.is_none() {
             ui.finish_overlays(None);
         }
+        self.inspector.show(&mut ui);
         if let Some(error) = build.error.take() {
             return Err(error);
         }
@@ -485,7 +527,10 @@ impl Context {
                             r.width,
                             r.height,
                         )
-                        .intersection(&text.clip);
+                        .intersection(&text.clip)
+                        .and_then(|rect| {
+                            bounds.transform.map_rect(rect).intersection(&bounds.clip)
+                        });
                     }
                 }
                 for tile in &text.tiles {
@@ -497,6 +542,8 @@ impl Context {
             }
         }
         self.cache.finish();
+        let mut ranges =
+            (self.inspector.open && self.inspector.damage).then(devtools::PaintRanges::default);
         let list = Paint {
             scene: &self.scene,
             layout: &layout,
@@ -506,8 +553,9 @@ impl Context {
             frame,
             theme: self.theme,
         }
-        .draw(&mut build)
+        .draw(&mut build, ranges.as_mut())
         .map_err(UiError::Paint)?;
+        let list = Arc::new(list);
         let wants_text_input = focus.is_some_and(|id| id.role() == SemanticRole::TextField);
         self.paragraphs = paragraphs;
         if !build.images.is_empty() {
@@ -522,6 +570,16 @@ impl Context {
         stats.texture_bytes = textures.values().map(|p| p.rgba8().len()).sum();
         self.stats = stats;
         self.last_area = area;
+        let painted = ranges.map(|ranges| devtools::PaintRecord {
+            list: list.clone(),
+            ranges,
+        });
+        self.inspector
+            .observe(frame, &layout, &self.scene, &build.nodes, painted);
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(start) = start {
+            self.inspector.performance.frame_ms = start.elapsed().as_secs_f32() * 1000.;
+        }
         self.scene.take_paint_invalidation();
         if let Some(theme) = build.theme
             && self.theme != theme
@@ -530,9 +588,14 @@ impl Context {
             build.request(Duration::ZERO);
         }
         self.animations = build.animations;
+        build
+            .edited_strings
+            .retain(|_, (id, _)| build.nodes.contains_key(id));
+        self.edited_strings = build.edited_strings;
         Ok(Frame {
+            window_commands: build.window_commands,
             layout,
-            display_list: Arc::new(list),
+            display_list: list,
             stats,
             scale: frame.scale,
             repaint_after: build.repaint,

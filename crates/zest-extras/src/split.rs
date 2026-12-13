@@ -9,16 +9,40 @@ pub enum Side {
 
 /// Persistent divider state. Moving the divider changes its fraction. Resizing
 /// its parent only clamps the displayed lengths, retaining the preferred ratio.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct SplitPane {
+    #[serde(with = "axis_format")]
     axis: Axis,
     ratio: f64,
     initial: f64,
     minimum: [f64; 2],
+    #[serde(skip)]
     drag: Option<(f64, f64)>,
 }
 
+mod axis_format {
+    use super::Axis;
+    use serde::{Deserialize, Deserializer, Serializer};
+    pub fn serialize<S: Serializer>(value: &Axis, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_bool(*value == Axis::Row)
+    }
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Axis, D::Error> {
+        Ok(if bool::deserialize(d)? {
+            Axis::Row
+        } else {
+            Axis::Column
+        })
+    }
+}
+
 impl SplitPane {
+    pub(crate) fn valid(&self) -> bool {
+        [self.initial, self.ratio]
+            .iter()
+            .all(|v| (0.0..=1.0).contains(v))
+            && self.minimum.iter().all(|&v| v >= 0.0)
+            && self.minimum.iter().sum::<f64>().is_finite()
+    }
     /// [Axis::Row] divides left and right. [Axis::Column] divides top and bottom.
     pub fn new(axis: Axis, fraction: f64) -> Self {
         let ratio = if fraction.is_finite() {

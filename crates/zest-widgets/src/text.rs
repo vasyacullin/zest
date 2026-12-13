@@ -428,7 +428,7 @@ impl TextCache {
             layout.bounds.size.width - f64::from(pad.left + pad.right),
             layout.bounds.size.height - f64::from(pad.top + pad.bottom),
         );
-        let Some(clip) = layout.clip.intersection(&rect) else {
+        let Some(clip) = layout.local_clip().intersection(&rect) else {
             return Ok(None);
         };
         let editor = match &node.visual {

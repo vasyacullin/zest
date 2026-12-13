@@ -9,7 +9,7 @@ pub struct DockResponse {
 
 struct Area {
     pane: PaneId,
-    bounds: Rect<Logical>,
+    node: zest_widgets::LayoutBox,
     tabs: Vec<(usize, Rect<Logical>)>,
 }
 
@@ -20,13 +20,19 @@ enum Drop {
 }
 
 const BAR: f64 = 40.0;
+mod windows;
+pub use windows::DockWindows;
+use windows::WindowFrame;
 
 impl Area {
     fn target(&self, p: Point<Logical>) -> Option<(Drop, Rect<Logical>)> {
-        let b = self.bounds;
-        if !b.contains(p) {
+        // Hit-test the transformed pane and its clip stack in window space.
+        // Drop slots and highlight geometry use the original layout coordinates.
+        if !self.node.contains(p) {
             return None;
         }
+        let p = self.node.local_point(p);
+        let b = self.node.bounds;
         let (x, y) = (b.origin.x, b.origin.y);
         let (w, h) = (b.size.width, b.size.height);
         if p.y < y + BAR {
@@ -147,16 +153,18 @@ impl<T: Clone + Eq + ToString, F: FnMut(&mut Ui<'_>, &T, Size<Logical>)> View<'_
                                 .color(color),
                         );
                     });
-                    if let Some(r) = ui
+                    let node = ui
                         .previous_layout()
-                        .and_then(|l| l.visible_bounds(&item.id))
-                    {
+                        .and_then(|l| l.path_to_root(&item.id).next());
+                    if let Some(r) = node.and_then(zest_widgets::LayoutBox::local_visible_bounds) {
                         tabs.push((i, r));
                     }
+                    let transform = node.map_or(Affine::IDENTITY, |b| b.transform);
+                    let window_point = |p| transform.map(p);
                     if item.hovered() {
                         ui.set_cursor(Cursor::Grab);
                     }
-                    if let Some(p) = item.press_position() {
+                    if let Some(p) = item.press_position().map(window_point) {
                         *self.drag = Some(Drag {
                             tab: tab.clone(),
                             start: p,
@@ -168,7 +176,7 @@ impl<T: Clone + Eq + ToString, F: FnMut(&mut Ui<'_>, &T, Size<Logical>)> View<'_
                     if let Some(d) = self.drag.as_mut().filter(|d| d.tab == *tab) {
                         self.captured = item.captured();
                         self.released = item.drag_stopped();
-                        if let Some(p) = item.pointer_position() {
+                        if let Some(p) = item.pointer_position().map(window_point) {
                             d.current = p;
                             d.active |= (p.x - d.start.x).hypot(p.y - d.start.y) > 4.0;
                         }
@@ -192,8 +200,14 @@ impl<T: Clone + Eq + ToString, F: FnMut(&mut Ui<'_>, &T, Size<Logical>)> View<'_
                     ids.push(item.id);
                 }
             });
-            if let Some(bounds) = ui.previous_layout().and_then(|l| l.visible_bounds(id)) {
-                self.areas.push(Area { pane, bounds, tabs });
+            if let Some(node) = ui.previous_layout().and_then(|l| l.path_to_root(id).next())
+                && node.visible_bounds().is_some()
+            {
+                self.areas.push(Area {
+                    pane,
+                    node: node.clone(),
+                    tabs,
+                });
             }
             if let Some(i) = focus {
                 activate = Some(i);
@@ -230,6 +244,16 @@ impl<T: Clone + Eq + ToString> Dock<T> {
         size: Size<Logical>,
         render: impl FnMut(&mut Ui<'_>, &T, Size<Logical>),
     ) -> DockResponse {
+        self.show_window(ui, key, size, render, &mut WindowFrame::default())
+    }
+    fn show_window(
+        &mut self,
+        ui: &mut Ui<'_>,
+        key: impl ToString,
+        size: Size<Logical>,
+        render: impl FnMut(&mut Ui<'_>, &T, Size<Logical>),
+        window: &mut WindowFrame<T>,
+    ) -> DockResponse {
         ui.panel_with(key, sized(Panel::column(), size), |ui, id| {
             let mut view = View {
                 groups: &mut self.groups,
@@ -248,6 +272,7 @@ impl<T: Clone + Eq + ToString> Dock<T> {
                 mut response,
                 ..
             } = view;
+            window.areas = areas;
             if ui.escape_pressed() || (!captured && !released) {
                 self.drag = None;
                 return response;
@@ -256,8 +281,11 @@ impl<T: Clone + Eq + ToString> Dock<T> {
                 return response;
             };
             if drag.active {
-                let target = areas.iter().find_map(|a| a.target(drag.current));
+                let target = window.areas.iter().find_map(|a| a.target(drag.current));
                 if released {
+                    if target.is_none() {
+                        window.outgoing = Some((drag.tab.clone(), drag.current));
+                    }
                     if let Some((drop, _)) = target
                         && self.apply_drop(&drag.tab, drop)
                     {

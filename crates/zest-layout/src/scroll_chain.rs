@@ -30,8 +30,8 @@ use super::*;
 pub struct ScrollPlan {
     /// Changed clipping nodes, starting with the target and walking outward.
     pub adjustments: Vec<ScrollAdjustment>,
-    /// Unconsumed offset delta. Each axis keeps its requested sign; callers may
-    /// leave it unused or forward it to another owner outside this layout scene.
+    /// Unconsumed offset delta in window coordinates, ready for another
+    /// owner outside the scene. Each viewport consumes along its local axes.
     pub remaining: Point<Logical>,
 }
 
@@ -113,14 +113,23 @@ impl LayoutSnapshot {
                 if let Some(offset) = pending(&node.id) {
                     metrics.offset = offset;
                 }
-                let (offset, rest) = metrics.consume(remaining)?;
+                let local = if node.transform == Affine::IDENTITY {
+                    remaining
+                } else {
+                    node.transform.inverse()?.map_vector(remaining)
+                };
+                let (offset, rest) = metrics.consume(local)?;
                 if offset != metrics.offset {
                     adjustments.push(ScrollAdjustment {
                         widget: node.id.clone(),
                         offset,
                     });
+                    remaining = if node.transform == Affine::IDENTITY {
+                        rest
+                    } else {
+                        node.transform.map_vector(rest)
+                    };
                 }
-                remaining = rest;
             }
             if remaining.x == 0.0 && remaining.y == 0.0 {
                 break;
