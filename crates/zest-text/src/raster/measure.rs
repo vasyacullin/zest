@@ -40,6 +40,47 @@ pub enum MeasureWidth {
     /// A finite nonnegative logical width; zero is a valid measurement constraint.
     Definite(f32),
 }
+
+impl MeasureWidth {
+    fn physical(self, scale: f32) -> Result<Option<f32>, RasterError> {
+        match self {
+            Self::MinContent => Ok(Some(0.0)),
+            Self::MaxContent => Ok(None),
+            Self::Definite(width)
+                if width.is_finite() && width >= 0.0 && (width * scale).is_finite() =>
+            {
+                Ok(Some(width * scale))
+            }
+            _ => Err(RasterError::InvalidOptions),
+        }
+    }
+}
+
+impl ParagraphLayout {
+    pub(super) fn new(
+        text: String,
+        mut layout: Layout<()>,
+        scale: f32,
+        width: Option<f32>,
+    ) -> Result<Self, RasterError> {
+        layout.break_all_lines(width);
+        layout.align(Alignment::Start, AlignmentOptions::default());
+        if !layout.width().is_finite()
+            || !layout.height().is_finite()
+            || !layout.full_width().is_finite()
+        {
+            return Err(RasterError::LayoutTooLarge);
+        }
+        Ok(Self {
+            identity: Arc::new(()),
+            text,
+            layout,
+            scale,
+            ink: (0.0, 0.0),
+            extent: Default::default(),
+        })
+    }
+}
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TextMeasurement {
     /// Logical typographic width including trailing whitespace, excluding ink overhangs.
@@ -62,17 +103,18 @@ impl ShapedText {
     pub fn scale(&self) -> f32 {
         self.scale
     }
+    /// Retain geometry for scrolling and editing independently of pixel
+    /// allocation. Use [Rasterizer::rasterize_region] to paint just one tile.
+    pub fn reflow(&self, width: MeasureWidth) -> Result<ParagraphLayout, RasterError> {
+        ParagraphLayout::new(
+            self.text.clone(),
+            self.layout.clone(),
+            self.scale,
+            width.physical(self.scale)?,
+        )
+    }
     pub fn measure(&self, width: MeasureWidth) -> Result<TextMeasurement, RasterError> {
-        let width = match width {
-            MeasureWidth::MinContent => Some(0.0),
-            MeasureWidth::MaxContent => None,
-            MeasureWidth::Definite(width) => {
-                if !width.is_finite() || width < 0.0 || !(width * self.scale).is_finite() {
-                    return Err(RasterError::InvalidOptions);
-                }
-                Some(width * self.scale)
-            }
-        };
+        let width = width.physical(self.scale)?;
         let mut layout = self.layout.clone();
         layout.break_all_lines(width);
         layout.align(Alignment::Start, AlignmentOptions::default());
@@ -100,7 +142,22 @@ impl Rasterizer {
         families: &[&str],
         options: ShapeOptions,
     ) -> Result<ShapedText, RasterError> {
+        self.shape_weighted(text, families, options, 400)
+    }
+
+    /// Shape with an explicit OpenType weight. Variable fonts use the
+    /// corresponding axis, static families use the nearest matching face.
+    pub fn shape_weighted(
+        &mut self,
+        text: &str,
+        families: &[&str],
+        options: ShapeOptions,
+        weight: u16,
+    ) -> Result<ShapedText, RasterError> {
         options.validate()?;
+        if !(1..=1000).contains(&weight) {
+            return Err(RasterError::InvalidOptions);
+        }
         if text.len() > MAX_TEXT_BYTES {
             return Err(RasterError::InputTooLarge);
         }
@@ -120,6 +177,9 @@ impl Rasterizer {
             .layout
             .ranged_builder(&mut self.fonts, text, options.scale, false);
         builder.push_default(StyleProperty::FontSize(options.font_size));
+        builder.push_default(StyleProperty::FontWeight(parley::FontWeight::new(
+            f32::from(weight),
+        )));
         builder.push_default(names.as_slice());
         Ok(ShapedText {
             text: text.to_owned(),

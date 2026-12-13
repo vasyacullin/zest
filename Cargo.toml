@@ -1,6 +1,12 @@
 [workspace]
-members = ["crates/zest-core", "crates/zest-paint", "crates/zest-gpu", "crates/zest-text", "crates/zest-layout", "demos/headless", "demos/quad", "demos/text", "demos/layout", "demos/layout-text"]
-exclude = ["examples/gpui", "examples/egui", "examples/imgui", "examples/dear-imgui-rs"]
+members = [
+    "crates/zest-web", "crates/zest-immediate",
+    "crates/zest-core", "crates/zest-paint", "crates/zest-gpu", "crates/zest-text",
+    "crates/zest-layout", "crates/zest-widgets", "crates/zest-platform", "crates/zest-extras",
+    "demos/headless", "demos/quad", "demos/text", "demos/layout", "demos/layout-text",
+    "demos/common", "demos/gallery", "demos/workbench", "demos/adaptive", "demos/android",
+]
+exclude = ["examples"]
 resolver = "3"
 
 [workspace.package]
@@ -17,19 +23,32 @@ zest-gpu = { path = "crates/zest-gpu" }
 zest-paint = { path = "crates/zest-paint" }
 zest-text = { path = "crates/zest-text" }
 zest-layout = { path = "crates/zest-layout" }
+zest-widgets = { path = "crates/zest-widgets" }
+zest-extras = { path = "crates/zest-extras" }
+zest-platform = { path = "crates/zest-platform" }
+zest-demo = { path = "demos/common" }
 taffy = { version = "=0.15.1", default-features = false, features = ["std", "taffy_tree", "flexbox"] }
 unicode-segmentation = "=1.13.3"
 naga = { version = "=30.0.1", features = ["wgsl-in"] }
-wgpu-types = "=30.0.1"
+wesl = "=0.4.0"
+wgpu = { version = "=30.0.1", default-features = false, features = ["std", "wgsl", "dx12", "vulkan", "metal"] }
+pollster = "=0.4.0"
 raw-window-handle = "=0.6.2"
 winit = "=0.30.13"
+accesskit = "=0.24.1"
+accesskit_winit = "=0.33.2"
+accesskit_consumer = "=0.38.0"
+arboard = { version = "=3.7.0", default-features = false, features = ["wayland-data-control"] }
+serde = { version = "=1.0.229", features = ["derive"] }
+serde_json = "=1.0.157"
+lyon_tessellation = "=1.0.23"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
 
 [package]
 name = "zest"
-description = "A hybrid Rust GUI engine — early foundation"
+description = "Hybrid Rust UI with immediate widgets, retained layout and wgpu rendering"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -42,6 +61,9 @@ zest-paint.workspace = true
 zest-gpu = { workspace = true, optional = true }
 zest-text = { workspace = true, optional = true }
 zest-layout = { workspace = true, optional = true }
+zest-widgets = { workspace = true, optional = true }
+zest-extras = { workspace = true, optional = true }
+zest-platform = { workspace = true, optional = true }
 
 [features]
 default = []
@@ -49,7 +71,15 @@ gpu = ["dep:zest-gpu"]
 text = ["dep:zest-text"]
 text-raster = ["text", "zest-text/raster"]
 layout = ["dep:zest-layout"]
+paths = ["zest-paint/paths", "zest-widgets?/paths"]
 layout-text = ["layout", "text-raster", "zest-layout/text"]
+widgets = ["dep:zest-widgets", "layout-text", "zest-gpu?/widgets"]
+theme-files = ["widgets", "zest-widgets/theme-files"]
+extras = ["widgets", "dep:zest-extras"]
+desktop = ["widgets", "gpu", "dep:zest-platform"]
+android = ["widgets", "gpu", "dep:zest-platform"]
+ios = ["widgets", "gpu", "dep:zest-platform"]
+accessibility = ["desktop", "zest-platform/accessibility"]
 
 [lints]
 workspace = true

@@ -42,8 +42,10 @@ pub(super) fn check(renderer: &mut Renderer) -> Result<(), Box<dyn std::error::E
     }
     renderer.wait_idle()?;
     let wrapped = renderer.upload_stats();
+    // The preceding image test deliberately trimmed and recreated the
+    // staging buffer. No additional allocation is needed to wrap the ring.
     if wrapped.capacity != 4096
-        || wrapped.buffer_allocations != 1
+        || wrapped.buffer_allocations != before.buffer_allocations.max(1)
         || wrapped.ring_uploads < before.ring_uploads + 64
         || wrapped.wraps <= before.wraps
         || wrapped.pending_bytes != 0
@@ -78,7 +80,7 @@ pub(super) fn check(renderer: &mut Renderer) -> Result<(), Box<dyn std::error::E
     renderer.wait_idle()?;
     let after = renderer.upload_stats();
     if after.dedicated_allocations != before.dedicated_allocations + 1
-        || after.buffer_allocations != 1
+        || after.buffer_allocations != wrapped.buffer_allocations
         || after.pending_bytes != 0
         || renderer.image_stats().live != live
         || renderer.image_stats().retired != 0

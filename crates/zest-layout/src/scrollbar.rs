@@ -99,6 +99,9 @@ impl ScrollbarGeometry {
     pub fn track(self) -> Rect<Logical> {
         self.track
     }
+    pub fn axis(self) -> Axis {
+        self.axis
+    }
     pub fn thumb(self) -> Rect<Logical> {
         self.thumb
     }

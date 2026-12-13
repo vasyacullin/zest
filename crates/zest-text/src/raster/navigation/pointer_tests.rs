@@ -1,7 +1,7 @@
 use super::tests::paragraph_at_scale;
 use super::*;
 
-fn point(paragraph: &Paragraph, offset: usize, rtl: bool) -> (f64, f64) {
+fn point(paragraph: &ParagraphLayout, offset: usize, rtl: bool) -> (f64, f64) {
     let rect = paragraph.caret(offset).unwrap();
     (
         rect.x + if rtl { -0.1 } else { 0.1 },

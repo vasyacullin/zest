@@ -35,6 +35,21 @@ pub struct ScrollPlan {
     pub remaining: Point<Logical>,
 }
 
+impl ScrollMetrics {
+    /// Apply a delta to one viewport. Returns its absolute offset and the
+    /// unconsumed delta to pass to a parent. Invalid metrics return `None`.
+    /// This also works for inner viewports such as multiline text fields.
+    pub fn consume(self, delta: Point<Logical>) -> Option<(Point<Logical>, Point<Logical>)> {
+        let axis = |current: f64, max: f64, amount: f64| {
+            (max.is_finite() && (0.0..=max).contains(&current) && amount.is_finite())
+                .then(|| consume(current, max, amount))
+        };
+        let (x, rx) = axis(self.offset.x, self.max_offset.x, delta.x)?;
+        let (y, ry) = axis(self.offset.y, self.max_offset.y, delta.y)?;
+        Some((Point::new(x, y), Point::new(rx, ry)))
+    }
+}
+
 impl LayoutSnapshot {
     /// Route an offset delta from a known target through its clipping ancestors.
     /// Positive components increase scroll offsets (opposite to wheel content
@@ -52,6 +67,20 @@ impl LayoutSnapshot {
         target: &WidgetId,
         delta: Point<Logical>,
         boundary: Option<&WidgetId>,
+    ) -> Option<ScrollPlan> {
+        self.scroll_plan_with_offsets(target, delta, boundary, |_| None)
+    }
+
+    /// Route another wheel or touch delta before the next layout. Supply any
+    /// pending absolute scroll offsets from earlier events in the same batch.
+    /// Missing offsets use the snapshot. Out-of-range offsets invalidate the
+    /// plan. Hit testing still uses the most recent displayed geometry.
+    pub fn scroll_plan_with_offsets(
+        &self,
+        target: &WidgetId,
+        delta: Point<Logical>,
+        boundary: Option<&WidgetId>,
+        mut pending: impl FnMut(&WidgetId) -> Option<Point<Logical>>,
     ) -> Option<ScrollPlan> {
         if !delta.x.is_finite() || !delta.y.is_finite() {
             return None;
@@ -80,18 +109,18 @@ impl LayoutSnapshot {
         for index in path {
             if self.0.clipping[index] {
                 let node = &self.0.boxes[index];
-                let (x, rest_x) =
-                    consume(node.scroll.offset.x, node.scroll.max_offset.x, remaining.x);
-                let (y, rest_y) =
-                    consume(node.scroll.offset.y, node.scroll.max_offset.y, remaining.y);
-                let offset = Point::new(x, y);
-                if offset != node.scroll.offset {
+                let mut metrics = node.scroll;
+                if let Some(offset) = pending(&node.id) {
+                    metrics.offset = offset;
+                }
+                let (offset, rest) = metrics.consume(remaining)?;
+                if offset != metrics.offset {
                     adjustments.push(ScrollAdjustment {
                         widget: node.id.clone(),
                         offset,
                     });
                 }
-                remaining = Point::new(rest_x, rest_y);
+                remaining = rest;
             }
             if remaining.x == 0.0 && remaining.y == 0.0 {
                 break;

@@ -7,7 +7,7 @@ impl LayoutSnapshot {
     /// the same layering. Minimum edges belong to a box, maximum edges do not.
     /// The predicate selects interactive/enabled IDs; containers can be excluded.
     /// Uses this immutable snapshot only: compute current geometry before input.
-    /// Includes effective rectangular ancestor clips. Transforms are not supported.
+    /// Includes all rectangular and rounded clips. Transforms are not supported.
     pub fn hit_test(
         &self,
         point: Point<Logical>,
@@ -20,9 +20,7 @@ impl LayoutSnapshot {
         self.boxes()
             .iter()
             .rev()
-            .find(|node| {
-                node.clip.contains(point) && node.bounds.contains(point) && accepts(&node.id)
-            })
+            .find(|node| node.contains(point) && accepts(&node.id))
             .map(|node| &node.id)
     }
 }
@@ -49,6 +47,8 @@ mod tests {
                 LayoutBox {
                     id: a.clone(),
                     bounds: bounds[0],
+                    rounded_clips: Arc::from([]),
+                    rounds_children: false,
                     layout_bounds: bounds[0],
                     scroll: ScrollMetrics::default(),
                     clip: Rect::from_xywh(0.0, 0.0, viewport.width, viewport.height),
@@ -56,6 +56,8 @@ mod tests {
                 LayoutBox {
                     id: b.clone(),
                     bounds: bounds[1],
+                    rounded_clips: Arc::from([]),
+                    rounds_children: false,
                     layout_bounds: bounds[1],
                     scroll: ScrollMetrics::default(),
                     clip: Rect::from_xywh(0.0, 0.0, viewport.width, viewport.height),

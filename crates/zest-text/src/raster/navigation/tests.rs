@@ -1,5 +1,5 @@
 use super::*;
-use crate::raster::{RasterOptions, Rasterizer};
+use crate::raster::{Paragraph, RasterOptions, Rasterizer};
 use unicode_segmentation::UnicodeSegmentation;
 
 #[test]

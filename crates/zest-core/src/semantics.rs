@@ -1,6 +1,6 @@
 //! Semantic observations, queries and instance-bound focus/event targets.
 //! Platform accessibility bridges, custom roles and additional actions are separate.
-use crate::{Node, NodeKind, Scene, WidgetId};
+use crate::{Node, Scene, WidgetId};
 use bevy_ecs::{entity::Entity, world::WorldId};
 use std::{collections::HashMap, fmt, sync::Arc};
 mod diff;
@@ -8,10 +8,101 @@ pub use diff::SemanticChanges;
 mod target;
 pub use target::SemanticTarget;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SemanticRole {
     Group,
+    Table,
+    Row,
+    Tree,
+    TreeItem,
+    Tab,
     Button,
+    Label,
+    Heading,
+    Checkbox,
+    Switch,
+    Radio,
+    Selectable,
+    ComboBox,
+    Menu,
+    MenuItem,
+    Disclosure,
+    Slider,
+    ProgressBar,
+    TextField,
+    Separator,
+    Image,
+    Canvas,
+    InteractiveCanvas,
+}
+impl SemanticRole {
+    /// Default keyboard traversal and primary input eligibility.
+    pub fn focusable(self) -> bool {
+        matches!(
+            self,
+            Self::Button
+                | Self::Row
+                | Self::TreeItem
+                | Self::Tab
+                | Self::Checkbox
+                | Self::Switch
+                | Self::Radio
+                | Self::Selectable
+                | Self::ComboBox
+                | Self::MenuItem
+                | Self::Disclosure
+                | Self::Slider
+                | Self::TextField
+                | Self::InteractiveCanvas
+        )
+    }
+}
+
+/// Persistent control data, independent of the published name and input flags.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SemanticValue {
+    Checked(bool),
+    TreeItem {
+        level: usize,
+        selected: bool,
+        expanded: Option<bool>,
+    },
+    Selected(bool),
+    Choice {
+        selected: Option<String>,
+        expanded: bool,
+    },
+    Expanded(bool),
+    Text(String),
+    Range(SemanticRange),
+}
+
+/// Finite, ordered numeric data for sliders and progress indicators.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SemanticRange {
+    min: f64,
+    max: f64,
+    current: f64,
+}
+// All constructors exclude NaN.
+impl Eq for SemanticRange {}
+impl SemanticRange {
+    pub fn new(min: f64, max: f64, current: f64) -> Option<Self> {
+        (min.is_finite() && max.is_finite() && (min..=max).contains(&current)).then_some(Self {
+            min,
+            max,
+            current,
+        })
+    }
+    pub fn min(self) -> f64 {
+        self.min
+    }
+    pub fn max(self) -> f64 {
+        self.max
+    }
+    pub fn current(self) -> f64 {
+        self.current
+    }
 }
 /// Optional declaration metadata. None uses the scene label as the semantic
 /// name; Some("") explicitly supplies an empty name. Test IDs do not affect
@@ -22,6 +113,7 @@ pub struct SemanticProperties {
     pub name: Option<String>,
     pub description: Option<String>,
     pub test_id: Option<String>,
+    pub value: Option<SemanticValue>,
 }
 impl SemanticProperties {
     pub fn named(mut self, name: impl Into<String>) -> Self {
@@ -34,6 +126,10 @@ impl SemanticProperties {
     }
     pub fn test_id(mut self, id: impl Into<String>) -> Self {
         self.test_id = Some(id.into());
+        self
+    }
+    pub fn value(mut self, value: SemanticValue) -> Self {
+        self.value = Some(value);
         self
     }
 }
@@ -55,6 +151,7 @@ pub struct SemanticNode {
     pub name: String,
     pub description: Option<String>,
     pub test_id: Option<String>,
+    pub value: Option<SemanticValue>,
     pub parent: Option<WidgetId>,
     pub children: Vec<WidgetId>,
     pub state: SemanticState,
@@ -67,6 +164,7 @@ pub struct SemanticNode {
 pub struct SemanticQuery<'a> {
     role: Option<SemanticRole>,
     name: Option<&'a str>,
+    value: Option<&'a SemanticValue>,
     test_id: Option<&'a str>,
     id: Option<&'a WidgetId>,
     scope: Option<&'a WidgetId>,
@@ -83,6 +181,10 @@ impl<'a> SemanticQuery<'a> {
     }
     pub fn named(mut self, name: &'a str) -> Self {
         self.name = Some(name);
+        self
+    }
+    pub fn value(mut self, value: &'a SemanticValue) -> Self {
+        self.value = Some(value);
         self
     }
     pub fn test_id(mut self, id: &'a str) -> Self {
@@ -178,12 +280,13 @@ impl SemanticSnapshot {
                 query.role.is_none_or(|role| role == node.role)
                     && query.name.is_none_or(|name| name == node.name)
                     && query
+                        .value
+                        .is_none_or(|value| Some(value) == node.value.as_ref())
+                    && query
                         .test_id
                         .is_none_or(|id| node.test_id.as_deref() == Some(id))
                     && query.id.is_none_or(|id| id == &node.id)
-                    && query
-                        .scope
-                        .is_none_or(|scope| node.id.0.starts_with(&scope.0))
+                    && query.scope.is_none_or(|scope| node.id.is_within(scope))
                     && query
                         .enabled
                         .is_none_or(|enabled| enabled == node.state.enabled)
@@ -239,10 +342,8 @@ impl Scene {
             index.insert(id.clone(), nodes.len());
             entities.push(entity);
             nodes.push(SemanticNode {
-                role: match id.kind() {
-                    NodeKind::Button => SemanticRole::Button,
-                    NodeKind::Container => SemanticRole::Group,
-                },
+                role: id.role(),
+                value: properties.and_then(|properties| properties.value.clone()),
                 name: properties
                     .and_then(|properties| properties.name.as_ref())
                     .unwrap_or(&node.label)

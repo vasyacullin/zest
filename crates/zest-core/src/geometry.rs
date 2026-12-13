@@ -14,6 +14,8 @@
 //! ```
 
 use std::{fmt, marker::PhantomData};
+mod affine;
+pub use affine::{Affine, CanvasTransform};
 
 /// Device-independent window coordinates, before the window's DPI scale.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -118,6 +120,39 @@ impl<Space> Rect<Space> {
 
     fn max_y(&self) -> f64 {
         self.origin.y + self.size.height
+    }
+}
+
+/// Logical clipping shape shared by layout, hit testing and paint. The radius
+/// is limited to half the shorter side before applying any ancestor clips.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RoundedClip {
+    pub bounds: Rect<Logical>,
+    pub radius: f32,
+}
+
+impl RoundedClip {
+    pub const fn new(bounds: Rect<Logical>, radius: f32) -> Self {
+        Self { bounds, radius }
+    }
+
+    pub fn effective_radius(self) -> f64 {
+        let size = self.bounds.size;
+        f64::from(self.radius)
+            .min(0.5 * size.width.min(size.height))
+            .max(0.0)
+    }
+
+    /// Inherits the rectangle's half-open edges. Invalid radii reject all hits.
+    pub fn contains(self, point: Point<Logical>) -> bool {
+        let b = self.bounds;
+        if !b.contains(point) || !self.radius.is_finite() || self.radius < 0.0 {
+            return false;
+        }
+        let radius = self.effective_radius();
+        let dx = (radius - (point.x - b.origin.x).min(b.max_x() - point.x)).max(0.0);
+        let dy = (radius - (point.y - b.origin.y).min(b.max_y() - point.y)).max(0.0);
+        dx * dx + dy * dy <= radius * radius
     }
 }
 

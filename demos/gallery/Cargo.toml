@@ -1,0 +1,17 @@
+[package]
+name = "zest-gallery"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+zest = { path = "../..", features = ["accessibility", "extras", "theme-files"] }
+zest-demo.workspace = true
+
+[features]
+windows-gui = []
+
+[lints]
+workspace = true

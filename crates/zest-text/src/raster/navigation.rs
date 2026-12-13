@@ -1,4 +1,4 @@
-use super::{Affinity, Cursor, Paragraph, RasterError, TextRect};
+use super::{Affinity, Cursor, ParagraphLayout, RasterError, TextRect};
 use crate::Selection;
 use std::sync::Arc;
 use unicode_segmentation::UnicodeSegmentation;
@@ -61,7 +61,7 @@ impl LayoutSelection {
             && self.inner.focus() == other.inner.focus()
     }
 }
-impl Paragraph {
+impl ParagraphLayout {
     /// Resolves model offsets into a state with canonical initial affinity.
     /// Both offsets must be extended grapheme boundaries. Use selection_at to
     /// retain the actual clicked side of a boundary instead.
@@ -97,12 +97,12 @@ impl Paragraph {
             }
             SelectionGranularity::Word => parley::Selection::word_from_point(
                 &self.layout,
-                (x * f64::from(self.bitmap.scale)) as f32,
-                (y * f64::from(self.bitmap.scale)) as f32,
+                (x * f64::from(self.scale)) as f32,
+                (y * f64::from(self.scale)) as f32,
             )
             .text_range(),
             SelectionGranularity::Line => {
-                let y = y * f64::from(self.bitmap.scale);
+                let y = y * f64::from(self.scale);
                 let index = self
                     .layout
                     .lines()
@@ -283,7 +283,7 @@ impl Paragraph {
         };
         let metrics = line.metrics();
         let center = f64::from(metrics.block_min_coord + metrics.block_max_coord) * 0.5;
-        let distance = height * f64::from(self.bitmap.scale);
+        let distance = height * f64::from(self.scale);
         let target_y = match direction {
             PageDirection::Up => center - distance,
             PageDirection::Down => center + distance,
@@ -366,12 +366,7 @@ impl Paragraph {
     /// Logical caret geometry honoring the focus cursor's affinity.
     pub fn selection_caret(&self, selection: &LayoutSelection) -> Result<TextRect, RasterError> {
         self.validate_selection(selection)?;
-        Ok(self.rect(
-            selection
-                .inner
-                .focus()
-                .geometry(&self.layout, self.bitmap.scale),
-        ))
+        Ok(self.rect(selection.inner.focus().geometry(&self.layout, self.scale)))
     }
     /// Logical highlight rectangles honoring both endpoint affinities.
     pub fn selection_geometry(
@@ -391,8 +386,8 @@ impl Paragraph {
         self.hit_test(x, y)?;
         Ok(Cursor::from_point(
             &self.layout,
-            (x * f64::from(self.bitmap.scale)) as f32,
-            (y * f64::from(self.bitmap.scale)) as f32,
+            (x * f64::from(self.scale)) as f32,
+            (y * f64::from(self.scale)) as f32,
         ))
     }
     fn wrap_selection(&self, inner: parley::Selection) -> Result<LayoutSelection, RasterError> {

@@ -773,7 +773,7 @@ impl TextDemo {
                 bitmap.height,
             )?;
             let mut ink = 0;
-            for (index, source) in bitmap.rgba8.chunks_exact(4).enumerate() {
+            for (index, source) in bitmap.rgba8.as_chunks::<4>().0.iter().enumerate() {
                 let x = index as u32 % bitmap.width;
                 let y = index as u32 / bitmap.width;
                 let clipped = clip.is_some()

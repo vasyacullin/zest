@@ -1,9 +1,9 @@
 use crate::{RenderError, error};
-use zest_core::geometry::{Rect, ScaleFactor};
-use zest_paint::{ImageId, Primitive};
+use zest_core::geometry::{Logical, Point, Rect, ScaleFactor};
+use zest_paint::{GradientDirection, ImageId, Primitive};
 
-pub(crate) const STRIDE: usize = 32;
-pub(crate) const VERTEX_BYTES: usize = 6 * STRIDE;
+// Five vec4s per instance. The shader expands each into two triangles.
+pub(crate) const INSTANCE_BYTES: usize = 80;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Draw {
     pub image: Option<ImageId>,
@@ -13,10 +13,11 @@ pub(crate) struct Draw {
 pub(crate) struct Batch {
     pub bytes: Vec<u8>,
     pub draws: Vec<Draw>,
+    pub masks: Vec<u8>,
 }
 
 pub(crate) fn prepare(
-    primitives: &[Primitive],
+    primitives: impl ExactSizeIterator<Item = Primitive>,
     scale: ScaleFactor,
     width: u32,
     height: u32,
@@ -27,72 +28,247 @@ pub(crate) fn prepare(
     }
     let len = primitives
         .len()
-        .checked_mul(VERTEX_BYTES)
-        .filter(|n| *n as u64 <= max_bytes && *n / STRIDE <= u32::MAX as usize)
-        .ok_or_else(|| error("batch", "vertex data exceeds adapter buffer or draw limits"))?;
+        .checked_mul(INSTANCE_BYTES)
+        .filter(|n| *n as u64 <= max_bytes && *n / INSTANCE_BYTES <= u32::MAX as usize)
+        .ok_or_else(|| {
+            error(
+                "batch",
+                "instance data exceeds adapter buffer or draw limits",
+            )
+        })?;
     let mut bytes = Vec::new();
     bytes
         .try_reserve_exact(len)
-        .map_err(|e| error("vertex allocation", e))?;
+        .map_err(|e| error("instance allocation", e))?;
     let mut draws: Vec<Draw> = Vec::new();
-    for (index, primitive) in primitives.iter().enumerate() {
-        let (bounds, uv, color, image) = match *primitive {
+    let dpi = scale.get();
+    let ndc_x = |x| (2.0 * x / f64::from(width) - 1.0) as f32;
+    let ndc_y = |y| (1.0 - 2.0 * y / f64::from(height)) as f32;
+    let position = |rect: Rect<Logical>| {
+        let rect = rect.to_physical(scale);
+        [
+            ndc_x(rect.origin.x),
+            ndc_y(rect.origin.y),
+            ndc_x(rect.origin.x + rect.size.width),
+            ndc_y(rect.origin.y + rect.size.height),
+        ]
+    };
+    let box_params = |bounds: Rect<Logical>, radius: f32, tag: f32| {
+        let w = bounds.size.width * 0.5;
+        let h = bounds.size.height * 0.5;
+        let center = Point::new(bounds.origin.x + w, bounds.origin.y + h);
+        let shape = [
+            (w * dpi) as f32,
+            (h * dpi) as f32,
+            (f64::from(radius) * dpi) as f32,
+            tag,
+        ];
+        (shape, center)
+    };
+    for (index, primitive) in primitives.enumerate() {
+        let relative = |rect: Rect<Logical>, origin: Point<Logical>| {
+            let x = (rect.origin.x - origin.x) * dpi;
+            let y = (rect.origin.y - origin.y) * dpi;
+            [x, y, x + rect.size.width * dpi, y + rect.size.height * dpi].map(|n| n as f32)
+        };
+        let mut shape = [0.0; 4];
+        let premultiply = |[r, g, b, a]: [f32; 4]| [r * a, g * a, b * a, a];
+        let mut extra = [0.0; 4];
+        let (vertices, uv, color, image) = match primitive {
             Primitive::Quad(q) => {
                 q.validate().map_err(|e| error("quad", e))?;
-                (q.bounds, Rect::from_xywh(0.0, 0.0, 1.0, 1.0), q.color, None)
+                (
+                    position(q.bounds),
+                    [0.0, 0.0, 1.0, 1.0],
+                    premultiply(q.color),
+                    None,
+                )
             }
             Primitive::Image(i) => {
                 i.validate().map_err(|e| error("image", e))?;
-                (i.bounds, i.uv, i.tint, Some(i.id))
+                // Only images sample the current binding. Plain geometry can
+                // therefore stay in a run even when it precedes its first image.
+                shape[0] = f32::from(i.premultiplied);
+                shape[3] = -2.0;
+                let uv = [
+                    i.uv.origin.x,
+                    i.uv.origin.y,
+                    i.uv.origin.x + i.uv.size.width,
+                    i.uv.origin.y + i.uv.size.height,
+                ];
+                (
+                    position(i.bounds),
+                    uv.map(|n| n as f32),
+                    premultiply(i.tint),
+                    Some(i.id),
+                )
+            }
+            Primitive::Triangle(t) => {
+                t.validate().map_err(|e| error("triangle", e))?;
+                let [a, b, c] = t.points.map(|p| p.to_physical(scale));
+                shape[3] = -3.0;
+                let ab = [ndc_x(a.x), ndc_y(a.y), ndc_x(b.x), ndc_y(b.y)];
+                (
+                    ab,
+                    [ndc_x(c.x), ndc_y(c.y), 0., 0.],
+                    premultiply(t.color),
+                    None,
+                )
+            }
+            Primitive::Gradient { gradient, visible } => {
+                gradient.validate().map_err(|e| error("gradient", e))?;
+                let tag = match gradient.direction {
+                    GradientDirection::Horizontal => -4.0,
+                    GradientDirection::Vertical => -5.0,
+                };
+                let center;
+                (shape, center) = box_params(gradient.bounds, gradient.radius, tag);
+                extra = premultiply(gradient.end);
+                (
+                    position(visible),
+                    relative(visible, center),
+                    premultiply(gradient.start),
+                    None,
+                )
+            }
+            Primitive::SrgbGradient { gradient, visible } => {
+                gradient.validate().map_err(|e| error("sRGB gradient", e))?;
+                let center;
+                (shape, center) = box_params(gradient.bounds, gradient.radius, -7.);
+                // Two channels per float are exact integers, without any
+                // NaN bit patterns or a separate gradient buffer.
+                let packed = gradient.corners.map(|[r, g, b, a]| {
+                    [
+                        f32::from(u16::from_be_bytes([r, g])),
+                        f32::from(u16::from_be_bytes([b, a])),
+                    ]
+                });
+                let [a, b, c, d] = packed;
+                extra = [c[0], c[1], d[0], d[1]];
+                (
+                    position(visible),
+                    relative(visible, center),
+                    [a[0], a[1], b[0], b[1]],
+                    None,
+                )
+            }
+            Primitive::Shadow {
+                mut bounds,
+                radius,
+                shadow,
+                visible,
+            } => {
+                shadow
+                    .paint_bounds(bounds)
+                    .map_err(|e| error("shadow", e))?;
+                bounds.origin.x += shadow.offset.x;
+                bounds.origin.y += shadow.offset.y;
+                let center;
+                (shape, center) = box_params(bounds, radius, -6.);
+                extra[0] = (f64::from(shadow.blur_radius) * dpi) as f32;
+                (
+                    position(visible),
+                    relative(visible, center),
+                    premultiply(shadow.color),
+                    None,
+                )
+            }
+            Primitive::RoundedRect { rect, visible } => {
+                rect.validate().map_err(|e| error("rounded rect", e))?;
+                let center;
+                (shape, center) = box_params(
+                    rect.bounds,
+                    rect.radius,
+                    (f64::from(rect.border_width) * dpi) as f32,
+                );
+                extra = premultiply(rect.border_color);
+                (
+                    position(visible),
+                    relative(visible, center),
+                    premultiply(rect.color),
+                    None,
+                )
+            }
+            Primitive::Line { line, visible } => {
+                line.bounds().map_err(|e| error("line", e))?;
+                // -1 tags a capsule. The other fields are
+                // its endpoint relative to the start and the physical radius.
+                shape = [
+                    ((line.end.x - line.start.x) * dpi) as f32,
+                    ((line.end.y - line.start.y) * dpi) as f32,
+                    (f64::from(line.width) * 0.5 * dpi) as f32,
+                    -1.0,
+                ];
+                (
+                    position(visible),
+                    relative(visible, line.start),
+                    premultiply(line.color),
+                    None,
+                )
             }
         };
-        let rect = bounds.to_physical(scale);
-        let x0 = (2.0 * rect.origin.x / f64::from(width) - 1.0) as f32;
-        let x1 = (2.0 * (rect.origin.x + rect.size.width) / f64::from(width) - 1.0) as f32;
-        let y0 = (1.0 - 2.0 * rect.origin.y / f64::from(height)) as f32;
-        let y1 = (1.0 - 2.0 * (rect.origin.y + rect.size.height) / f64::from(height)) as f32;
-        if [x0, x1, y0, y1].iter().any(|v| !v.is_finite()) {
-            return Err(error("geometry", "coordinates exceed the finite GPU range"));
-        }
-        let [u0, v0, u1, v1] = [
-            uv.origin.x,
-            uv.origin.y,
-            uv.origin.x + uv.size.width,
-            uv.origin.y + uv.size.height,
-        ]
-        .map(|v| v as f32);
-        let [r, g, b, a] = color;
-        for [x, y, u, v] in [
-            [x0, y0, u0, v0],
-            [x0, y1, u0, v1],
-            [x1, y0, u1, v0],
-            [x1, y0, u1, v0],
-            [x0, y1, u0, v1],
-            [x1, y1, u1, v1],
-        ] {
-            for value in [x, y, u, v, r * a, g * a, b * a, a] {
-                bytes.extend_from_slice(&value.to_ne_bytes());
+        for value in vertices
+            .into_iter()
+            .chain(uv)
+            .chain(color)
+            .chain(shape)
+            .chain(extra)
+        {
+            if !value.is_finite() {
+                return Err(error("geometry", "coordinates exceed the finite GPU range"));
             }
+            bytes.extend_from_slice(&value.to_ne_bytes());
         }
-        if let Some(last) = draws.last_mut().filter(|d| d.image == image) {
-            last.count += 6;
+        if let Some(last) = draws.last_mut()
+            && (image.is_none() || last.image.is_none() || last.image == image)
+        {
+            last.image = last.image.or(image);
+            last.count += 1;
         } else {
             draws.push(Draw {
                 image,
-                first: (index * 6) as u32,
-                count: 6,
+                first: index as u32,
+                count: 1,
             });
         }
     }
-    Ok(Batch { bytes, draws })
+    Ok(Batch {
+        bytes,
+        draws,
+        masks: Vec::new(),
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     #[test]
-    fn shipped_wgsl_is_valid() {
-        crate::backend::shader().unwrap();
+    fn compiled_wesl_is_valid_for_the_wgpu_pipeline() {
+        let source = crate::backend::SHADER;
+        let shader = naga::front::wgsl::parse_str(source)
+            .unwrap_or_else(|e| panic!("{}", e.emit_to_string(source)));
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::empty(),
+        )
+        .validate(&shader)
+        .unwrap();
+        let entries = &shader.entry_points;
+        assert!(
+            entries
+                .iter()
+                .any(|e| e.name == "vs_main" && e.stage == naga::ShaderStage::Vertex)
+        );
+        assert!(
+            entries
+                .iter()
+                .any(|e| e.name == "fs_main" && e.stage == naga::ShaderStage::Fragment)
+        );
+        assert!(
+            entries
+                .iter()
+                .any(|e| e.name == "fs_clipped" && e.stage == naga::ShaderStage::Fragment)
+        );
     }
     use zest_core::resource::ResourceArena;
     use zest_paint::{Image, ImageResource, Quad};
@@ -104,22 +280,36 @@ mod tests {
     }
     #[test]
     fn fractional_dpi_uv_and_premultiplied_layout() {
-        let batch = prepare(&[quad()], ScaleFactor::new(1.5).unwrap(), 300, 150, 4096).unwrap();
+        let batch = prepare(
+            [quad()].into_iter(),
+            ScaleFactor::new(1.5).unwrap(),
+            300,
+            150,
+            4096,
+        )
+        .unwrap();
         let floats: Vec<_> = batch
             .bytes
-            .chunks_exact(4)
-            .map(|v| f32::from_ne_bytes(v.try_into().unwrap()))
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|v| f32::from_ne_bytes(*v))
             .collect();
-        assert_eq!(&floats[..8], &[-1.0, 1.0, 0.0, 0.0, 0.5, 0.25, 0.0, 0.5]);
-        assert_eq!(&floats[40..44], &[0.0, 0.0, 1.0, 1.0]);
+        assert_eq!(batch.bytes.len(), INSTANCE_BYTES);
+        assert_eq!(&floats[..4], &[-1.0, 1.0, 0.0, 0.0]);
+        assert_eq!(&floats[4..8], &[0.0, 0.0, 1.0, 1.0]);
+        assert_eq!(&floats[8..12], &[0.5, 0.25, 0.0, 0.5]);
+        assert_eq!(&floats[12..], &[0.0; 8]);
     }
     #[test]
-    fn only_adjacent_materials_merge_without_reordering() {
+    fn solids_share_an_image_run_and_texture_changes_preserve_order() {
         let mut ids = ResourceArena::<ImageResource, _>::default();
         let id = ids.insert(());
+        let id2 = ids.insert(());
         let image = Primitive::Image(Image::new(id, Rect::from_xywh(0.0, 0.0, 20.0, 20.0)));
+        let other = Primitive::Image(Image::new(id2, Rect::from_xywh(0.0, 0.0, 20.0, 20.0)));
         let batch = prepare(
-            &[quad(), quad(), image, image, quad()],
+            [quad(), image, quad(), image, quad(), other, quad(), image].into_iter(),
             ScaleFactor::default(),
             100,
             100,
@@ -130,34 +320,34 @@ mod tests {
             batch.draws,
             [
                 Draw {
-                    image: None,
+                    image: Some(id),
                     first: 0,
-                    count: 12
+                    count: 5
+                },
+                Draw {
+                    image: Some(id2),
+                    first: 5,
+                    count: 2
                 },
                 Draw {
                     image: Some(id),
-                    first: 12,
-                    count: 12
-                },
-                Draw {
-                    image: None,
-                    first: 24,
-                    count: 6
+                    first: 7,
+                    count: 1
                 }
             ]
         );
         assert!(
             prepare(
-                &[quad(), quad()],
+                [quad(), quad()].into_iter(),
                 ScaleFactor::default(),
                 100,
                 100,
-                VERTEX_BYTES as u64
+                INSTANCE_BYTES as u64
             )
             .is_err()
         );
         assert!(
-            prepare(&[], ScaleFactor::default(), 100, 100, 0)
+            prepare([].into_iter(), ScaleFactor::default(), 100, 100, 0)
                 .unwrap()
                 .bytes
                 .is_empty()
@@ -172,7 +362,7 @@ mod tests {
             q.color[0] = value;
             assert!(
                 prepare(
-                    &[Primitive::Quad(q)],
+                    [Primitive::Quad(q)].into_iter(),
                     ScaleFactor::default(),
                     100,
                     100,
@@ -181,6 +371,6 @@ mod tests {
                 .is_err()
             );
         }
-        assert!(prepare(&[quad()], ScaleFactor::default(), 0, 0, 4096).is_err());
+        assert!(prepare([quad()].into_iter(), ScaleFactor::default(), 0, 0, 4096).is_err());
     }
 }

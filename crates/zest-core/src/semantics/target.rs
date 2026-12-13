@@ -58,6 +58,17 @@ impl SemanticTarget {
         scene.dispatch_event(&self.id, event, handler)
     }
 }
+impl Scene {
+    /// Bind a known widget to its current instance without creating a snapshot.
+    /// Use [SemanticSnapshot::target] to act on a previously observed instance.
+    pub fn semantic_target(&self, id: &WidgetId) -> Option<SemanticTarget> {
+        Some(SemanticTarget {
+            id: id.clone(),
+            entity: *self.entities.get(id)?,
+            world: self.world.id(),
+        })
+    }
+}
 impl SemanticSnapshot {
     /// Bind the observed entity generation, even if currently disabled/blocked.
     /// A stale snapshot never binds a newly recreated instance by accident.

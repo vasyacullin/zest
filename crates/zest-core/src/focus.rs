@@ -1,4 +1,4 @@
-use crate::{Node, NodeKind, Scene, WidgetId, WidgetState};
+use crate::{Node, Scene, WidgetId, WidgetState};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FocusDirection {
@@ -57,7 +57,8 @@ impl Scene {
                 .get_mut::<WidgetState>(self.entities[&id])
                 .unwrap();
             let disabled = inherited || state.0 & WidgetState::LOCAL_DISABLED != 0;
-            if disabled != !state.enabled() {
+            let was_disabled = !state.enabled();
+            if was_disabled != disabled {
                 state.set(WidgetState::DISABLED, disabled);
                 state.set(WidgetState::PAINT_DIRTY, true);
             }
@@ -79,9 +80,9 @@ impl Scene {
         true
     }
 
-    /// Cycle enabled buttons in scene declaration preorder, wrapping at either
+    /// Cycle enabled controls in scene declaration preorder, wrapping at either
     /// end. The predicate supplies viewport/visibility or application eligibility.
-    /// Containers are skipped. If the old focus is excluded, start at the first
+    /// Non-interactive groups are skipped. If the old focus is excluded, start at the first
     /// (or last) eligible node; an empty order clears focus. Returns whether focus
     /// changed. No cached order can outlive a reconciliation.
     /// When a modal scope is open, traversal stays inside its innermost root.
@@ -100,7 +101,7 @@ impl Scene {
             if !state.enabled() {
                 continue;
             }
-            if id.kind() == NodeKind::Button && accepts(&id) {
+            if id.role().focusable() && accepts(&id) {
                 order.push(id.clone());
             }
             if let Some(children) = self.children.get(&Some(id)) {

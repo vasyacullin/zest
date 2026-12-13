@@ -41,9 +41,6 @@ impl Ring {
     pub fn oldest_fence(&self) -> Option<u64> {
         self.spans.front().map(|s| s.fence)
     }
-    pub fn latest_fence(&self) -> Option<u64> {
-        self.spans.back().map(|s| s.fence)
-    }
     pub fn reserve(&self, size: u64, alignment: u64) -> Option<Reservation> {
         if size == 0
             || !alignment.is_power_of_two()

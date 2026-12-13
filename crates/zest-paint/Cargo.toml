@@ -1,6 +1,6 @@
 [package]
 name = "zest-paint"
-description = "Ordered quad display lists and rectangular clipping for Zest"
+description = "Ordered display lists, clipped shapes and optional vector paths for Zest"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,6 +9,10 @@ publish.workspace = true
 
 [dependencies]
 zest-core.workspace = true
+lyon_tessellation = { workspace = true, optional = true }
+
+[features]
+paths = ["dep:lyon_tessellation"]
 
 [lints]
 workspace = true

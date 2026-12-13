@@ -99,6 +99,69 @@ fn nested_clips_intersect_and_propagate_through_nonclipping_containers() {
 }
 
 #[test]
+fn rounded_ancestors_apply_to_hits_and_follow_scrolling_without_relayout() {
+    let f = fixture();
+    let mut tree = LayoutTree::default();
+    let viewport = Size::new(200., 200.);
+    let style = |id: &WidgetId, offset| {
+        let mut s = f.style(id, true, true);
+        if id == &f.outer {
+            s.clip_radius = 100.;
+            s.scroll_offset.y = offset;
+        } else if id == &f.inner {
+            s.clip_radius = 24.;
+        }
+        s
+    };
+    tree.sync(&f.scene, |id| f.style(id, true, true)).unwrap();
+    let before = tree.compute(viewport).unwrap().snapshot;
+    tree.sync(&f.scene, |id| style(id, 0.)).unwrap();
+    let rounded = tree.compute(viewport).unwrap();
+    assert_eq!(rounded.stats, ComputeStats::default());
+    let after = rounded.snapshot;
+    let leaf = after.path_to_root(&f.leaf).next().unwrap();
+    assert_eq!(leaf.ancestor_clips().len(), 2);
+    assert_eq!(leaf.rounded_clips[0].effective_radius(), 30.25);
+    let wrapper = after.path_to_root(&f.wrapper).next().unwrap();
+    assert!(Arc::ptr_eq(&leaf.rounded_clips, &wrapper.rounded_clips));
+    let outer = after.path_to_root(&f.outer).next().unwrap();
+    assert!(outer.ancestor_clips().is_empty());
+    assert!(!outer.contains(Point::new(0.5, 0.5)));
+    assert!(outer.contains(Point::new(0., 30.25)));
+    assert!(!outer.contains(Point::new(80.5, 30.25)));
+    let inner_corner = Point::new(16., 16.);
+    let outer_corner = Point::new(79., 59.);
+    for point in [inner_corner, outer_corner] {
+        assert_eq!(before.hit_test(point, |id| id == &f.leaf), Some(&f.leaf));
+        assert!(after.hit_test(point, |id| id == &f.leaf).is_none());
+    }
+    assert_eq!(
+        after.hit_test(Point::new(40., 30.), |_| true),
+        Some(&f.leaf)
+    );
+    assert_eq!(after.hit_test(inner_corner, |_| true), Some(&f.outer));
+    tree.sync(&f.scene, |id| style(id, 16.)).unwrap();
+    let scrolled = tree.compute(viewport).unwrap();
+    assert_eq!(scrolled.stats, ComputeStats::default());
+    assert_eq!(
+        scrolled.snapshot.hit_test(inner_corner, |_| true),
+        Some(&f.leaf)
+    );
+    assert!(scrolled.snapshot.hit_test(outer_corner, |_| true).is_none());
+    assert!(!leaf.contains(inner_corner));
+    for clip_radius in [f32::NAN, f32::INFINITY, -1.] {
+        assert_eq!(
+            Style {
+                clip_radius,
+                ..Default::default()
+            }
+            .invalid_field(),
+            Some("clip_radius")
+        );
+    }
+}
+
+#[test]
 fn clip_only_updates_reuse_geometry_and_old_snapshots_and_failed_sync_is_atomic() {
     let f = fixture();
     let mut tree = LayoutTree::default();

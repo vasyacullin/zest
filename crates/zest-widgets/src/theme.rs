@@ -1,0 +1,193 @@
+//! Theme colors are authored in sRGB and converted to linear RGBA for paint.
+use std::time::Duration;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Color(pub [u8; 4]);
+
+impl Color {
+    pub const TRANSPARENT: Self = Self([0; 4]);
+    pub const WHITE: Self = Self::rgb(0xffffff);
+    pub const BLACK: Self = Self::rgb(0x000000);
+
+    /// Packed 0xRRGGBB.
+    pub const fn rgb(hex: u32) -> Self {
+        Self([(hex >> 16) as u8, (hex >> 8) as u8, hex as u8, 255])
+    }
+
+    /// Parse #RRGGBB or #RRGGBBAA in sRGB. The optional alpha byte is last.
+    pub fn from_hex(text: &str) -> Option<Self> {
+        let hex = text.strip_prefix('#')?;
+        if !matches!(hex.len(), 6 | 8) || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return None;
+        }
+        let value = u32::from_str_radix(hex, 16).ok()?;
+        Some(if hex.len() == 6 {
+            Self::rgb(value)
+        } else {
+            Self(value.to_be_bytes())
+        })
+    }
+
+    /// Lowercase sRGB hex, omitting the alpha byte for opaque colors.
+    pub fn to_hex(self) -> String {
+        let [r, g, b, a] = self.0;
+        if a == 255 {
+            format!("#{r:02x}{g:02x}{b:02x}")
+        } else {
+            format!("#{r:02x}{g:02x}{b:02x}{a:02x}")
+        }
+    }
+
+    #[must_use]
+    pub const fn alpha(mut self, alpha: u8) -> Self {
+        self.0[3] = alpha;
+        self
+    }
+
+    /// Interpolate a UI transition in display space, including opacity.
+    pub fn mix(self, other: Self, t: f32) -> Self {
+        let t = t.clamp(0.0, 1.0);
+        Self(std::array::from_fn(|i| {
+            (f32::from(self.0[i]) * (1.0 - t) + f32::from(other.0[i]) * t).round() as u8
+        }))
+    }
+
+    pub fn linear(self) -> [f32; 4] {
+        static TABLE: std::sync::OnceLock<[f32; 256]> = std::sync::OnceLock::new();
+        let table = TABLE.get_or_init(|| {
+            std::array::from_fn(|i| {
+                let x = i as f32 / 255.0;
+                if x <= 0.04045 {
+                    x / 12.92
+                } else {
+                    ((x + 0.055) / 1.055).powf(2.4)
+                }
+            })
+        });
+        let [r, g, b, a] = self.0;
+        [
+            table[r as usize],
+            table[g as usize],
+            table[b as usize],
+            f32::from(a) / 255.0,
+        ]
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(
+    feature = "theme-files",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(deny_unknown_fields)
+)]
+pub struct Font {
+    pub size: f32,
+    pub weight: u16,
+}
+impl Font {
+    pub const fn new(size: f32, weight: u16) -> Self {
+        Self { size, weight }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Palette {
+    pub background: Color,
+    pub surface: Color,
+    pub raised: Color,
+    pub text: Color,
+    pub muted: Color,
+    pub border: Color,
+    pub control: Color,
+    pub accent: Color,
+    pub on_accent: Color,
+    pub selection: Color,
+    pub focus: Color,
+    pub danger: Color,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Theme {
+    pub colors: Palette,
+    pub body: Font,
+    pub heading: Font,
+    pub caption: Font,
+    pub gap: f32,
+    pub control_height: f32,
+    pub radius: f32,
+    /// Zero disables widget transitions.
+    pub transition: Duration,
+}
+impl Default for Theme {
+    fn default() -> Self {
+        Self::light()
+    }
+}
+impl Theme {
+    pub const fn light() -> Self {
+        Self {
+            colors: Palette {
+                background: Color::rgb(0xf3f5fa),
+                surface: Color::WHITE,
+                raised: Color::rgb(0xe9edf6),
+                text: Color::rgb(0x182643),
+                muted: Color::rgb(0x54647f),
+                border: Color::rgb(0xd5dce9),
+                control: Color::rgb(0x7787a3),
+                accent: Color::rgb(0x3459d5),
+                on_accent: Color::WHITE,
+                selection: Color::rgb(0xe5ecff),
+                focus: Color::rgb(0x1244cc),
+                danger: Color::rgb(0xb22243),
+            },
+            body: Font::new(15.0, 450),
+            heading: Font::new(26.0, 720),
+            caption: Font::new(13.0, 450),
+            gap: 10.0,
+            control_height: 38.0,
+            radius: 8.0,
+            transition: Duration::from_millis(120),
+        }
+    }
+
+    pub const fn dark() -> Self {
+        Self {
+            colors: Palette {
+                background: Color::rgb(0x141a2b),
+                surface: Color::rgb(0x202940),
+                raised: Color::rgb(0x2b3754),
+                text: Color::rgb(0xf4f6fd),
+                muted: Color::rgb(0xb0bed8),
+                border: Color::rgb(0x394761),
+                control: Color::rgb(0x8695b4),
+                accent: Color::rgb(0xa6beff),
+                on_accent: Color::rgb(0x122559),
+                selection: Color::rgb(0x304577),
+                focus: Color::rgb(0xc8dcff),
+                danger: Color::rgb(0xff9baf),
+            },
+            ..Self::light()
+        }
+    }
+
+    pub const fn high_contrast() -> Self {
+        Self {
+            colors: Palette {
+                background: Color::BLACK,
+                surface: Color::BLACK,
+                raised: Color::rgb(0x202020),
+                text: Color::WHITE,
+                muted: Color::rgb(0xeeeeee),
+                border: Color::WHITE,
+                control: Color::WHITE,
+                accent: Color::rgb(0xffe65b),
+                on_accent: Color::BLACK,
+                selection: Color::rgb(0x253459),
+                focus: Color::rgb(0x5df2ff),
+                danger: Color::rgb(0xffb0c4),
+            },
+            transition: Duration::ZERO,
+            ..Self::light()
+        }
+    }
+}

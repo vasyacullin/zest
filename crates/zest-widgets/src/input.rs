@@ -1,0 +1,949 @@
+use crate::*;
+use std::{collections::HashMap, path::PathBuf};
+use zest_core::{
+    FocusDirection, Scene,
+    input::{ActivationKey, ActivationSource, ActivationState, InputResult},
+    semantics::{SemanticRole as Role, SemanticTarget},
+};
+use zest_layout::{LayoutBox, LayoutSnapshot, ScrollAdjustment, ScrollMetrics, ScrollbarGeometry};
+use zest_text::Selection;
+mod touch;
+pub use touch::TouchPhase;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Modifiers {
+    pub shift: bool,
+    /// Ctrl on Windows/Linux, Option on macOS for word movement.
+    pub word: bool,
+    /// The platform's primary shortcut modifier (Ctrl or Command).
+    pub command: bool,
+    pub alt: bool,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Key {
+    Tab,
+    Enter,
+    Space,
+    Escape,
+    Left,
+    Right,
+    Up,
+    Down,
+    Home,
+    End,
+    PageUp,
+    PageDown,
+    Backspace,
+    Delete,
+    SelectAll,
+    Undo,
+    Redo,
+    Cut,
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Cursor {
+    #[default]
+    Default,
+    Pointer,
+    Text,
+    ResizeHorizontal,
+    ResizeVertical,
+    Grab,
+    Grabbing,
+    Crosshair,
+}
+/// Window-independent input in logical pixels. Positive scroll deltas increase
+/// content offsets. Send text separately from navigation and shortcut keys.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Event {
+    Move(Point<Logical>),
+    Press {
+        position: Point<Logical>,
+        modifiers: Modifiers,
+        clicks: u8,
+    },
+    Release(Point<Logical>),
+    /// Request a context menu under the pointer or, with `None`, on the
+    /// focused widget. Only registered owners take part in this hit test.
+    ContextMenu(Option<Point<Logical>>),
+    Leave,
+    Cancel,
+    /// Window activation. Losing focus cancels gestures and composition.
+    /// Returning restores the last visible, enabled widget if the same
+    /// instance still belongs to the active modal scope.
+    Focus(bool),
+    /// A file is being dragged over the window. Paths are never opened by
+    /// the input system. Multiple paths can arrive during the same drag.
+    HoveredFile(PathBuf),
+    HoveredFileCancelled,
+    DroppedFile(PathBuf),
+    Scroll {
+        position: Point<Logical>,
+        delta: Point<Logical>,
+    },
+    /// Scale an interactive [CanvasView] around a logical pointer position.
+    /// A factor of two doubles the scale. Plain scroll is independent.
+    Zoom {
+        position: Point<Logical>,
+        factor: f64,
+    },
+    /// Send the original touch stream once. The context distinguishes taps,
+    /// drags and scrolling. Only a [CanvasView] accepts a second contact.
+    Touch {
+        id: u64,
+        phase: TouchPhase,
+        position: Point<Logical>,
+    },
+    Key {
+        key: Key,
+        pressed: bool,
+        repeat: bool,
+        modifiers: Modifiers,
+    },
+    Text(String),
+    /// One physical key press. Omit repeats and key releases.
+    Shortcut(Shortcut),
+    Preedit(String, Option<Selection>),
+    Commit(String),
+}
+
+impl Event {
+    pub fn press(position: Point<Logical>) -> Self {
+        Self::Press {
+            position,
+            modifiers: Modifiers::default(),
+            clicks: 1,
+        }
+    }
+    pub fn key(key: Key, pressed: bool) -> Self {
+        Self::Key {
+            key,
+            pressed,
+            repeat: false,
+            modifiers: Modifiers::default(),
+        }
+    }
+}
+
+#[derive(Debug)]
+pub(crate) enum Action {
+    Press(Point<Logical>, Modifiers, u8),
+    Drag(Point<Logical>),
+    Release(Point<Logical>),
+    ContextMenu(Point<Logical>),
+    Key(Key, Modifiers),
+    SetValue(f64),
+    Text(String),
+    ReplaceAll(String),
+    SelectText(String, Selection),
+    Preedit(String, Option<Selection>),
+    Commit(String),
+    Scroll(Point<Logical>),
+    // Preserve the document point under the moving focus of a pinch.
+    Transform {
+        from: Point<Logical>,
+        to: Point<Logical>,
+        factor: f64,
+    },
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct Pending {
+    pub activations: Vec<ActivationSource>,
+    pub actions: Vec<Action>,
+}
+
+pub(crate) fn scrollbar(node: &LayoutBox, axis: Axis) -> Option<ScrollbarGeometry> {
+    let b = node.bounds;
+    let (w, h) = (b.size.width, b.size.height);
+    let (x, y) = (b.origin.x, b.origin.y);
+    let (track, extent) = match axis {
+        Axis::Column if node.scroll.max_offset.y > 0.0 => {
+            let side = 12.0_f64.min(w);
+            let end = if node.scroll.max_offset.x > 0.0 {
+                12.0
+            } else {
+                2.0
+            };
+            (
+                Rect::from_xywh(x + w - side, y + 2.0, side, h - end - 2.0),
+                h,
+            )
+        }
+        Axis::Row if node.scroll.max_offset.x > 0.0 => {
+            let side = 12.0_f64.min(h);
+            let end = if node.scroll.max_offset.y > 0.0 {
+                12.0
+            } else {
+                2.0
+            };
+            (
+                Rect::from_xywh(x + 2.0, y + h - side, w - end - 2.0, side),
+                w,
+            )
+        }
+        _ => return None,
+    };
+    ScrollbarGeometry::new(track, axis, extent, node.scroll, 24.0)
+}
+
+fn with_axis(node: &LayoutBox, axis: Axis, value: f64) -> Point<Logical> {
+    match axis {
+        Axis::Row => Point::new(value, node.scroll.offset.y),
+        Axis::Column => Point::new(node.scroll.offset.x, value),
+    }
+}
+
+fn bar_at<'a>(
+    layout: &'a LayoutSnapshot,
+    scene: &Scene,
+    point: Point<Logical>,
+) -> Option<(&'a LayoutBox, ScrollbarGeometry)> {
+    layout.boxes().iter().rev().find_map(|node| {
+        if !node.contains(point) {
+            return None;
+        }
+        [Axis::Column, Axis::Row]
+            .into_iter()
+            .filter_map(|axis| scrollbar(node, axis))
+            .find(|bar| bar.track().contains(point) && scene.input_allowed(&node.id))
+            .map(|bar| (node, bar))
+    })
+}
+
+fn hit(layout: &LayoutSnapshot, scene: &Scene, point: Point<Logical>) -> Option<WidgetId> {
+    layout
+        .hit_test(point, |id| id.role().focusable() && scene.input_allowed(id))
+        .cloned()
+}
+
+#[derive(Default)]
+pub(crate) struct Input {
+    pub views: Vec<WidgetId>,
+    pub context_menus: std::collections::HashSet<WidgetId>,
+    pub hovered_files: Vec<PathBuf>,
+    pub dropped_files: Vec<PathBuf>,
+    pub shortcuts: Vec<Shortcut>,
+    pub press: Option<Point<Logical>>,
+    pub offsets: HashMap<WidgetId, Point<Logical>>,
+    pub pending: HashMap<WidgetId, Pending>,
+    pub hovered: Option<WidgetId>,
+    pub pointer: Option<Point<Logical>>,
+    pub reveal: bool,
+    pub escape: bool,
+    pub blurred: bool,
+    pub keyboard_focus: bool,
+    resume_focus: Option<SemanticTarget>,
+    pub editors: HashMap<WidgetId, ScrollMetrics>,
+    pub bar: Option<(WidgetId, Axis)>,
+    bar_drag: Option<(WidgetId, Axis, f64)>,
+    touch: Option<touch::Contact>,
+    activation: ActivationState,
+}
+
+impl Input {
+    pub fn captured(&self) -> Option<&WidgetId> {
+        self.activation.captured()
+    }
+    fn action(&mut self, id: &WidgetId, action: Action) {
+        self.pending
+            .entry(id.clone())
+            .or_default()
+            .actions
+            .push(action);
+    }
+    fn activation(&mut self, result: InputResult) -> bool {
+        if let Some(a) = result.activated {
+            self.pending
+                .entry(a.widget)
+                .or_default()
+                .activations
+                .push(a.source);
+        }
+        result.changed
+    }
+    pub fn cursor(&self) -> Cursor {
+        if self.bar.is_some() || self.bar_drag.is_some() {
+            return Cursor::Default;
+        }
+        if let Some(id) = self.activation.captured().or(self.hovered.as_ref())
+            && self.views.contains(id)
+        {
+            return if self.activation.captured().is_some() {
+                Cursor::Grabbing
+            } else {
+                Cursor::Grab
+            };
+        }
+        match self
+            .activation
+            .captured()
+            .or(self.hovered.as_ref())
+            .map(|id| id.role())
+        {
+            Some(Role::TextField) => Cursor::Text,
+            Some(Role::Slider) => Cursor::ResizeHorizontal,
+            Some(_) => Cursor::Pointer,
+            None => Cursor::Default,
+        }
+    }
+
+    pub fn adjust(&mut self, adjustments: &[ScrollAdjustment]) {
+        for item in adjustments {
+            self.offsets.insert(item.widget.clone(), item.offset);
+        }
+    }
+
+    fn hover(&mut self, scene: &mut Scene, layout: &LayoutSnapshot) -> bool {
+        let bar = self.pointer.and_then(|p| {
+            bar_at(layout, scene, p).map(|(node, bar)| (node.id.clone(), bar.axis()))
+        });
+        let mut changed = self.bar != bar;
+        self.bar = bar;
+        let next = self
+            .pointer
+            .filter(|_| self.bar_drag.is_none() && self.bar.is_none())
+            .and_then(|p| hit(layout, scene, p));
+        if next != self.hovered {
+            if let Some(id) = self.hovered.take() {
+                scene.set_hovered(&id, false);
+            }
+            if let Some(id) = &next {
+                scene.set_hovered(id, true);
+            }
+            self.hovered = next;
+            changed = true;
+        }
+        changed | self.activation.pointer_move(scene, self.hovered.as_ref())
+    }
+
+    pub fn reconcile(&mut self, scene: &mut Scene, layout: &LayoutSnapshot) {
+        self.activation.reconcile(scene);
+        if let Some(contact) = &mut self.touch {
+            contact.reconcile(scene);
+        }
+        if self.bar_drag.as_ref().is_some_and(|(id, axis, _)| {
+            !scene.input_allowed(id)
+                || !layout
+                    .boxes()
+                    .iter()
+                    .any(|node| &node.id == id && scrollbar(node, *axis).is_some())
+        }) {
+            self.bar_drag = None;
+        }
+        self.offsets.clear();
+        for node in layout.boxes() {
+            if node.scroll.max_offset.x > 0.0 || node.scroll.max_offset.y > 0.0 {
+                self.offsets.insert(node.id.clone(), node.scroll.offset);
+            }
+        }
+        self.hover(scene, layout);
+    }
+
+    fn move_pointer(
+        &mut self,
+        scene: &mut Scene,
+        layout: &LayoutSnapshot,
+        p: Point<Logical>,
+    ) -> bool {
+        self.pointer = Some(p);
+        let mut changed = self.hover(scene, layout);
+        if let Some((id, axis, grab)) = &self.bar_drag {
+            if let Some(node) = layout.boxes().iter().find(|n| &n.id == id)
+                && let Some(offset) = scrollbar(node, *axis).and_then(|b| b.drag_offset(p, *grab))
+            {
+                self.offsets
+                    .insert(id.clone(), with_axis(node, *axis, offset));
+                changed = true;
+            }
+        } else if let Some(id) = self.activation.captured().cloned()
+            && matches!(
+                id.role(),
+                Role::Slider | Role::TextField | Role::InteractiveCanvas | Role::Tab
+            )
+        {
+            self.action(&id, Action::Drag(p));
+            changed = true;
+        }
+        changed
+    }
+
+    fn key(
+        &mut self,
+        scene: &mut Scene,
+        layout: &LayoutSnapshot,
+        key: Key,
+        pressed: bool,
+        repeat: bool,
+        modifiers: Modifiers,
+    ) -> bool {
+        if !modifiers.command && !modifiers.alt && key == Key::Tab && pressed {
+            let direction = if modifiers.shift {
+                FocusDirection::Backward
+            } else {
+                FocusDirection::Forward
+            };
+            scene.focus_next(direction, |id| layout.reveal_plan(id).is_some());
+            self.activation.cancel(scene);
+            self.keyboard_focus = true;
+            self.reveal = true;
+            return true;
+        }
+        if key == Key::Escape && pressed && !repeat {
+            self.escape = true;
+            self.activation.cancel(scene);
+            self.bar_drag = None;
+        }
+        let focused = scene
+            .focused()
+            .filter(|id| scene.input_allowed(id))
+            .cloned();
+        if matches!(key, Key::Enter | Key::Space) {
+            let trigger = if key == Key::Enter {
+                ActivationKey::Enter
+            } else {
+                ActivationKey::Space
+            };
+            let eligible = focused.as_ref().filter(|id| {
+                !modifiers.command
+                    && !modifiers.alt
+                    && !matches!(id.role(), Role::TextField | Role::Slider)
+            });
+            let result = self
+                .activation
+                .key(scene, trigger, pressed, repeat, false, eligible);
+            let changed = self.activation(result);
+            if pressed
+                && !repeat
+                && let Some(id) = eligible
+                && id.role() == Role::InteractiveCanvas
+            {
+                self.action(id, Action::Key(key, modifiers));
+                return true;
+            }
+            if eligible.is_some() || !pressed {
+                return changed;
+            }
+        }
+        if !pressed {
+            return false;
+        }
+        if let Some(id) = focused {
+            self.action(&id, Action::Key(key, modifiers));
+            self.reveal = true;
+            return true;
+        }
+        self.escape
+    }
+
+    fn scroll(
+        &mut self,
+        scene: &mut Scene,
+        layout: &LayoutSnapshot,
+        target: &WidgetId,
+        delta: Point<Logical>,
+    ) -> bool {
+        let mut rest = delta;
+        let mut moved = false;
+        if let Some(editor) = self.editors.get_mut(target)
+            && let Some((next, remaining)) = editor.consume(delta)
+            && next != editor.offset
+        {
+            let used = Point::new(next.x - editor.offset.x, next.y - editor.offset.y);
+            editor.offset = next;
+            self.action(target, Action::Scroll(used));
+            rest = remaining;
+            moved = true;
+        }
+        if (rest.x != 0.0 || rest.y != 0.0)
+            && let Some(plan) =
+                layout.scroll_plan_with_offsets(target, rest, scene.modal_root(), |id| {
+                    self.offsets.get(id).copied()
+                })
+            && !plan.adjustments.is_empty()
+        {
+            self.adjust(&plan.adjustments);
+            moved = true;
+        }
+        if moved {
+            self.activation.cancel(scene);
+        }
+        moved
+    }
+
+    fn accepts_menu(&self) -> bool {
+        !self.blurred
+            && self.touch.is_none()
+            && !self.activation.pointer_down()
+            && self.bar_drag.is_none()
+    }
+
+    fn context_menu_owner<'a>(
+        &self,
+        scene: &Scene,
+        layout: &'a LayoutSnapshot,
+        position: Option<Point<Logical>>,
+    ) -> Option<&'a WidgetId> {
+        if !self.accepts_menu() || self.context_menus.is_empty() {
+            return None;
+        }
+        let leaf = match position {
+            Some(p) if bar_at(layout, scene, p).is_none() => {
+                layout.hit_test(p, |id| scene.input_allowed(id))?
+            }
+            Some(_) => return None,
+            None => scene.focused()?,
+        };
+        layout
+            .path_to_root(leaf)
+            .take_while(|node| scene.input_allowed(&node.id))
+            .find(|node| {
+                self.context_menus.contains(&node.id) && layout.visible_bounds(&node.id).is_some()
+            })
+            .map(|node| &node.id)
+    }
+
+    fn open_context_menu(
+        &mut self,
+        scene: &mut Scene,
+        layout: &LayoutSnapshot,
+        id: &WidgetId,
+        position: Option<Point<Logical>>,
+    ) -> bool {
+        let Some(bounds) = layout.visible_bounds(id) else {
+            return false;
+        };
+        let anchor = position.unwrap_or_else(|| {
+            Point::new(
+                bounds.origin.x + bounds.size.width.min(12.),
+                bounds.origin.y + bounds.size.height.min(20.),
+            )
+        });
+        self.activation.cancel(scene);
+        if id.role().focusable() {
+            scene.focus(id);
+        }
+        self.action(id, Action::ContextMenu(anchor));
+        true
+    }
+
+    fn handle(&mut self, scene: &mut Scene, layout: &LayoutSnapshot, event: Event) -> bool {
+        let valid = |p: Point<Logical>| p.x.is_finite() && p.y.is_finite();
+        // File drops can come from another application while the window
+        // is inactive. They never transfer keyboard focus.
+        if self.blurred
+            && !matches!(
+                event,
+                Event::Focus(true)
+                    | Event::Cancel
+                    | Event::HoveredFile(_)
+                    | Event::DroppedFile(_)
+                    | Event::HoveredFileCancelled
+            )
+        {
+            return false;
+        }
+        if self.touch.is_some()
+            && matches!(
+                event,
+                Event::Move(_)
+                    | Event::Press { .. }
+                    | Event::Release(_)
+                    | Event::Leave
+                    | Event::ContextMenu(_)
+                    | Event::Zoom { .. }
+                    | Event::Scroll { .. }
+            )
+        {
+            return false;
+        }
+        match event {
+            Event::HoveredFile(path) => {
+                if self.hovered_files.contains(&path) {
+                    return false;
+                }
+                self.hovered_files.push(path);
+                true
+            }
+            Event::HoveredFileCancelled => !std::mem::take(&mut self.hovered_files).is_empty(),
+            Event::DroppedFile(path) => {
+                self.hovered_files.clear();
+                self.dropped_files.push(path);
+                true
+            }
+            Event::Touch {
+                id,
+                phase,
+                position,
+            } => self.touch_event(scene, layout, id, phase, position),
+            Event::Focus(focused) => {
+                self.blurred = !focused;
+                if focused {
+                    // A panel can change while the window is in the background.
+                    // Never deliver keys to a new control that reused an ID.
+                    if let Some(target) = self.resume_focus.take()
+                        && scene.focused().is_none()
+                        && layout.visible_bounds(target.id()).is_some()
+                    {
+                        target.focus(scene);
+                    }
+                } else {
+                    self.resume_focus = scene.focused().and_then(|id| scene.semantic_target(id));
+                    self.hovered_files.clear();
+                    self.touch = None;
+                    self.press = None;
+                    self.shortcuts.clear();
+                    self.activation.reset(scene);
+                    self.pointer = None;
+                    self.bar_drag = None;
+                    self.hover(scene, layout);
+                    scene.clear_focus();
+                }
+                true
+            }
+            Event::Press {
+                position,
+                modifiers,
+                clicks,
+            } => {
+                if !valid(position) || self.activation.pointer_down() || self.bar_drag.is_some() {
+                    return false;
+                }
+                self.pointer = Some(position);
+                self.press = Some(position);
+                self.hover(scene, layout);
+                if let Some((node, bar)) = bar_at(layout, scene, position) {
+                    self.activation.cancel(scene);
+                    if let Some(grab) = bar.grab_offset(position) {
+                        self.bar_drag = Some((node.id.clone(), bar.axis(), grab));
+                    } else if let Some(part) = bar.hit_test(position) {
+                        self.offsets.insert(
+                            node.id.clone(),
+                            with_axis(node, bar.axis(), bar.page_offset(part)),
+                        );
+                    }
+                    return true;
+                }
+                self.keyboard_focus = false;
+                if let Some(id) = self.hovered.clone() {
+                    scene.focus(&id);
+                    self.action(&id, Action::Press(position, modifiers, clicks));
+                } else if scene.modal_root().is_none() {
+                    scene.clear_focus();
+                }
+                self.activation.pointer_press(scene, self.hovered.as_ref());
+                true
+            }
+            Event::Move(p) => valid(p) && self.move_pointer(scene, layout, p),
+            Event::Leave => {
+                self.pointer = None;
+                self.hover(scene, layout)
+            }
+            Event::Release(p) => {
+                self.pointer = valid(p).then_some(p);
+                self.bar_drag = None;
+                let changed = self.hover(scene, layout);
+                let captured = self.activation.captured().cloned();
+                if let (Some(id), Some(position)) = (&captured, self.pointer) {
+                    self.action(id, Action::Release(position));
+                }
+                let result = self
+                    .activation
+                    .pointer_release(scene, self.hovered.as_ref());
+                self.activation(result) || changed || captured.is_some()
+            }
+            Event::Cancel => {
+                self.hovered_files.clear();
+                self.touch = None;
+                self.press = None;
+                self.activation.reset(scene);
+                self.bar_drag = None;
+                self.pointer = None;
+                self.hover(scene, layout);
+                true
+            }
+            Event::ContextMenu(position) => {
+                if !self.accepts_menu()
+                    || position.is_some_and(|p| !valid(p) || bar_at(layout, scene, p).is_some())
+                {
+                    return false;
+                }
+                if let Some(owner) = self.context_menu_owner(scene, layout, position) {
+                    self.open_context_menu(scene, layout, owner, position)
+                } else if position.is_some() && scene.modal_root().is_some() {
+                    self.press = position;
+                    true
+                } else {
+                    false
+                }
+            }
+            Event::Zoom { position, factor } => {
+                if !valid(position)
+                    || !factor.is_finite()
+                    || factor <= 0.
+                    || factor == 1.
+                    || self.bar_drag.is_some()
+                    || bar_at(layout, scene, position).is_some()
+                {
+                    return false;
+                }
+                let Some(id) = hit(layout, scene, position) else {
+                    return false;
+                };
+                if !self.views.contains(&id) || self.captured().is_some_and(|held| held != &id) {
+                    return false;
+                }
+                self.action(
+                    &id,
+                    Action::Transform {
+                        from: position,
+                        to: position,
+                        factor,
+                    },
+                );
+                true
+            }
+            Event::Scroll { position, delta } => {
+                if !valid(position) || !valid(delta) || self.bar_drag.is_some() {
+                    return false;
+                }
+                self.pointer = Some(position);
+                let Some(target) = layout.hit_test(position, |id| scene.input_allowed(id)) else {
+                    return false;
+                };
+                self.scroll(scene, layout, target, delta)
+            }
+            Event::Key {
+                key,
+                pressed,
+                repeat,
+                modifiers,
+            } => self.key(scene, layout, key, pressed, repeat, modifiers),
+            Event::Shortcut(shortcut) => {
+                if !shortcut.is_supported()
+                    || (shortcut.reserved_for_editor()
+                        && scene
+                            .focused()
+                            .is_some_and(|id| id.role() == Role::TextField))
+                {
+                    return false;
+                }
+                self.shortcuts.push(shortcut);
+                true
+            }
+            Event::Text(_) | Event::Preedit(..) | Event::Commit(_) => {
+                let Some(id) = scene
+                    .focused()
+                    .filter(|id| id.role() == Role::TextField && scene.input_allowed(id))
+                else {
+                    return false;
+                };
+                match event {
+                    Event::Text(s) => self.action(id, Action::Text(s)),
+                    Event::Preedit(s, sel) => self.action(id, Action::Preedit(s, sel)),
+                    Event::Commit(s) => self.action(id, Action::Commit(s)),
+                    _ => unreachable!(),
+                }
+                self.reveal = true;
+                true
+            }
+        }
+    }
+}
+
+impl Context {
+    /// Route one event against the last completed layout. If true, build the next
+    /// frame before the next geometry-dependent event. Plain moves over an idle
+    /// widget and ignored events do not require a redraw.
+    pub fn handle_event(&mut self, event: Event) -> bool {
+        let Some(layout) = self.layout.snapshot() else {
+            return false;
+        };
+        let event = match event {
+            Event::Shortcut(_) if self.composing() => return false,
+            // Cancel an in-progress composition before dismissing a dialog.
+            Event::Key {
+                key: Key::Escape,
+                pressed: true,
+                ..
+            } if self.composing() => Event::Preedit(String::new(), None),
+            other => other,
+        };
+        self.input.handle(&mut self.scene, layout, event)
+    }
+
+    /// Set focus and reveal a live control by its observed instance.
+    pub fn focus(&mut self, target: &SemanticTarget) -> bool {
+        if !target.id().role().focusable()
+            || self.input.blurred
+            || self
+                .layout
+                .snapshot()
+                .and_then(|s| s.reveal_plan(target.id()))
+                .is_none()
+            || !target.focus(&mut self.scene)
+        {
+            return false;
+        }
+        self.input.reveal = true;
+        self.input.keyboard_focus = true;
+        self.input.activation.cancel(&mut self.scene);
+        true
+    }
+
+    /// Which interactive widget would receive a new primary press on this
+    /// displayed frame? Disabled widgets, scrollbars and held gestures are
+    /// excluded. A nested control takes precedence over its parent region.
+    pub fn press_target(&self, position: Point<Logical>) -> Option<SemanticTarget> {
+        let layout = self.layout.snapshot()?;
+        if self.input.blurred
+            || self.input.touch.is_some()
+            || self.input.activation.pointer_down()
+            || self.input.bar_drag.is_some()
+            || bar_at(layout, &self.scene, position).is_some()
+        {
+            return None;
+        }
+        let id = hit(layout, &self.scene, position)?;
+        self.scene.semantic_target(&id)
+    }
+
+    /// The nearest registered owner at a point or, with `None`, at keyboard
+    /// focus. This works with non-focusable content as well as controls.
+    pub fn context_menu_target(&self, position: Option<Point<Logical>>) -> Option<SemanticTarget> {
+        let id = self
+            .input
+            .context_menu_owner(&self.scene, self.layout.snapshot()?, position)?;
+        self.scene.semantic_target(id)
+    }
+
+    /// Whether the last frame attached a context menu to this widget.
+    pub fn has_context_menu(&self, id: &WidgetId) -> bool {
+        self.input.context_menus.contains(id)
+    }
+
+    /// Request a menu on a visible owner without synthesizing a pointer event.
+    /// The next frame revalidates the available actions.
+    pub fn show_context_menu(&mut self, target: &SemanticTarget) -> bool {
+        if !self.input.accepts_menu()
+            || !target.input_allowed(&self.scene)
+            || !self.has_context_menu(target.id())
+        {
+            return false;
+        }
+        let Some(layout) = self.layout.snapshot() else {
+            return false;
+        };
+        self.input
+            .open_context_menu(&mut self.scene, layout, target.id(), None)
+    }
+
+    /// Activate a button-like control once without synthesizing key presses.
+    pub fn activate(&mut self, target: &SemanticTarget) -> bool {
+        if matches!(target.id().role(), Role::TextField | Role::Slider) || !self.focus(target) {
+            return false;
+        }
+        self.input
+            .pending
+            .entry(target.id().clone())
+            .or_default()
+            .activations
+            .push(ActivationSource::Semantic);
+        true
+    }
+    pub fn set_value(&mut self, target: &SemanticTarget, value: f64) -> bool {
+        if !value.is_finite() || target.id().role() != Role::Slider || !self.focus(target) {
+            return false;
+        }
+        self.input.action(target.id(), Action::SetValue(value));
+        true
+    }
+    pub fn type_text(&mut self, target: &SemanticTarget, text: impl Into<String>) -> bool {
+        if target.id().role() != Role::TextField || !self.focus(target) {
+            return false;
+        }
+        self.input.action(target.id(), Action::Text(text.into()));
+        true
+    }
+    /// Queue a whole-field replacement, including clearing the value. The
+    /// editor normalizes line endings, enforces its byte limit and records
+    /// one undo step. IME composition has priority over external edits.
+    pub fn replace_text(&mut self, target: &SemanticTarget, text: impl Into<String>) -> bool {
+        if target.id().role() != Role::TextField || self.composing() || !self.focus(target) {
+            return false;
+        }
+        self.input
+            .action(target.id(), Action::ReplaceAll(text.into()));
+        true
+    }
+
+    /// Focus a field and queue a directional selection in committed UTF-8 bytes.
+    /// Endpoints must be grapheme boundaries in the last completed frame.
+    /// If text changes before delivery the editor rejects the stale request.
+    pub fn select_text(&mut self, target: &SemanticTarget, selection: Selection) -> bool {
+        let Some(editor) = self.editor_snapshot(target.id()) else {
+            return false;
+        };
+        let text = editor.text();
+        if self.composing() || !selection.is_valid_for(text) {
+            return false;
+        }
+        let action = Action::SelectText(text.to_owned(), selection);
+        if !self.focus(target) {
+            return false;
+        }
+        self.input.action(target.id(), action);
+        true
+    }
+
+    /// Reveal an existing control or label without transferring keyboard
+    /// focus. Returns false for a stale or unreachable target, or if already
+    /// in view. The next frame commits the adjustment.
+    pub fn scroll_into_view(&mut self, target: &SemanticTarget) -> bool {
+        if self.input.blurred
+            || self.input.touch.is_some()
+            || self.input.bar_drag.is_some()
+            || !target.input_allowed(&self.scene)
+        {
+            return false;
+        }
+        let Some(plan) = self
+            .layout
+            .snapshot()
+            .and_then(|l| l.reveal_plan(target.id()))
+        else {
+            return false;
+        };
+        if plan.adjustments.is_empty()
+            || plan
+                .adjustments
+                .iter()
+                .any(|a| !self.scene.input_allowed(&a.widget))
+        {
+            return false;
+        }
+        self.input.adjust(&plan.adjustments);
+        self.input.activation.cancel(&mut self.scene);
+        true
+    }
+    /// Route a logical offset delta starting at an observed widget instance.
+    /// Nested scroll areas consume the remainder up to the current modal
+    /// boundary. This leaves keyboard focus alone and returns true on movement.
+    pub fn scroll(&mut self, target: &SemanticTarget, delta: Point<Logical>) -> bool {
+        if self.input.blurred
+            || self.input.touch.is_some()
+            || self.input.bar_drag.is_some()
+            || !target.input_allowed(&self.scene)
+        {
+            return false;
+        }
+        let Some(layout) = self.layout.snapshot() else {
+            return false;
+        };
+        self.input
+            .scroll(&mut self.scene, layout, target.id(), delta)
+    }
+    pub fn cursor(&self) -> Cursor {
+        self.input.cursor()
+    }
+}

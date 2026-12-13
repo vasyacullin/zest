@@ -1,6 +1,128 @@
 use super::*;
 
 #[test]
+fn character_boxes_follow_logical_graphemes_and_visual_advances() {
+    use unicode_segmentation::UnicodeSegmentation;
+    let mut raster = rasterizer();
+    for text in [
+        "office Привет",
+        "a\u{301}👩🏽‍💻🇷🇺",
+        "abc مرحبا xyz",
+        "مرحبا\r\nмир\n",
+        "",
+    ] {
+        for scale in [1., 1.5] {
+            let p = raster
+                .shape(
+                    text,
+                    FAMILIES,
+                    ShapeOptions {
+                        font_size: 16.,
+                        scale,
+                    },
+                )
+                .unwrap()
+                .reflow(MeasureWidth::Definite(124.))
+                .unwrap();
+            let boxes = p.grapheme_boxes();
+            assert_eq!(
+                boxes
+                    .iter()
+                    .map(|g| &text[g.bytes.clone()])
+                    .collect::<Vec<_>>(),
+                text.graphemes(true).collect::<Vec<_>>()
+            );
+            for b in &boxes {
+                assert!(
+                    b.bounds.width >= 0. && b.bounds.height > 0.,
+                    "{text:?} {b:?}"
+                );
+                assert!(b.bounds.x.is_finite() && b.bounds.y.is_finite());
+            }
+            if text.starts_with("abc") {
+                let arabic: Vec<_> = boxes.iter().filter(|b| b.rtl).collect();
+                assert!(arabic.len() >= 5);
+                assert!(arabic.windows(2).all(
+                    |pair| pair[0].line != pair[1].line || pair[0].bounds.x >= pair[1].bounds.x
+                ));
+            }
+            if text.starts_with("office") {
+                let first = &boxes[0].bounds;
+                let right = p.caret(1).unwrap().x;
+                assert!((first.x + first.width - right).abs() < 0.01);
+            }
+        }
+    }
+}
+
+#[test]
+fn tiled_ink_matches_full_render_across_seams_and_preserves_selection_identity() {
+    let mut r = rasterizer();
+    let s = r
+        .shape(
+            "abc Привет\nمرحبا بالعالم\nWorld",
+            FAMILIES,
+            ShapeOptions {
+                font_size: 19.0,
+                scale: 1.25,
+            },
+        )
+        .unwrap();
+    let geometry = s.reflow(MeasureWidth::Definite(170.0)).unwrap();
+    let selection = geometry.selection_at(44.0, 22.0).unwrap();
+    let full = r.rasterize_layout(&geometry).unwrap();
+    for y in (0..full.height).step_by(15) {
+        for x in (0..full.width).step_by(43) {
+            let w = 43.min(full.width - x);
+            let h = 15.min(full.height - y);
+            let tile = r
+                .rasterize_region(
+                    &geometry,
+                    [full.origin_x + x as i32, full.origin_y + y as i32],
+                    [w, h],
+                )
+                .unwrap();
+            assert_eq!(tile.metrics, full.metrics);
+            for row in 0..h {
+                let start = (((y + row) * full.width + x) * 4) as usize;
+                let i = (row * w * 4) as usize;
+                assert_eq!(
+                    &tile.rgba8[i..i + 4 * w as usize],
+                    &full.rgba8[start..start + 4 * w as usize]
+                );
+            }
+        }
+    }
+    assert!(geometry.selection_caret(&selection).is_ok());
+    assert!(
+        r.rasterize_region(&geometry, [i32::MAX, 0], [2, 2])
+            .is_err()
+    );
+    assert!(r.rasterize_region(&geometry, [0, 0], [0, 32]).is_err());
+    assert!(r.rasterize_region(&geometry, [0, 0], [4096, 4096]).is_err());
+}
+
+#[test]
+fn one_long_line_can_be_edited_beyond_the_texture_limit() {
+    let mut r = rasterizer();
+    let s = r
+        .shape(&"long text ".repeat(110), FAMILIES, ShapeOptions::default())
+        .unwrap();
+    let layout = s.reflow(MeasureWidth::MaxContent).unwrap();
+    let end = layout.caret(s.text().len()).unwrap();
+    assert!(end.x > 4096.0);
+    assert!(matches!(
+        r.rasterize_layout(&layout),
+        Err(RasterError::LayoutTooLarge)
+    ));
+    let tile = r
+        .rasterize_region(&layout, [end.x as i32 - 300, 0], [320, 50])
+        .unwrap();
+    assert_eq!(tile.metrics.lines, 1);
+    assert!(tile.rgba8.iter().any(|v| *v > 0));
+}
+
+#[test]
 fn scrolling_extents_include_trailing_whitespace_and_final_empty_line_caret() {
     let mut raster = rasterizer();
     for sample in [
@@ -110,6 +232,67 @@ fn rasterizer() -> Rasterizer {
 }
 
 #[test]
+fn cached_glyphs_match_uncached_masks_across_scripts_weights_dpi_and_subpixel_positions() {
+    let mut raster = rasterizer();
+    // Layouts retain the registered faces. Use the very same layouts in a
+    // separate rasterizer with no fonts or cache entries of its own.
+    let mut reference = Rasterizer::new();
+    reference.set_glyph_cache_budget(0);
+    for (size, scale) in [(15., 1.), (15., 1.25), (18.5, 1.5), (18.5, 2.)] {
+        for weight in [400, 700, 410] {
+            let shaped = raster
+                .shape_weighted(
+                    "ffix x  x\nПриве́т, مرحبا\n👩 Zest 123",
+                    FAMILIES,
+                    ShapeOptions {
+                        font_size: size,
+                        scale,
+                    },
+                    weight,
+                )
+                .unwrap();
+            let p = shaped.reflow(MeasureWidth::Definite(130.)).unwrap();
+            let expected = reference.rasterize_layout(&p).unwrap();
+            let actual = raster.rasterize_layout(&p).unwrap();
+            assert!(
+                actual == expected,
+                "size={size}, scale={scale}, weight={weight}"
+            );
+            let first = raster.glyph_cache_stats();
+            assert!(first.entries > 0 && first.bytes > 0 && first.bytes <= first.budget);
+            assert!(raster.rasterize_layout(&p).unwrap() == expected);
+            let second = raster.glyph_cache_stats();
+            assert_eq!(second.hits - first.hits, expected.metrics.glyphs as u64);
+            assert_eq!(second.misses, first.misses);
+        }
+    }
+    let stats = reference.glyph_cache_stats();
+    assert_eq!((stats.hits, stats.entries, stats.bytes), (0, 0, 0));
+    assert!(stats.misses > 0);
+}
+
+#[test]
+fn tiny_mask_budget_survives_eviction_trimming_and_oversize_glyphs() {
+    let mut raster = rasterizer();
+    let sample = "ABCDEFGHIJKLM abcdefghijk АБВ 0123456 مرحبا";
+    let options = RasterOptions::default();
+    let expected = raster.rasterize(sample, FAMILIES, options).unwrap();
+    for budget in [0, 1, 256, 8192, 64, 1024 * 1024] {
+        raster.set_glyph_cache_budget(budget);
+        for _ in 0..3 {
+            assert!(raster.rasterize(sample, FAMILIES, options).unwrap() == expected);
+            let stats = raster.glyph_cache_stats();
+            assert_eq!(stats.budget, budget);
+            assert!(stats.bytes <= budget);
+            assert!(stats.entries <= 4096);
+        }
+        raster.trim_memory();
+        let stats = raster.glyph_cache_stats();
+        assert_eq!((stats.budget, stats.bytes, stats.entries), (budget, 0, 0));
+    }
+}
+
+#[test]
 fn mixed_scripts_use_explicit_fallback_and_rtl_shaping() {
     let mut raster = rasterizer();
     let text = raster
@@ -124,10 +307,18 @@ fn mixed_scripts_use_explicit_fallback_and_rtl_shaping() {
     assert_eq!(text.metrics.missing_glyphs, 0);
     assert!(text.metrics.rtl_runs > 0);
     assert!(text.metrics.glyphs > 16);
-    assert!(text.rgba8.chunks_exact(4).any(|p| p[3] > 0 && p[3] < 255));
     assert!(
         text.rgba8
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .any(|p| p[3] > 0 && p[3] < 255)
+    );
+    assert!(
+        text.rgba8
+            .as_chunks::<4>()
+            .0
+            .iter()
             .filter(|p| p[3] > 0)
             .all(|p| p[..3] == [255; 3])
     );
@@ -208,7 +399,7 @@ fn negative_overhangs_are_included_and_repeated_calls_reproduce_pixels() {
         before.rgba8.len(),
         before.width as usize * before.height as usize * 4
     );
-    assert!(before.rgba8.chunks_exact(4).any(|p| p[3] != 0));
+    assert!(before.rgba8.as_chunks::<4>().0.iter().any(|p| p[3] != 0));
 }
 
 #[test]
@@ -222,7 +413,7 @@ fn missing_characters_are_reported_and_whitespace_is_transparent() {
         let blank = raster
             .rasterize(sample, FAMILIES, RasterOptions::default())
             .unwrap();
-        assert!(blank.rgba8.chunks_exact(4).all(|p| p[3] == 0));
+        assert!(blank.rgba8.as_chunks::<4>().0.iter().all(|p| p[3] == 0));
         assert!(blank.width >= 1 && blank.height >= 1);
     }
 }

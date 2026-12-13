@@ -1161,7 +1161,9 @@ fn opaque_title_pixel(demo: &LayoutDemo) -> (u32, u32) {
     let bitmap = label.prepared.as_ref().unwrap().paragraph.bitmap();
     let index = bitmap
         .rgba8
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .position(|pixel| pixel[3] == 255)
         .expect("demo title has opaque glyph pixels");
     let x = (bounds.origin.x * f64::from(bitmap.scale)).round() as i32

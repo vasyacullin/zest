@@ -1,4 +1,4 @@
-//! Retained no-wrap Flexbox layout keyed by scene WidgetId. The scene remains
+//! Retained Flexbox layout keyed by scene WidgetId. The scene remains
 //! window/GPU independent. Synchronization validates every supplied style before
 //! changing the layout tree. Computation publishes immutable logical bounds;
 //! paint-only scene changes reuse the retained tree, caches and snapshot.
@@ -49,7 +49,7 @@ use taffy::{AvailableSpace, NodeId, TaffyTree};
 pub use text::TextContent;
 use zest_core::{
     Scene, WidgetId,
-    geometry::{Logical, Point, Rect, Size},
+    geometry::{Logical, Point, Rect, RoundedClip, Size},
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -124,13 +124,29 @@ pub struct LayoutBox {
     /// stable when only clip/scroll properties change.
     pub layout_bounds: Rect<Logical>,
     pub scroll: ScrollMetrics,
-    /// Effective viewport/ancestor clip. An empty rectangle hides all paint and
-    /// hits for this node. A node's own `clip_children` affects descendants only.
+    /// Rectangular intersection of the viewport and ancestor clips.
     pub clip: Rect<Logical>,
+    /// Rounded masks for input, child content and scrollbars, outermost first.
+    /// Siblings without additional rounding share this allocation.
+    pub rounded_clips: Arc<[RoundedClip]>,
+    /// Whether the last rounded mask belongs to this node.
+    pub rounds_children: bool,
 }
 impl LayoutBox {
+    /// Conservative rectangular extent for culling. Use `contains` for hits.
     pub fn visible_bounds(&self) -> Option<Rect<Logical>> {
         self.bounds.intersection(&self.clip)
+    }
+
+    /// Effective rounded masks for painting the node's own background/border.
+    pub fn ancestor_clips(&self) -> &[RoundedClip] {
+        &self.rounded_clips[..self.rounded_clips.len() - usize::from(self.rounds_children)]
+    }
+
+    pub fn contains(&self, point: Point<Logical>) -> bool {
+        self.clip.contains(point)
+            && self.bounds.contains(point)
+            && self.rounded_clips.iter().all(|clip| clip.contains(point))
     }
 }
 #[derive(Debug)]
@@ -152,14 +168,25 @@ impl LayoutSnapshot {
     pub fn boxes(&self) -> &[LayoutBox] {
         &self.0.boxes
     }
+    /// Whether this node clips its own descendants, including when its
+    /// current contents fit and no scroll is needed.
+    pub fn clips_children(&self, id: &WidgetId) -> bool {
+        self.0.index.get(id).is_some_and(|&i| self.0.clipping[i])
+    }
+    /// Visit a box and its ancestors up to its root, innermost first.
+    /// An unknown widget yields an empty iterator.
+    pub fn path_to_root(&self, id: &WidgetId) -> impl Iterator<Item = &LayoutBox> {
+        std::iter::successors(self.0.index.get(id).copied(), |&i| self.0.parents[i])
+            .map(|i| &self.0.boxes[i])
+    }
     pub fn bounds(&self, id: &WidgetId) -> Option<Rect<Logical>> {
         self.0
             .index
             .get(id)
             .map(|&index| self.0.boxes[index].bounds)
     }
-    /// Visible border bounds, or None for an unknown/fully clipped/empty node.
-    /// Use for viewport eligibility; paint all node primitives through `clip`.
+    /// Conservative border bounds for viewport eligibility. Paint with both
+    /// `clip` and `ancestor_clips()` to respect rounded corners.
     pub fn visible_bounds(&self, id: &WidgetId) -> Option<Rect<Logical>> {
         self.0
             .index
@@ -553,6 +580,7 @@ impl LayoutTree {
             }
         };
         let viewport_clip = Rect::from_xywh(0.0, 0.0, viewport.width, viewport.height);
+        let no_masks: Arc<[RoundedClip]> = Arc::from([]);
         for id in &self.order {
             let entry = &self.entries[id];
             let layout = self
@@ -604,7 +632,19 @@ impl LayoutTree {
                     node.clip
                 }
             });
-            parents.push(entry.parent.as_ref().map(|parent| index[parent]));
+            let parent = entry.parent.as_ref().map(|parent| index[parent]);
+            let inherited = parent.map_or(&no_masks, |i| &boxes[i].rounded_clips);
+            let rounds_children =
+                entry.style.clip_children && entry.style.clip_radius > 0.0 && !bounds.is_empty();
+            let rounded_clips = if rounds_children {
+                let mut masks = Vec::with_capacity(inherited.len() + 1);
+                masks.extend_from_slice(inherited);
+                masks.push(RoundedClip::new(bounds, entry.style.clip_radius));
+                masks.into()
+            } else {
+                Arc::clone(inherited)
+            };
+            parents.push(parent);
             clipping.push(entry.style.clip_children);
             index.insert(id.clone(), boxes.len());
             boxes.push(LayoutBox {
@@ -618,6 +658,8 @@ impl LayoutTree {
                 ),
                 scroll: scroll_metrics[id],
                 clip,
+                rounded_clips,
+                rounds_children,
             });
         }
         let snapshot = LayoutSnapshot(Arc::new(SnapshotData {

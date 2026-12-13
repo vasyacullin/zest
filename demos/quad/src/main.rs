@@ -17,6 +17,30 @@ use zest::{
 
 static LOG_ERRORS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 static LOADER_ERRORS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+// winit and the Wayland window decorations share this logger. A missing
+// desktop portal should be printed, but isn't a graphics validation failure.
+fn graphics_log(target: &str) -> bool {
+    let name = target.split("::").next().unwrap_or_default();
+    name.starts_with("wgpu_")
+        || matches!(name, "wgpu" | "zest_gpu" | "naga" | "ash" | "gpu_allocator")
+}
+
+#[test]
+fn validation_includes_backend_and_shader_diagnostics_only() {
+    for source in [
+        "wgpu",
+        "wgpu_core::device",
+        "naga::valid",
+        "zest_gpu::backend",
+    ] {
+        assert!(graphics_log(source));
+    }
+    for source in ["sctk_adwaita::config", "winit::window", "other::wgpu"] {
+        assert!(!graphics_log(source));
+    }
+}
+
 struct Logger;
 impl log::Log for Logger {
     fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
@@ -24,7 +48,9 @@ impl log::Log for Logger {
     }
     fn log(&self, record: &log::Record<'_>) {
         if self.enabled(record.metadata()) {
-            if record.level() == log::Level::Error {
+            if record.level() == log::Level::Error
+                && (graphics_log(record.target()) || record.module_path().is_some_and(graphics_log))
+            {
                 let message = record.args().to_string();
                 // Keep loader/environment diagnostics visible and report them
                 // separately from renderer/validation failures. The Vulkan
@@ -43,6 +69,8 @@ impl log::Log for Logger {
 static LOGGER: Logger = Logger;
 
 const BOUNDS: Rect<Logical> = Rect::from_xywh(48.0, 48.0, 240.0, 140.0);
+
+const SMOKE_SIZE: PhysicalSize<u32> = PhysicalSize::new(640, 360);
 
 struct App {
     renderer: Option<Renderer>,
@@ -128,15 +156,14 @@ impl App {
                 let stats = renderer.last_frame_stats();
                 let mut material = None;
                 let mut draws = 0;
-                for primitive in list.primitives() {
-                    let next = match primitive {
-                        Primitive::Quad(_) => None,
-                        Primitive::Image(image) => Some(image.id),
-                    };
-                    if material != Some(next) {
+                for image in list.images() {
+                    if material != Some(image.id) {
                         draws += 1;
-                        material = Some(next);
+                        material = Some(image.id);
                     }
+                }
+                if draws == 0 && !list.is_empty() {
+                    draws = 1;
                 }
                 if stats.draw_calls != draws || stats.quads != list.len() {
                     return Err("batch draw counters disagree with the display list".into());
@@ -158,8 +185,14 @@ impl App {
         }
         if self.smoke {
             if self.frames >= 6 && !self.resized {
-                let _ = window.request_inner_size(PhysicalSize::new(640, 360));
                 self.resized = true;
+                // Wayland can apply a client resize synchronously, without
+                // sending WindowEvent::Resized. Other hosts report it later.
+                if let Some(size) = window.request_inner_size(SMOKE_SIZE) {
+                    renderer.resize(size.width, size.height)?;
+                    self.resize_observed = size == SMOKE_SIZE;
+                    window.request_redraw();
+                }
             }
             if self.frames >= 12 && !self.zero_checked {
                 renderer.resize(0, 0)?;
@@ -174,6 +207,11 @@ impl App {
                 renderer.wait_idle()?;
                 check_pixels(renderer)?;
                 check_batch_pixels(renderer)?;
+                check_shape_pixels(renderer)?;
+                check_vector_pixels(renderer)?;
+                gradient_checks::check(renderer)?;
+                check_mask_pixels(renderer)?;
+                shadow_checks::check(renderer)?;
                 image_checks::check(renderer)?;
                 upload_checks::check(renderer)?;
                 self.text.check(renderer)?;
@@ -185,13 +223,13 @@ impl App {
                     use std::io::Write;
                     let mut file = std::fs::File::create(path)?;
                     write!(file, "P6\n{} {}\n255\n", capture.width, capture.height)?;
-                    for pixel in capture.rgba8.chunks_exact(4) {
+                    for pixel in capture.rgba8.as_chunks::<4>().0.iter() {
                         file.write_all(&pixel[..3])?;
                     }
                     println!("Offscreen capture: {}", path.display());
                 }
                 if LOG_ERRORS.load(std::sync::atomic::Ordering::Relaxed) != 0 {
-                    return Err("HAL emitted errors during the GPU smoke test".into());
+                    return Err("wgpu emitted errors during the GPU smoke test".into());
                 }
                 self.smoke_complete = true;
                 events.exit();
@@ -260,6 +298,210 @@ fn expect_pixel(
     Ok(())
 }
 
+fn check_shape_pixels(renderer: &mut Renderer) -> Result<(), Box<dyn std::error::Error>> {
+    use zest::paint::{Line, RoundedRect};
+    let red = [1.0, 0.0, 0.0, 1.0];
+    let blue = [0.0, 0.0, 1.0, 1.0];
+    let list = DisplayList::build(|p| {
+        p.quad(Quad {
+            bounds: Rect::from_xywh(0.0, 0.0, 64.0, 48.0),
+            color: [1.0; 4],
+        })?;
+        p.with_clip(Rect::from_xywh(8.0, 0.0, 30.0, 48.0), |p| {
+            p.rounded_rect(
+                RoundedRect::new(Rect::from_xywh(2.0, 4.0, 34.0, 20.0), 10.0, blue)
+                    .border(3.0, red),
+            )?;
+            p.line(Line::new(
+                Point::new(2.0, 32.0),
+                Point::new(28.0, 32.0),
+                6.0,
+                blue,
+            ))
+        })?;
+        p.circle(Point::new(50.0, 16.0), 8.0, red)
+    })?;
+    for dpi in [1.0, 1.5, 2.0] {
+        let image = renderer.capture_list(
+            &list,
+            ScaleFactor::new(dpi)?,
+            (64.0 * dpi) as u32,
+            (48.0 * dpi) as u32,
+        )?;
+        for (x, y, color) in [
+            (7, 14, [255; 4]),
+            (8, 14, [0, 0, 255, 255]),
+            (22, 5, [255, 0, 0, 255]),
+            (35, 4, [255; 4]),
+            (34, 14, [255, 0, 0, 255]),
+            (8, 30, [0, 0, 255, 255]),
+            (29, 32, [0, 0, 255, 255]),
+            (32, 32, [255; 4]),
+            (50, 16, [255, 0, 0, 255]),
+            (43, 9, [255; 4]),
+        ] {
+            expect_pixel(
+                &image,
+                (f64::from(x) * dpi) as u32,
+                (f64::from(y) * dpi) as u32,
+                color,
+            )?;
+        }
+        if renderer.last_frame_stats().draw_calls != 1 {
+            return Err("solid shapes must use a single instanced draw".into());
+        }
+    }
+    println!("GPU shape checks passed: clipped rounded strokes, lines and circles at three scales");
+    Ok(())
+}
+
+fn check_vector_pixels(renderer: &mut Renderer) -> Result<(), Box<dyn std::error::Error>> {
+    use zest::paint::{LinearGradient, Triangle};
+    let red = [1., 0., 0., 1.];
+    let blue = [0., 0., 1., 1.];
+    let list = DisplayList::build(|p| {
+        p.quad(Quad {
+            bounds: Rect::from_xywh(0., 0., 64., 48.),
+            color: [1.; 4],
+        })?;
+        // Transparent red must contribute no red to the premultiplied ramp.
+        p.with_clip(Rect::from_xywh(8., 0., 26., 20.), |p| {
+            p.gradient(LinearGradient::horizontal(
+                Rect::from_xywh(0., 0., 40., 20.),
+                [1., 0., 0., 0.],
+                blue,
+            ))
+        })?;
+        p.with_clip(Rect::from_xywh(40., 0., 24., 18.), |p| {
+            p.gradient(
+                LinearGradient::vertical(Rect::from_xywh(40., 0., 24., 24.), red, blue).radius(10.),
+            )
+        })?;
+        // Clip both triangles across their shared diagonal. A missing or
+        // double-covered pixel would produce white or a darker blue.
+        let [a, b, c, d] =
+            [(0., 20.), (64., 20.), (64., 48.), (0., 48.)].map(|(x, y)| Point::new(x, y));
+        p.with_clip(Rect::from_xywh(6., 24., 52., 20.), |p| {
+            for points in [[a, b, c], [a, d, c]] {
+                p.triangle(Triangle::new(points, [0., 0., 1., 0.5]))?;
+            }
+            Ok(())
+        })
+    })?;
+    let srgb = |v: f64| ((1.055 * v.powf(1. / 2.4) - 0.055) * 255.).round() as u8;
+    for dpi in [1., 1.25, 1.5, 2.] {
+        let px = |x: f64| (x * dpi) as u32;
+        let image = renderer.capture_list(&list, ScaleFactor::new(dpi)?, px(64.), px(48.))?;
+        for x in [px(9.), px(20.), px(32.)] {
+            let inverse = srgb(1. - (f64::from(x) + 0.5) / (40. * dpi));
+            expect_pixel(&image, x, px(10.), [inverse, inverse, 255, 255])?;
+        }
+        for y in [px(2.), px(8.), px(16.)] {
+            let t = (f64::from(y) + 0.5) / (24. * dpi);
+            expect_pixel(&image, px(52.), y, [srgb(1. - t), 0, srgb(t), 255])?;
+        }
+        for (x, y) in [
+            (6., 12.),
+            (36., 12.),
+            (40., 0.),
+            (52., 19.),
+            (2., 30.),
+            (60., 30.),
+        ] {
+            expect_pixel(&image, px(x), px(y), [255; 4])?;
+        }
+        for y in px(24.)..px(44.) {
+            for x in px(7.)..px(57.) {
+                expect_pixel(&image, x, y, [188, 188, 255, 255])?;
+            }
+        }
+        if renderer.last_frame_stats().draw_calls != 1 {
+            return Err("triangles and gradients must batch with solid shapes".into());
+        }
+    }
+    println!(
+        "GPU vector checks passed: clipped premultiplied gradients and shared triangle edges at four scales"
+    );
+    Ok(())
+}
+
+fn check_mask_pixels(renderer: &mut Renderer) -> Result<(), Box<dyn std::error::Error>> {
+    use zest::paint::{RoundedClip, Triangle};
+    let bounds = Rect::from_xywh(0., 0., 64., 40.);
+    let a = RoundedClip::new(Rect::from_xywh(4., 4., 32., 32.), 16.);
+    let b = RoundedClip::new(Rect::from_xywh(16., 4., 32., 32.), 100.);
+    let red = [1., 0., 0., 1.];
+    let make = |triangles: bool| {
+        DisplayList::build(|p| {
+            p.quad(Quad {
+                bounds,
+                color: [1.; 4],
+            })?;
+            p.with_rounded_clip(a.bounds, a.radius, |p| {
+                // Repeated identical masks must never compound alpha at an edge.
+                p.with_clips(bounds, &[b; 32], |p| {
+                    if triangles {
+                        let [tl, tr, bl, br] = [(0., 0.), (64., 0.), (0., 40.), (64., 40.)]
+                            .map(|(x, y)| Point::new(x, y));
+                        for points in [[tl, tr, bl], [bl, tr, br]] {
+                            p.triangle(Triangle::new(points, red))?;
+                        }
+                        Ok(())
+                    } else {
+                        p.quad(Quad { bounds, color: red })
+                    }
+                })
+            })?;
+            p.quad(Quad {
+                bounds: Rect::from_xywh(52., 0., 8., 40.),
+                color: [0., 1., 0., 1.],
+            })
+        })
+    };
+    for list in [make(false)?, make(true)?] {
+        for dpi in [1., 1.25, 1.5, 2.] {
+            let image = renderer.capture_list(
+                &list,
+                ScaleFactor::new(dpi)?,
+                (64. * dpi) as u32,
+                (40. * dpi) as u32,
+            )?;
+            let stats = renderer.last_frame_stats();
+            assert_eq!(stats.draw_calls, 1);
+            assert!(stats.clip_bytes > 0);
+            for y in 0..image.height {
+                for x in 0..image.width {
+                    let px = f64::from(x) + 0.5;
+                    let py = f64::from(y) + 0.5;
+                    let distance = |cx: f64| (px - cx * dpi).hypot(py - 20. * dpi) - 16. * dpi;
+                    let white = (0.5 + distance(20.).max(distance(32.))).clamp(0., 1.);
+                    if (52. * dpi..60. * dpi).contains(&px) {
+                        expect_pixel(&image, x, y, [0, 255, 0, 255])?;
+                        continue;
+                    }
+                    // Blend precision is linear. At the dark end a single
+                    // linear 8-bit step spans several encoded sRGB values.
+                    let offset = ((y * image.width + x) * 4) as usize;
+                    let pixel = &image.rgba8[offset..offset + 4];
+                    let s = f64::from(pixel[1]) / 255.;
+                    let linear = if s <= 0.04045 {
+                        s / 12.92
+                    } else {
+                        ((s + 0.055) / 1.055).powf(2.4)
+                    };
+                    assert_eq!(pixel, [255, pixel[1], pixel[1], 255]);
+                    assert!(
+                        (linear - white).abs() <= 2. / 255.,
+                        "mask coverage ({x},{y}) at {dpi}: {linear} vs {white}"
+                    );
+                }
+            }
+        }
+    }
+    println!("Rounded masks matched analytic coverage on quads and paths at four scales");
+    Ok(())
+}
+
 fn check_batch_pixels(renderer: &mut Renderer) -> Result<(), Box<dyn std::error::Error>> {
     let full = Rect::from_xywh(0.0, 0.0, 67.0, 63.0);
     let list = DisplayList::build(|p| {
@@ -288,7 +530,7 @@ fn check_batch_pixels(renderer: &mut Renderer) -> Result<(), Box<dyn std::error:
     let grown = renderer.last_frame_stats();
     if grown.quads != 129
         || grown.draw_calls != 1
-        || grown.uploaded_bytes != 129 * 192
+        || grown.uploaded_bytes != 129 * 80
         || grown.vertex_capacity < grown.uploaded_bytes
     {
         return Err("batch growth or draw counters are incorrect".into());
@@ -406,7 +648,7 @@ impl ApplicationHandler for App {
                         .with_title(if self.layout.is_some() {
                             "Zest — responsive text layout"
                         } else {
-                            "Zest — direct HAL quad"
+                            "Zest — wgpu quad"
                         })
                         .with_inner_size(LogicalSize::new(800.0, 500.0)),
                 )?,
@@ -714,27 +956,26 @@ impl ApplicationHandler for App {
                 self.text.end_drag();
                 self.drag_tick = None;
             }
-            WindowEvent::MouseWheel { delta, .. } => {
+            WindowEvent::MouseWheel { delta, .. }
                 if self.text.dragging()
                     || self
                         .cursor
-                        .is_some_and(|point| text_render::FIELD.contains(point))
-                {
-                    match self.text.wheel(
-                        delta,
-                        ScaleFactor::new(window.scale_factor()).expect("positive window DPI"),
-                    ) {
-                        Ok(true) => window.request_redraw(),
-                        Ok(false) => {}
-                        Err(error) => {
-                            eprintln!("Text scrolling rejected: {error}");
-                            self.text.cancel_pointer();
-                        }
+                        .is_some_and(|point| text_render::FIELD.contains(point)) =>
+            {
+                match self.text.wheel(
+                    delta,
+                    ScaleFactor::new(window.scale_factor()).expect("positive window DPI"),
+                ) {
+                    Ok(true) => window.request_redraw(),
+                    Ok(false) => {}
+                    Err(error) => {
+                        eprintln!("Text scrolling rejected: {error}");
+                        self.text.cancel_pointer();
                     }
                 }
             }
             WindowEvent::Resized(size) => {
-                if self.smoke && self.resized && size == PhysicalSize::new(640, 360) {
+                if self.smoke && self.resized && size == SMOKE_SIZE {
                     self.resize_observed = true;
                 }
                 if let Err(e) = self
@@ -804,7 +1045,13 @@ impl ApplicationHandler for App {
     fn about_to_wait(&mut self, events: &ActiveEventLoop) {
         if self.smoke {
             if self.started.elapsed() > Duration::from_secs(15) {
-                self.fail(events, "GPU smoke timed out before completing 20 presents");
+                self.fail(
+                    events,
+                    format!(
+                        "GPU smoke timed out after {} presents (resize observed: {}, zero-size checked: {})",
+                        self.frames, self.resize_observed, self.zero_checked
+                    ),
+                );
                 return;
             }
             events.set_control_flow(ControlFlow::WaitUntil(
@@ -922,7 +1169,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             return Err("GPU smoke closed before completing its checks".into());
         }
         if LOG_ERRORS.load(std::sync::atomic::Ordering::Relaxed) != 0 {
-            return Err("HAL emitted errors during GPU shutdown".into());
+            return Err("wgpu emitted errors during GPU shutdown".into());
         }
         println!(
             "GPU smoke passed: {} presents, observed resize, zero-size suspend/resume and pixel checks; loader diagnostics={}",
@@ -934,8 +1181,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 mod clipboard;
+mod gradient_checks;
 mod image_checks;
 mod layout_render;
+mod shadow_checks;
 mod text_input;
 mod text_render;
 mod upload_checks;

@@ -1,23 +1,27 @@
 //! Explicit-font paragraph shaping and monochrome rasterization. No system
 //! fonts are discovered. The white straight-alpha output can be tinted by an
-//! image renderer. This initial path rasterizes a whole paragraph, not an atlas.
+//! image renderer. Whole paragraphs and viewport tiles share glyph masks.
 use parley::{
     Affinity, Alignment, AlignmentOptions, Cursor, FontContext, Layout, LayoutContext,
     PositionedLayoutItem,
     fontique::{Collection, CollectionOptions},
 };
 use std::{collections::HashSet, fmt, sync::Arc};
+mod glyph;
+mod grapheme;
 mod measure;
 mod navigation;
+pub use glyph::GlyphCacheStats;
+pub use grapheme::GraphemeBox;
 pub use measure::{MeasureWidth, ShapeOptions, ShapedText, TextMeasurement};
 pub use navigation::{LayoutSelection, Navigation, PageDirection, SelectionGranularity};
 use swash::{
     FontRef,
-    scale::{Render, ScaleContext, Source, image::Content},
-    zeno::{Format, Vector},
+    scale::{ScaleContext, image::Image},
 };
 
-const MAX_TEXT_BYTES: usize = 64 * 1024;
+/// Maximum UTF-8 input for a single shaped paragraph.
+pub const MAX_TEXT_BYTES: usize = 64 * 1024;
 const MAX_FONT_BYTES: usize = 16 * 1024 * 1024;
 const MAX_DIMENSION: u32 = 4096;
 const MAX_PIXELS: usize = 4 * 1024 * 1024;
@@ -141,31 +145,63 @@ pub struct TextRect {
 /// the same shaped layout as the bitmap, including wrapping and bidi ordering.
 /// Scalar offsets inside a cluster resolve to that cluster's caret geometry.
 pub struct Paragraph {
-    identity: Arc<()>,
+    geometry: ParagraphLayout,
     bitmap: RasterizedText,
-    layout: Layout<()>,
-    text: String,
 }
+
 impl Paragraph {
     pub fn bitmap(&self) -> &RasterizedText {
         &self.bitmap
     }
+    pub fn into_bitmap(self) -> RasterizedText {
+        self.bitmap
+    }
+}
+impl std::ops::Deref for Paragraph {
+    type Target = ParagraphLayout;
+    fn deref(&self) -> &Self::Target {
+        &self.geometry
+    }
+}
+
+/// An immutable, reflowed paragraph. Its identity, caret geometry and
+/// selections are independent of which part is currently rasterized.
+pub struct ParagraphLayout {
+    identity: Arc<()>,
+    layout: Layout<()>,
+    text: String,
+    scale: f32,
+    ink: (f64, f64),
+    extent: std::sync::OnceLock<(f64, f64)>,
+}
+
+impl ParagraphLayout {
     pub fn text(&self) -> &str {
         &self.text
     }
-    pub fn into_bitmap(self) -> RasterizedText {
-        self.bitmap
+    pub fn scale(&self) -> f32 {
+        self.scale
+    }
+    /// Typographic width excluding trailing spaces and full paragraph height.
+    pub fn size(&self) -> (f32, f32) {
+        (
+            self.layout.width() / self.scale,
+            self.layout.height() / self.scale,
+        )
     }
     /// Positive scrolling extents from the paragraph origin, including trailing
     /// whitespace, bitmap ink and line-end carets. Negative ink overhangs remain
     /// available separately through bitmap origin/dimensions.
     pub fn content_size(&self) -> (f64, f64) {
-        let scale = f64::from(self.bitmap.scale);
+        *self.extent.get_or_init(|| self.compute_extent())
+    }
+
+    fn compute_extent(&self) -> (f64, f64) {
+        let scale = f64::from(self.scale);
         let caret = self
             .caret(self.text.len())
             .expect("paragraph end is a UTF-8 boundary");
-        let right = (f64::from(self.bitmap.origin_x) + f64::from(self.bitmap.width)) / scale;
-        let bottom = (f64::from(self.bitmap.origin_y) + f64::from(self.bitmap.height)) / scale;
+        let (right, bottom) = self.ink;
         // Start-aligned RTL lines can place their logical start at the right
         // wrapping edge. Include a caret there even when the final caret lies
         // at the left edge or on an empty following line.
@@ -177,9 +213,9 @@ impl Paragraph {
                 let range = line.text_range();
                 let leading =
                     Cursor::from_byte_index(&self.layout, range.start, Affinity::Downstream)
-                        .geometry(&self.layout, self.bitmap.scale);
+                        .geometry(&self.layout, self.scale);
                 let trailing = Cursor::from_byte_index(&self.layout, range.end, Affinity::Upstream)
-                    .geometry(&self.layout, self.bitmap.scale);
+                    .geometry(&self.layout, self.scale);
                 (f64::from(metrics.offset + metrics.advance) / scale + 1.0)
                     .max(leading.x1 / scale)
                     .max(trailing.x1 / scale)
@@ -198,7 +234,7 @@ impl Paragraph {
     pub fn caret(&self, offset: usize) -> Result<TextRect, RasterError> {
         self.validate_offset(offset)?;
         let cursor = Cursor::from_byte_index(&self.layout, offset, Affinity::Downstream);
-        Ok(self.rect(cursor.geometry(&self.layout, self.bitmap.scale)))
+        Ok(self.rect(cursor.geometry(&self.layout, self.scale)))
     }
     pub fn selection_rects(
         &self,
@@ -221,7 +257,7 @@ impl Paragraph {
     /// boundary accepted by TextBuffer. Affinity at bidi/soft-wrap boundaries
     /// is canonicalized; visual-arrow navigation is not part of this API yet.
     pub fn hit_test(&self, x: f64, y: f64) -> Result<usize, RasterError> {
-        let scale = f64::from(self.bitmap.scale);
+        let scale = f64::from(self.scale);
         if !x.is_finite()
             || !y.is_finite()
             || (x * scale).abs() > f64::from(f32::MAX)
@@ -241,7 +277,7 @@ impl Paragraph {
         }
     }
     fn rect(&self, rect: parley::BoundingBox) -> TextRect {
-        let scale = f64::from(self.bitmap.scale);
+        let scale = f64::from(self.scale);
         TextRect {
             x: rect.x0 / scale,
             y: rect.y0 / scale,
@@ -260,6 +296,7 @@ pub struct Rasterizer {
     fonts: FontContext,
     layout: LayoutContext<()>,
     scale: ScaleContext,
+    masks: glyph::Cache,
     font_bytes: usize,
 }
 impl Default for Rasterizer {
@@ -279,9 +316,30 @@ impl Rasterizer {
             },
             layout: LayoutContext::new(),
             scale: ScaleContext::with_max_entries(8),
+            masks: glyph::Cache::default(),
             font_bytes: 0,
         }
     }
+    /// Set the local mask budget in bytes. The default is 1 MiB split
+    /// between two generations with up to 2048 entries each. Oversize
+    /// masks bypass the cache. Zero disables it. Output pixels are unchanged.
+    pub fn set_glyph_cache_budget(&mut self, bytes: usize) {
+        self.masks.set_budget(bytes);
+    }
+
+    pub fn glyph_cache_stats(&self) -> GlyphCacheStats {
+        self.masks.stats()
+    }
+
+    /// Release cached masks, shaping and glyph rasterization buffers while
+    /// retaining registered fonts and the validity of existing paragraphs.
+    pub fn trim_memory(&mut self) {
+        self.masks.clear();
+        self.layout = LayoutContext::new();
+        self.scale = ScaleContext::with_max_entries(8);
+        self.fonts.source_cache = Default::default();
+    }
+
     /// Registers owned TTF/OTF/TTC bytes and returns discovered family names.
     /// The library embeds no fonts; applications retain their font licenses.
     pub fn register_font(&mut self, bytes: Vec<u8>) -> Result<Vec<String>, RasterError> {
@@ -358,7 +416,7 @@ impl Rasterizer {
     fn paragraph_layout(
         &mut self,
         text: String,
-        mut layout: Layout<()>,
+        layout: Layout<()>,
         width: f32,
         scale: f32,
     ) -> Result<Paragraph, RasterError> {
@@ -369,23 +427,66 @@ impl Rasterizer {
         {
             return Err(RasterError::InvalidOptions);
         }
-        layout.break_all_lines(Some(width * scale));
-        layout.align(Alignment::Start, AlignmentOptions::default());
-        if !layout.width().is_finite() || !layout.height().is_finite() {
-            return Err(RasterError::LayoutTooLarge);
+        let mut geometry = ParagraphLayout::new(text, layout, scale, Some(width * scale))?;
+        let bitmap = self.rasterize_layout(&geometry)?;
+        geometry.ink = (
+            (f64::from(bitmap.origin_x) + f64::from(bitmap.width)) / f64::from(scale),
+            (f64::from(bitmap.origin_y) + f64::from(bitmap.height)) / f64::from(scale),
+        );
+        Ok(Paragraph { geometry, bitmap })
+    }
+
+    /// Rasterize the entire layout with ink overhangs, subject to bitmap limits.
+    pub fn rasterize_layout(
+        &mut self,
+        paragraph: &ParagraphLayout,
+    ) -> Result<RasterizedText, RasterError> {
+        self.render_layout(paragraph, None)
+    }
+
+    /// Rasterize a physical-pixel window of a larger paragraph without
+    /// reflowing or reshaping. Coordinates are relative to the paragraph
+    /// origin. The bitmap includes transparent pixels outside the ink and
+    /// metrics still refer to the whole paragraph.
+    pub fn rasterize_region(
+        &mut self,
+        paragraph: &ParagraphLayout,
+        origin: [i32; 2],
+        size: [u32; 2],
+    ) -> Result<RasterizedText, RasterError> {
+        if size.contains(&0) {
+            return Err(RasterError::InvalidOptions);
         }
+        let end = |n: i32, size: u32| n.checked_add(i32::try_from(size).ok()?);
+        let bounds = Bounds {
+            left: origin[0],
+            top: origin[1],
+            right: end(origin[0], size[0]).ok_or(RasterError::LayoutTooLarge)?,
+            bottom: end(origin[1], size[1]).ok_or(RasterError::LayoutTooLarge)?,
+        };
+        bounds.dimensions()?;
+        self.render_layout(paragraph, Some(bounds))
+    }
+
+    fn render_layout(
+        &mut self,
+        paragraph: &ParagraphLayout,
+        region: Option<Bounds>,
+    ) -> Result<RasterizedText, RasterError> {
+        let scale = paragraph.scale;
+        let layout = &paragraph.layout;
         let mut metrics = TextMetrics {
             width: layout.width() / scale,
             height: layout.height() / scale,
             lines: layout.lines().count(),
             ..TextMetrics::default()
         };
-        let mut bounds = Bounds {
+        let mut bounds = region.unwrap_or(Bounds {
             left: 0,
             top: 0,
             right: layout.width().ceil() as i32,
             bottom: layout.height().ceil() as i32,
-        };
+        });
         bounds.dimensions()?;
         let mut masks = Vec::new();
         let mut mask_bytes = 0;
@@ -401,6 +502,12 @@ impl Rasterizer {
                 metrics.rtl_runs += usize::from(run.is_rtl());
                 let font_ref = FontRef::from_index(font.data.as_ref(), font.index as usize)
                     .ok_or(RasterError::InvalidFont)?;
+                let face = glyph::Face::new(
+                    font.data.id(),
+                    font.index,
+                    run.font_size(),
+                    run.normalized_coords(),
+                );
                 let mut scaler = self
                     .scale
                     .builder_with_id(font_ref, [font.data.id(), u64::from(font.index)])
@@ -414,26 +521,30 @@ impl Rasterizer {
                     if !glyph.x.is_finite() || !glyph.y.is_finite() {
                         return Err(RasterError::InvalidRaster);
                     }
-                    let Some(image) = Render::new(&[Source::Outline])
-                        .format(Format::Alpha)
-                        .offset(Vector::new(
-                            glyph.x - glyph.x.floor(),
-                            glyph.y - glyph.y.floor(),
-                        ))
-                        .render(
-                            &mut scaler,
-                            u16::try_from(glyph.id).map_err(|_| RasterError::InvalidRaster)?,
-                        )
+                    // Reject distant baselines before allocating outline masks.
+                    // Keep generous room for marks, swashes and RTL overhang.
+                    if let Some(tile) = region {
+                        let margin = run.font_size() * 4.0 + 2.0;
+                        if glyph.x < tile.left as f32 - margin
+                            || glyph.x > tile.right as f32 + margin
+                            || glyph.y < tile.top as f32 - margin
+                            || glyph.y > tile.bottom as f32 + margin
+                        {
+                            continue;
+                        }
+                    }
+                    let Some(image) = self.masks.mask(
+                        &mut scaler,
+                        &face,
+                        u16::try_from(glyph.id).map_err(|_| RasterError::InvalidRaster)?,
+                        glyph.x - glyph.x.floor(),
+                        glyph.y - glyph.y.floor(),
+                    )?
                     else {
                         continue;
                     }; // spaces and other blank glyphs have no outline
                     let placement = image.placement;
-                    let pixels = (placement.width as usize)
-                        .checked_mul(placement.height as usize)
-                        .ok_or(RasterError::LayoutTooLarge)?;
-                    if image.content != Content::Mask || image.data.len() != pixels {
-                        return Err(RasterError::InvalidRaster);
-                    }
+                    let pixels = image.data.len();
                     if pixels > MAX_PIXELS - mask_bytes {
                         return Err(RasterError::LayoutTooLarge);
                     }
@@ -444,13 +555,10 @@ impl Rasterizer {
                     let y = (glyph.y.floor() as i32)
                         .checked_sub(placement.top)
                         .ok_or(RasterError::InvalidRaster)?;
-                    bounds.include(x, y, placement.width, placement.height)?;
-                    masks.push(Mask {
-                        x,
-                        y,
-                        width: placement.width,
-                        data: image.data,
-                    });
+                    if region.is_none() {
+                        bounds.include(x, y, placement.width, placement.height)?;
+                    }
+                    masks.push(Mask { x, y, image });
                 }
             }
         }
@@ -458,18 +566,9 @@ impl Rasterizer {
         let (width, height) = bounds.dimensions()?;
         let mut rgba8 = vec![0; width as usize * height as usize * 4];
         for mask in masks {
-            for (i, alpha) in mask.data.into_iter().enumerate() {
-                let x = (mask.x - bounds.left) as usize + i % mask.width as usize;
-                let y = (mask.y - bounds.top) as usize + i / mask.width as usize;
-                let pixel = &mut rgba8[(y * width as usize + x) * 4..][..4];
-                // White masks overlap with source-over alpha coverage. RGB is
-                // straight white; alpha must not be gamma-encoded or multiplied twice.
-                let alpha = u32::from(alpha);
-                let combined = alpha + (u32::from(pixel[3]) * (255 - alpha) + 127) / 255;
-                pixel.copy_from_slice(&[255, 255, 255, combined as u8]);
-            }
+            mask.blend(&mut rgba8, bounds, width, height);
         }
-        let bitmap = RasterizedText {
+        Ok(RasterizedText {
             width,
             height,
             origin_x: bounds.left,
@@ -477,12 +576,6 @@ impl Rasterizer {
             scale,
             rgba8,
             metrics,
-        };
-        Ok(Paragraph {
-            identity: Arc::new(()),
-            bitmap,
-            layout,
-            text,
         })
     }
 }
@@ -490,9 +583,43 @@ impl Rasterizer {
 struct Mask {
     x: i32,
     y: i32,
-    width: u32,
-    data: Vec<u8>,
+    image: Arc<Image>,
 }
+
+impl Mask {
+    fn blend(&self, dst: &mut [u8], bounds: Bounds, width: u32, height: u32) {
+        // Clip once per glyph. A tile and the ink can start on opposite
+        // sides of zero, including underhanging marks and RTL swashes.
+        let placement = self.image.placement;
+        let dx = i64::from(self.x) - i64::from(bounds.left);
+        let dy = i64::from(self.y) - i64::from(bounds.top);
+        let left = dx.max(0);
+        let right = (dx + i64::from(placement.width)).min(i64::from(width));
+        if right <= left {
+            return;
+        }
+        let count = (right - left) as usize;
+        let bottom = (dy + i64::from(placement.height)).min(i64::from(height));
+        for y in dy.max(0)..bottom {
+            let src = (y - dy) as usize * placement.width as usize + (left - dx) as usize;
+            let start = (y as usize * width as usize + left as usize) * 4;
+            let row = &mut dst[start..start + count * 4];
+            for (pixel, &alpha) in row
+                .as_chunks_mut::<4>()
+                .0
+                .iter_mut()
+                .zip(&self.image.data[src..src + count])
+            {
+                // RGB stays white. Combine coverage with source-over alpha.
+                let a = u32::from(alpha);
+                let combined = a + (u32::from(pixel[3]) * (255 - a) + 127) / 255;
+                *pixel = [255, 255, 255, combined as u8];
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
 struct Bounds {
     left: i32,
     top: i32,

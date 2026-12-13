@@ -1,0 +1,796 @@
+use crate::{
+    input::{Action, Pending},
+    text::{Positioned, Run},
+    *,
+};
+use std::{collections::HashMap, panic::Location, time::Duration};
+use zest_core::{
+    Scene,
+    input::ActivationSource,
+    semantics::{SemanticProperties, SemanticRole},
+};
+use zest_layout::LayoutSnapshot;
+use zest_paint::{PaintError, Painter, Shadow};
+
+/// Result of declaring a widget. Input is routed against the last completed layout.
+/// The ID can also be used to inspect this frame's new bounds after building it.
+#[derive(Debug)]
+pub struct Response {
+    pub id: WidgetId,
+    pub rect: Option<Rect<Logical>>,
+    pub(crate) input: Pending,
+    pub(crate) changed: bool,
+    pub(crate) submitted: bool,
+    pub(crate) input_rejected: bool,
+    enabled: bool,
+    hovered: bool,
+    focused: bool,
+    pressed: bool,
+    captured: bool,
+    truncated: bool,
+}
+impl Response {
+    /// An ellipsized label hid some text in the last completed frame.
+    pub fn truncated(&self) -> bool {
+        self.truncated
+    }
+    pub fn enabled(&self) -> bool {
+        self.enabled
+    }
+    pub fn hovered(&self) -> bool {
+        self.hovered
+    }
+    pub fn pressed(&self) -> bool {
+        self.pressed
+    }
+    /// Pointer capture survives a drag outside the widget, until release or
+    /// cancellation. This is independent of the pressed paint state.
+    pub fn captured(&self) -> bool {
+        self.captured
+    }
+    pub fn press_count(&self) -> Option<u8> {
+        self.input.actions.iter().rev().find_map(|a| match a {
+            Action::Press(_, _, count) => Some(*count),
+            _ => None,
+        })
+    }
+    pub fn has_focus(&self) -> bool {
+        self.focused
+    }
+    pub fn clicked(&self) -> bool {
+        !self.input.activations.is_empty()
+    }
+    pub fn activations(&self) -> &[ActivationSource] {
+        &self.input.activations
+    }
+    /// Only a change to the bound application value counts. Hover and cursor
+    /// motion do not report a value change.
+    pub fn changed(&self) -> bool {
+        self.changed
+    }
+    pub fn mark_changed(&mut self) {
+        self.changed = true;
+    }
+    pub fn submitted(&self) -> bool {
+        self.submitted
+    }
+    /// An insertion or composition exceeded the editor's byte limit.
+    /// A rejected edit does not replace the current selection.
+    pub fn input_rejected(&self) -> bool {
+        self.input_rejected
+    }
+    pub fn drag_started(&self) -> bool {
+        self.press_position().is_some()
+    }
+    /// Position of the most recent press delivered this frame. This can
+    /// differ from [Self::pointer_position] if movement followed the press.
+    pub fn press_position(&self) -> Option<Point<Logical>> {
+        self.input.actions.iter().rev().find_map(|a| match a {
+            Action::Press(p, ..) => Some(*p),
+            _ => None,
+        })
+    }
+    pub fn dragged(&self) -> bool {
+        self.input
+            .actions
+            .iter()
+            .any(|a| matches!(a, Action::Drag(_)))
+    }
+    pub fn drag_stopped(&self) -> bool {
+        self.input
+            .actions
+            .iter()
+            .any(|a| matches!(a, Action::Release(_)))
+    }
+    pub fn pointer_position(&self) -> Option<Point<Logical>> {
+        self.input.actions.iter().rev().find_map(|a| match a {
+            Action::Press(p, ..) | Action::Drag(p) | Action::Release(p) => Some(*p),
+            _ => None,
+        })
+    }
+
+    pub fn key_pressed(&self, key: Key) -> bool {
+        self.input
+            .actions
+            .iter()
+            .any(|a| matches!(a, Action::Key(k, _) if *k == key))
+    }
+}
+
+/// A component can borrow application state and compose built-in widgets.
+/// [Ui::add] automatically gives each call site a separate identity scope.
+pub trait Widget {
+    fn ui(self, ui: &mut Ui<'_>) -> Response;
+}
+
+/// A container's layout and optional decoration. Sizes are logical pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[must_use]
+pub struct Panel {
+    pub style: Style,
+    pub background: Color,
+    pub border: Color,
+    pub border_width: f32,
+    pub radius: f32,
+    pub shadow: Option<Shadow>,
+}
+impl Default for Panel {
+    fn default() -> Self {
+        Self {
+            style: Style {
+                shrink: 0.0,
+                ..Default::default()
+            },
+            background: Color::TRANSPARENT,
+            border: Color::TRANSPARENT,
+            border_width: 0.0,
+            radius: 0.0,
+            shadow: None,
+        }
+    }
+}
+impl Panel {
+    /// Position a window root in the host's usable rectangle without adding
+    /// an identity scope as system chrome appears or disappears.
+    pub(crate) fn in_content(mut self, content: Rect<Logical>) -> Self {
+        // Preserve the user's invalid values for normal layout diagnostics.
+        if self.style.invalid_field().is_some() {
+            return self;
+        }
+        let fit = |length, available: f64| match length {
+            Length::Px(px) => Length::Px(px.min(available as f32)),
+            Length::Percent(ratio) => Length::Px(ratio * available as f32),
+            Length::Auto => Length::Px(available as f32),
+        };
+        let offset = self.style.absolute.unwrap_or(Point::new(0., 0.));
+        self.style.width = fit(self.style.width, content.size.width);
+        self.style.height = fit(self.style.height, content.size.height);
+        self.absolute(content.origin.x + offset.x, content.origin.y + offset.y)
+    }
+    pub fn column() -> Self {
+        Self::default()
+    }
+    pub fn row() -> Self {
+        let mut p = Self::column();
+        p.style.axis = Axis::Row;
+        p.align(Align::Center)
+    }
+    pub fn width(mut self, width: f32) -> Self {
+        self.style.width = Length::Px(width);
+        self
+    }
+    pub fn height(mut self, height: f32) -> Self {
+        self.style.height = Length::Px(height);
+        self
+    }
+    pub fn fill(mut self) -> Self {
+        self.style.height = Length::Percent(1.0);
+        self.style.width = Length::Percent(1.0);
+        self
+    }
+    pub fn grow(mut self) -> Self {
+        self.style.grow = 1.0;
+        self.style.shrink = 1.0;
+        self
+    }
+    pub fn gap(mut self, gap: f32) -> Self {
+        self.style.gap = gap;
+        self
+    }
+    pub fn padding(self, all: f32) -> Self {
+        self.edges(Edges::all(all))
+    }
+    pub fn padding_xy(self, horizontal: f32, vertical: f32) -> Self {
+        self.edges(Edges {
+            left: horizontal,
+            right: horizontal,
+            top: vertical,
+            bottom: vertical,
+        })
+    }
+    pub fn edges(mut self, edges: Edges) -> Self {
+        self.style.padding = edges;
+        self
+    }
+    pub fn align(mut self, align: Align) -> Self {
+        self.style.align = align;
+        self
+    }
+    pub fn justify(mut self, justify: Justify) -> Self {
+        self.style.justify = justify;
+        self
+    }
+    pub fn wrap(mut self) -> Self {
+        self.style.wrap = true;
+        self
+    }
+    pub fn scroll(mut self) -> Self {
+        self.style.clip_children = true;
+        self
+    }
+    /// Round the panel and clip child paint, scrollbars and pointer hits
+    /// to the same corners. Enables the same overflow handling as `scroll()`.
+    pub fn clip_rounded(mut self, radius: f32) -> Self {
+        self.style.clip_children = true;
+        self.style.clip_radius = radius;
+        self.radius = radius;
+        self
+    }
+    pub fn absolute(mut self, x: f64, y: f64) -> Self {
+        self.style.absolute = Some(Point::new(x, y));
+        self
+    }
+    pub fn background(mut self, color: Color) -> Self {
+        self.background = color;
+        self
+    }
+    /// Paint behind this panel, inside its ancestor clips. Shadows never
+    /// participate in layout, scrolling extents or pointer hit testing.
+    pub fn shadow(mut self, shadow: Shadow) -> Self {
+        self.shadow = Some(shadow);
+        self
+    }
+    pub fn border(mut self, width: f32, color: Color) -> Self {
+        self.border_width = width;
+        self.border = color;
+        self
+    }
+    /// Corner radius for the panel's background and border only.
+    pub fn radius(mut self, radius: f32) -> Self {
+        self.radius = radius;
+        self
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct CanvasInfo {
+    pub bounds: Rect<Logical>,
+    pub clip: Rect<Logical>,
+    pub state: WidgetState,
+    pub theme: Theme,
+    pub scale: ScaleFactor,
+}
+
+type PaintFn = dyn Fn(&mut Painter<'_>, CanvasInfo) -> Result<(), PaintError>;
+pub(crate) enum Visual {
+    Panel {
+        background: Color,
+        shadow: Option<Shadow>,
+        border: Color,
+        width: f32,
+        radius: f32,
+    },
+    Label,
+    Button(ButtonStyle, bool, Option<Icon>),
+    ComboBox(bool),
+    Toggle(bool),
+    Slider {
+        fraction: f32,
+        value: f32,
+        paint: Option<Box<crate::controls::SliderPaint>>,
+    },
+    Progress(f32),
+    Separator(Color),
+    Editor(Box<crate::editor::EditorVisual>),
+    Image(crate::image::Picture),
+    Canvas(Box<PaintFn>),
+}
+pub(crate) struct Node {
+    pub style: Style,
+    pub theme: Theme,
+    pub enabled: bool,
+    pub visual: Visual,
+    pub text: Option<Run>,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Previous<'a> {
+    pub content: Rect<Logical>,
+    pub animations: &'a HashMap<zest_core::ScopedKey, crate::motion::Motion>,
+    pub hovered_files: &'a [std::path::PathBuf],
+    pub captured: Option<&'a WidgetId>,
+    pub popup: Option<&'a crate::popup::Popup>,
+    pub wake: &'a std::sync::Arc<crate::background::Wake>,
+    pub scene: &'a Scene,
+    pub stats: FrameStats,
+    pub layout: Option<&'a LayoutSnapshot>,
+    pub text: &'a HashMap<WidgetId, Positioned>,
+    pub offsets: &'a HashMap<WidgetId, Point<Logical>>,
+}
+
+#[derive(Default)]
+pub(crate) struct Build {
+    pub views: Vec<WidgetId>,
+    pub context_menus: std::collections::HashSet<WidgetId>,
+    pub animations: HashMap<zest_core::ScopedKey, crate::motion::Motion>,
+    pub dropped_files: Vec<std::path::PathBuf>,
+    pub cursor: Option<Cursor>,
+    pub shortcuts: Vec<Shortcut>,
+    pub menu: Option<crate::popup::Menu>,
+    pub popup: Option<crate::popup::Popup>,
+    pub tip: Option<crate::popup::Tip>,
+    pub press: Option<Point<Logical>>,
+    pub blurred: bool,
+    pub images: HashMap<zest_paint::ImageId, Texture>,
+    pub stats: FrameStats,
+    pub escape: bool,
+    pub close: bool,
+    pub minimize: bool,
+    pub nodes: HashMap<WidgetId, Node>,
+    pub input: HashMap<WidgetId, Pending>,
+    pub focus: Option<WidgetId>,
+    pub repaint: Option<Duration>,
+    pub clipboard: Option<String>,
+    pub modal: Option<WidgetId>,
+    pub theme: Option<Theme>,
+    pub error: Option<UiError>,
+}
+impl Build {
+    pub fn request(&mut self, delay: Duration) {
+        self.repaint = Some(self.repaint.map_or(delay, |current| current.min(delay)));
+    }
+}
+
+/// This builder borrows the frame. Keep application data in ordinary Rust values.
+pub struct Ui<'a> {
+    pub(crate) cache: &'a mut crate::text::TextCache,
+    pub(crate) tree: &'a mut zest_core::Ui,
+    pub(crate) build: &'a mut Build,
+    pub(crate) previous: Previous<'a>,
+    pub(crate) frame: FrameInput,
+    pub(crate) theme: Theme,
+    pub(crate) enabled: bool,
+}
+
+#[track_caller]
+pub(crate) fn call_site() -> String {
+    let here = Location::caller();
+    format!("{}:{}:{}", here.file(), here.line(), here.column())
+}
+
+impl Ui<'_> {
+    /// Render a centered, scrollable dialog in the window overlay. Declare
+    /// while open and omit to dismiss. The last active control regains focus.
+    pub fn modal<R>(
+        &mut self,
+        key: impl ToString,
+        width: f32,
+        build: impl FnOnce(&mut Ui<'_>) -> R,
+    ) -> R {
+        let area = self.content_rect();
+        let overlay = Panel::column()
+            .fill()
+            .absolute(0., 0.)
+            .background(Color::rgb(0x07112b).alpha(132))
+            .align(Align::Center)
+            .justify(Justify::Center)
+            .edges(Edges {
+                left: 16. + area.origin.x as f32,
+                top: 16. + area.origin.y as f32,
+                right: 16.
+                    + (self.frame.viewport.width - area.origin.x - area.size.width).max(0.) as f32,
+                bottom: 16.
+                    + (self.frame.viewport.height - area.origin.y - area.size.height).max(0.)
+                        as f32,
+            });
+        let mut dialog = Panel::column()
+            .width(width.min((self.viewport().width as f32 - 32.0).max(0.0)))
+            .padding(22.0)
+            .gap(self.theme.gap)
+            .scroll()
+            .radius(self.theme.radius + 4.0)
+            .shadow(Shadow::new(36., Color::BLACK.alpha(104).linear()).offset(0., 10.))
+            .background(self.theme.colors.surface)
+            .border(1.0, self.theme.colors.border);
+        dialog.style.shrink = 1.0;
+        self.tree.overlay(key.to_string(), |tree| {
+            let mut ui = Ui {
+                cache: self.cache,
+                tree,
+                build: self.build,
+                previous: self.previous,
+                frame: self.frame,
+                theme: self.theme,
+                enabled: self.enabled,
+            };
+            ui.panel_with("backdrop", overlay, |ui, id| {
+                if ui.build.modal.replace(id.clone()).is_some() {
+                    ui.build.error = Some(UiError::InvalidWidget(
+                        id.clone(),
+                        "only one window modal may be open",
+                    ));
+                }
+                let result = ui.panel(dialog, build);
+                ui.finish_overlays(Some(id));
+                result
+            })
+            .1
+        })
+    }
+    pub fn theme(&self) -> Theme {
+        self.theme
+    }
+    pub fn previous_stats(&self) -> FrameStats {
+        self.previous.stats
+    }
+    /// Read-only access for an inspector or diagnostic tool.
+    pub fn previous_scene(&self) -> &Scene {
+        self.previous.scene
+    }
+    pub fn previous_layout(&self) -> Option<&LayoutSnapshot> {
+        self.previous.layout
+    }
+    /// Usable size after the host subtracts [`Context::safe_area`].
+    pub fn viewport(&self) -> Size<Logical> {
+        self.content_rect().size
+    }
+    /// Usable rectangle in window coordinates, including its origin.
+    pub fn content_rect(&self) -> Rect<Logical> {
+        self.previous.content
+    }
+    pub fn time(&self) -> Duration {
+        self.frame.time
+    }
+    pub fn escape_pressed(&self) -> bool {
+        self.build.escape && self.previous.popup.is_none()
+    }
+    /// A press outside this panel's visible area in the last frame. Check
+    /// inside a modal to opt into dismissal by clicking the backdrop.
+    pub fn pressed_outside(&self) -> bool {
+        let Some(parent) = self.tree.parent() else {
+            return false;
+        };
+        self.enabled
+            && self.previous.scene.input_allowed(parent)
+            && self
+                .previous
+                .layout
+                .and_then(|layout| layout.path_to_root(parent).next())
+                .zip(self.build.press)
+                .is_some_and(|(node, point)| !node.contains(point))
+    }
+    /// A dialog or popup is active, or one was already requested this frame.
+    pub fn modal_open(&self) -> bool {
+        self.previous.scene.modal_root().is_some()
+            || self.build.modal.is_some()
+            || self.build.menu.is_some()
+    }
+    pub(crate) fn in_input_scope(&self) -> bool {
+        self.enabled
+            && self
+                .previous
+                .scene
+                .modal_root()
+                .is_none_or(|root| self.tree.parent().is_some_and(|id| id.is_within(root)))
+    }
+    /// Native paths currently being dragged over the window. Available
+    /// only in the active input scope. Hovering does not imply a drop.
+    pub fn hovered_files(&self) -> &[std::path::PathBuf] {
+        if self.in_input_scope() {
+            self.previous.hovered_files
+        } else {
+            &[]
+        }
+    }
+    /// Take this frame's window-level drops once. Validate paths before
+    /// reading them. The host can deliver a separate event for each file.
+    pub fn take_dropped_files(&mut self) -> Vec<std::path::PathBuf> {
+        if self.in_input_scope() {
+            std::mem::take(&mut self.build.dropped_files)
+        } else {
+            Vec::new()
+        }
+    }
+    /// Ask the host to close this window after processing the current event.
+    pub fn close(&mut self) {
+        self.build.close = true;
+    }
+    /// Minimize the current window, or move its Android task to the background.
+    /// A simultaneous [close](Self::close) request takes priority.
+    pub fn minimize(&mut self) {
+        self.build.minimize = true;
+    }
+    pub fn scale(&self) -> ScaleFactor {
+        self.frame.scale
+    }
+
+    /// Apply a new window theme at the next frame boundary.
+    pub fn set_theme(&mut self, theme: Theme) {
+        self.build.theme = Some(theme);
+    }
+    pub fn request_repaint(&mut self) {
+        self.request_repaint_after(Duration::ZERO);
+    }
+    pub fn request_repaint_after(&mut self, delay: Duration) {
+        self.build.request(delay);
+    }
+    pub fn request_focus(&mut self, id: &WidgetId) {
+        self.build.focus = Some(id.clone());
+    }
+    pub fn copy_text(&mut self, text: impl Into<String>) {
+        self.build.clipboard = Some(text.into());
+    }
+
+    /// Replace the automatic cursor for this frame, e.g. on a hovered divider.
+    pub fn set_cursor(&mut self, cursor: Cursor) {
+        if self.enabled {
+            self.build.cursor = Some(cursor);
+        }
+    }
+
+    /// Change the look of just this subtree. The parent is not mutated.
+    pub fn with_theme<R>(&mut self, theme: Theme, build: impl FnOnce(&mut Ui<'_>) -> R) -> R {
+        build(&mut Ui {
+            cache: self.cache,
+            tree: self.tree,
+            build: self.build,
+            previous: self.previous,
+            frame: self.frame,
+            theme,
+            enabled: self.enabled,
+        })
+    }
+
+    /// Disable an entire subtree. An enabled child cannot override a disabled ancestor.
+    pub fn enabled<R>(&mut self, enabled: bool, build: impl FnOnce(&mut Ui<'_>) -> R) -> R {
+        build(&mut Ui {
+            cache: self.cache,
+            tree: self.tree,
+            build: self.build,
+            previous: self.previous,
+            frame: self.frame,
+            theme: self.theme,
+            enabled: self.enabled && enabled,
+        })
+    }
+
+    pub fn push_id<R>(&mut self, key: impl ToString, build: impl FnOnce(&mut Ui<'_>) -> R) -> R {
+        self.tree.push_id(key.to_string(), |tree| {
+            build(&mut Ui {
+                cache: self.cache,
+                tree,
+                build: self.build,
+                previous: self.previous,
+                frame: self.frame,
+                theme: self.theme,
+                enabled: self.enabled,
+            })
+        })
+    }
+
+    /// Use a source location in a static screen and explicit keys in a loop.
+    #[track_caller]
+    pub fn add(&mut self, widget: impl Widget) -> Response {
+        self.add_keyed(call_site(), widget)
+    }
+    pub fn add_keyed(&mut self, key: impl ToString, widget: impl Widget) -> Response {
+        self.push_id(key, |ui| widget.ui(ui))
+    }
+    #[track_caller]
+    pub fn add_enabled(&mut self, enabled: bool, widget: impl Widget) -> Response {
+        let key = call_site();
+        self.enabled(enabled, |ui| ui.add_keyed(key, widget))
+    }
+
+    #[track_caller]
+    pub fn panel<R>(&mut self, panel: Panel, build: impl FnOnce(&mut Ui<'_>) -> R) -> R {
+        self.panel_with(call_site(), panel, |ui, _| build(ui)).1
+    }
+    pub fn panel_with<R>(
+        &mut self,
+        key: impl ToString,
+        panel: Panel,
+        build: impl FnOnce(&mut Ui<'_>, &WidgetId) -> R,
+    ) -> (WidgetId, R) {
+        self.panel_node(key.to_string(), panel, SemanticRole::Group, build)
+    }
+
+    /// A compound widget with real child controls, one semantic identity and
+    /// an optional keyboard stop. The role determines focusability. A click on
+    /// a nested interactive control belongs to that control alone.
+    pub fn region<R>(
+        &mut self,
+        key: impl ToString,
+        panel: Panel,
+        role: SemanticRole,
+        properties: SemanticProperties,
+        build: impl FnOnce(&mut Ui<'_>, &Response) -> R,
+    ) -> (Response, R) {
+        self.panel_node(key.to_string(), panel, role, |ui, id| {
+            ui.semantics(id, properties);
+            let response = ui.response(id.clone());
+            let result = build(ui, &response);
+            (response, result)
+        })
+        .1
+    }
+
+    pub(crate) fn panel_node<R>(
+        &mut self,
+        key: String,
+        mut panel: Panel,
+        role: SemanticRole,
+        build: impl FnOnce(&mut Ui<'_>, &WidgetId) -> R,
+    ) -> (WidgetId, R) {
+        self.tree.region_with(key, role, "", |tree, id| {
+            if panel.style.clip_children
+                && let Some(offset) = self.previous.offsets.get(id)
+            {
+                panel.style.scroll_offset = *offset;
+            }
+            self.build.nodes.insert(
+                id.clone(),
+                Node {
+                    style: panel.style,
+                    theme: self.theme,
+                    enabled: self.enabled,
+                    text: None,
+                    visual: Visual::Panel {
+                        background: panel.background,
+                        shadow: panel.shadow,
+                        border: panel.border,
+                        width: panel.border_width,
+                        radius: panel.radius,
+                    },
+                },
+            );
+            build(
+                &mut Ui {
+                    cache: self.cache,
+                    tree,
+                    build: self.build,
+                    previous: self.previous,
+                    frame: self.frame,
+                    theme: self.theme,
+                    enabled: self.enabled,
+                },
+                id,
+            )
+        })
+    }
+
+    #[track_caller]
+    pub fn row<R>(&mut self, build: impl FnOnce(&mut Ui<'_>) -> R) -> R {
+        self.panel(Panel::row().gap(self.theme.gap), build)
+    }
+    #[track_caller]
+    pub fn column<R>(&mut self, build: impl FnOnce(&mut Ui<'_>) -> R) -> R {
+        self.panel(Panel::column().gap(self.theme.gap), build)
+    }
+    #[track_caller]
+    pub fn scroll_area<R>(&mut self, height: f32, build: impl FnOnce(&mut Ui<'_>) -> R) -> R {
+        self.panel(
+            Panel::column().scroll().height(height).gap(self.theme.gap),
+            build,
+        )
+    }
+    /// Flexible empty space between siblings.
+    #[track_caller]
+    pub fn spacer(&mut self) {
+        self.panel(Panel::column().grow(), |_| {});
+    }
+
+    #[track_caller]
+    pub fn separator(&mut self) {
+        let id = self.tree.leaf(SemanticRole::Separator, call_site(), "");
+        self.install(
+            &id,
+            Style {
+                height: Length::Px(1.0),
+                shrink: 0.0,
+                ..Default::default()
+            },
+            Visual::Separator(self.theme.colors.border),
+            None,
+        );
+    }
+
+    /// The painting callback runs after layout with the effective clip already
+    /// applied. Move owned paint data into it. The callback lives for one frame.
+    #[track_caller]
+    pub fn canvas(
+        &mut self,
+        name: impl Into<String>,
+        style: Style,
+        interactive: bool,
+        paint: impl Fn(&mut Painter<'_>, CanvasInfo) -> Result<(), PaintError> + 'static,
+    ) -> Response {
+        let role = if interactive {
+            SemanticRole::InteractiveCanvas
+        } else {
+            SemanticRole::Canvas
+        };
+        let response = self.canvas_response(role, name);
+        self.install(&response.id, style, Visual::Canvas(Box::new(paint)), None);
+        response
+    }
+
+    #[track_caller]
+    pub(crate) fn canvas_response(
+        &mut self,
+        role: SemanticRole,
+        name: impl Into<String>,
+    ) -> Response {
+        let id = self.tree.leaf(role, call_site(), name);
+        self.response(id)
+    }
+
+    pub(crate) fn response(&mut self, id: WidgetId) -> Response {
+        let state = self.previous.scene.state(&id).unwrap_or_default();
+        let enabled = self.enabled
+            && self
+                .previous
+                .scene
+                .modal_root()
+                .is_none_or(|_| self.previous.scene.input_allowed(&id));
+        let input = self
+            .build
+            .input
+            .remove(&id)
+            .filter(|_| enabled)
+            .unwrap_or_default();
+        let changed = false;
+        if !input.activations.is_empty() {
+            self.request_repaint();
+        }
+        Response {
+            rect: self.previous.layout.and_then(|l| l.bounds(&id)),
+            truncated: self.previous.text.get(&id).is_some_and(|t| t.truncated),
+            captured: enabled && self.previous.captured == Some(&id),
+            id,
+            input,
+            enabled,
+            hovered: enabled && state.hovered(),
+            focused: enabled && state.focused(),
+            pressed: enabled && state.pressed(),
+            changed,
+            submitted: false,
+            input_rejected: false,
+        }
+    }
+    pub(crate) fn interact(&mut self, role: SemanticRole, label: &str) -> Response {
+        let id = self.tree.leaf(role, "control", label);
+        self.response(id)
+    }
+    pub(crate) fn semantics(&mut self, id: &WidgetId, properties: SemanticProperties) {
+        self.tree.set_semantics(id, properties);
+    }
+    pub(crate) fn install(
+        &mut self,
+        id: &WidgetId,
+        style: Style,
+        visual: Visual,
+        text: Option<Run>,
+    ) {
+        self.build.nodes.insert(
+            id.clone(),
+            Node {
+                style,
+                theme: self.theme,
+                enabled: self.enabled,
+                visual,
+                text,
+            },
+        );
+    }
+}

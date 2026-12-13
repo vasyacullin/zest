@@ -37,9 +37,11 @@ pub(super) fn check(renderer: &mut Renderer) -> Result<(), Box<dyn std::error::E
     ] {
         expect_pixel(&image, x, y, color)?;
     }
-    if renderer.last_frame_stats().draw_calls != 2 {
-        return Err("quad/image batching was reordered".into());
+    if renderer.last_frame_stats().draw_calls != 1 {
+        return Err("solid background did not share the image draw".into());
     }
+    let allocations = renderer.upload_stats().buffer_allocations;
+    renderer.trim_memory()?;
     let scaled = renderer.capture_list(&list, ScaleFactor::new(1.5)?, 97, 63)?;
     expect_pixel(&scaled, 45, 15, [0, 255, 0, 255])?;
     expect_pixel(&scaled, 75, 45, [0, 255, 255, 255])?;
@@ -86,8 +88,8 @@ pub(super) fn check(renderer: &mut Renderer) -> Result<(), Box<dyn std::error::E
     })?;
     let image = renderer.capture_list(&mixed, ScaleFactor::default(), 67, 63)?;
     expect_pixel(&image, 30, 10, [188, 188, 0, 255])?;
-    if renderer.last_frame_stats().draw_calls != 3 {
-        return Err("interleaved painter order was merged across an image".into());
+    if renderer.last_frame_stats().draw_calls != 1 {
+        return Err("solid overlays split a compatible image draw".into());
     }
     let adjacent = DisplayList::build(|p| {
         p.image(Image::new(id, bounds))?;
@@ -100,9 +102,9 @@ pub(super) fn check(renderer: &mut Renderer) -> Result<(), Box<dyn std::error::E
 
     if !renderer.remove_image(id)?
         || renderer.remove_image(id)?
-        || renderer.image_stats().retired == 0
+        || renderer.image_stats().retired != 0
     {
-        return Err("image retirement did not invalidate its handle".into());
+        return Err("completed capture kept a retired image or live handle".into());
     }
     let before = renderer.last_frame_stats();
     if renderer
@@ -113,6 +115,9 @@ pub(super) fn check(renderer: &mut Renderer) -> Result<(), Box<dyn std::error::E
         return Err("stale image handle reached GPU submission".into());
     }
     let replacement = renderer.upload_rgba8(1, 1, &[255, 0, 255, 255])?;
+    if renderer.upload_stats().buffer_allocations != allocations + 1 {
+        return Err("idle upload storage was not reclaimed after memory pressure".into());
+    }
     if replacement == id
         || renderer
             .capture_list(&list, ScaleFactor::default(), 67, 63)

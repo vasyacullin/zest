@@ -1,0 +1,15 @@
+[package]
+name = "zest-extras"
+description = "Optional editor components and typed application commands for Zest"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+zest-widgets.workspace = true
+zest-core.workspace = true
+
+[lints]
+workspace = true

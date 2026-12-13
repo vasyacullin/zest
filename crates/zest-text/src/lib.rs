@@ -53,6 +53,10 @@ impl Selection {
     pub fn is_caret(self) -> bool {
         self.anchor == self.head
     }
+    /// Both UTF-8 endpoints lie on extended grapheme boundaries in this text.
+    pub fn is_valid_for(self, text: &str) -> bool {
+        boundary(text, self.anchor) && (self.is_caret() || boundary(text, self.head))
+    }
 }
 
 /// Logical document movement, independent of visual direction and wrapping.

@@ -1,0 +1,11 @@
+{
+  "name": "@zest/web",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./index.ts",
+    "./jsx-runtime": "./jsx-runtime.ts",
+    "./compiler": "./compiler.mjs"
+  }
+}

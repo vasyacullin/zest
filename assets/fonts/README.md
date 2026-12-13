@@ -1,6 +1,10 @@
-These unmodified variable fonts are demo/test assets, not embedded by `zest-text`.
-They use the SIL Open Font License 1.1; each font's copyright and full license
-are in its adjacent `.OFL.txt` file. Distribute those files with the fonts.
+The `default-fonts` feature of `zest-widgets` embeds these unmodified variable
+fonts for `Context::new()`. The gallery, text demos and tests also use them.
+`zest-text` accepts explicit font bytes. Each font's copyright and complete
+SIL Open Font License 1.1 are in [licenses](licenses). Include the corresponding
+[Noto Sans](licenses/NotoSans.ttf.OFL.txt) and
+[Noto Sans Arabic](licenses/NotoSansArabic.ttf.OFL.txt) notices with builds
+that embed these fonts.
 
 Source: [Google Fonts](https://github.com/google/fonts/tree/6c1dbe27dcf7d817d4b62cec033ba77fa8e2a5ec/ofl),
 commit `6c1dbe27dcf7d817d4b62cec033ba77fa8e2a5ec`.

@@ -1,0 +1,155 @@
+use crate::{
+    atlas::{Binding, PAGE_BYTES, TextAtlas},
+    *,
+};
+use std::collections::{HashMap, hash_map::Entry};
+use zest_widgets::Frame;
+
+/// Upload visible UI textures on demand, retain them across frames, and retire
+/// absent textures through the renderer. No winit dependency. Create a fresh
+/// bridge when replacing a device. A retained CPU frame can be presented again.
+pub struct FrameRenderer {
+    gpu: Renderer,
+    textures: HashMap<ImageId, Binding>,
+    atlas: TextAtlas,
+}
+impl FrameRenderer {
+    pub fn new(gpu: Renderer) -> Self {
+        Self::with_text_atlas_budget(gpu, 4 * PAGE_BYTES)
+    }
+    /// Limit automatic text packing in bytes, rounded down to 1 MiB pages.
+    /// Zero disables packing. Overflow and large tiles use individual textures.
+    pub fn with_text_atlas_budget(gpu: Renderer, bytes: u64) -> Self {
+        Self {
+            gpu,
+            atlas: TextAtlas::new(bytes),
+            textures: HashMap::new(),
+        }
+    }
+    pub fn text_atlas_stats(&self) -> TextAtlasStats {
+        self.atlas.stats()
+    }
+    pub fn renderer(&self) -> &Renderer {
+        &self.gpu
+    }
+    /// Register a live image from the same GPU device. See [Renderer::register_texture].
+    pub fn register_texture(&mut self, texture: &wgpu::Texture) -> Result<ImageId, RenderError> {
+        self.gpu.register_texture(texture)
+    }
+    /// Register a host texture with its own minification and magnification
+    /// filter. Use a premultiplied source for smooth translucent edges.
+    pub fn register_filtered(
+        &mut self,
+        texture: &wgpu::Texture,
+        filter: wgpu::FilterMode,
+    ) -> Result<ImageId, RenderError> {
+        self.gpu.register_filtered(texture, filter)
+    }
+
+    /// Upload an application-owned canvas image. Unlike automatic text images,
+    /// this handle remains live until [Self::remove_image] or device shutdown.
+    pub fn upload_rgba8(
+        &mut self,
+        width: u32,
+        height: u32,
+        rgba8: &[u8],
+    ) -> Result<ImageId, RenderError> {
+        self.gpu.upload_rgba8(width, height, rgba8)
+    }
+    pub fn remove_image(&mut self, id: ImageId) -> Result<bool, RenderError> {
+        self.gpu.remove_image(id)
+    }
+    pub fn resize(&mut self, width: u32, height: u32) -> Result<(), RenderError> {
+        self.gpu.resize(width, height)
+    }
+    pub fn wait_idle(&mut self) -> Result<(), RenderError> {
+        self.gpu.wait_idle()
+    }
+
+    /// Release automatic frame textures, atlas pages and temporary draw
+    /// buffers without waiting for submitted work. The next frame uploads
+    /// its textures on demand. Application-owned images and previously
+    /// recorded render bundles remain usable.
+    pub fn trim_memory(&mut self) -> Result<(), RenderError> {
+        for binding in std::mem::take(&mut self.textures).into_values() {
+            self.atlas.remove(&mut self.gpu, binding)?;
+        }
+        self.atlas.collect(&mut self.gpu)?;
+        self.gpu.trim_memory()
+    }
+
+    fn sync(&mut self, frame: &Frame) -> Result<(), RenderError> {
+        let mut evicted = false;
+        for (_, binding) in self
+            .textures
+            .extract_if(|id, _| frame.texture(*id).is_none())
+        {
+            self.atlas.remove(&mut self.gpu, binding)?;
+            evicted = true;
+        }
+        if evicted {
+            self.atlas.compact(&mut self.gpu, &mut self.textures)?;
+        }
+        for image in frame.display_list.images() {
+            if let Entry::Vacant(slot) = self.textures.entry(image.id)
+                && let Some(bitmap) = frame.texture(image.id)
+            {
+                slot.insert(self.atlas.insert(&mut self.gpu, bitmap)?);
+            }
+        }
+        self.atlas.collect(&mut self.gpu)
+    }
+
+    pub fn render(&mut self, frame: &Frame) -> Result<RenderStatus, RenderError> {
+        self.sync(frame)?;
+        let commands = mapped(frame, &self.textures);
+        self.gpu
+            .inner
+            .render(commands, frame.display_list.rounded_clips(), frame.scale)
+    }
+
+    /// Build a reusable host layer without submitting commands. A transparent
+    /// theme background leaves the host scene visible. See [Renderer::bundle_list].
+    pub fn bundle(&mut self, frame: &Frame) -> Result<wgpu::RenderBundle, RenderError> {
+        let size = frame.layout.viewport().to_physical(frame.scale);
+        self.sync(frame)?;
+        let commands = mapped(frame, &self.textures);
+        self.gpu.inner.bundle(
+            commands,
+            frame.display_list.rounded_clips(),
+            frame.scale,
+            size.width.round() as u32,
+            size.height.round() as u32,
+        )
+    }
+    /// Render at the frame's physical size. Only this explicit screenshot path
+    /// reads pixels back and waits for completion.
+    pub fn capture(&mut self, frame: &Frame) -> Result<Capture, RenderError> {
+        let size = frame.layout.viewport().to_physical(frame.scale);
+        self.sync(frame)?;
+        let commands = mapped(frame, &self.textures);
+        self.gpu.inner.capture(
+            commands,
+            frame.display_list.rounded_clips(),
+            frame.scale,
+            size.width.round() as u32,
+            size.height.round() as u32,
+        )
+    }
+}
+
+// Stream directly into the instance buffer builder. A frame can be consumed
+// by multiple devices without modifying its shared paint commands.
+fn mapped<'a>(
+    frame: &'a Frame,
+    textures: &'a HashMap<ImageId, Binding>,
+) -> impl ExactSizeIterator<Item = Primitive> + 'a {
+    frame.display_list.primitives().map(|mut primitive| {
+        if let Primitive::Image(image) = &mut primitive
+            && let Some(binding) = textures.get(&image.id)
+        {
+            binding.resolve(image);
+        }
+        primitive
+    })
+}

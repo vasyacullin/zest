@@ -1,6 +1,6 @@
 [package]
 name = "zest-gpu"
-description = "Experimental direct HAL quad renderer for Zest"
+description = "Instanced wgpu renderer for Zest display lists"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -10,22 +10,20 @@ publish.workspace = true
 [dependencies]
 zest-core.workspace = true
 zest-paint.workspace = true
-naga.workspace = true
-wgpu-types.workspace = true
+wgpu.workspace = true
+pollster.workspace = true
 raw-window-handle.workspace = true
+zest-widgets = { workspace = true, optional = true }
 
-[target.'cfg(all(not(target_vendor = "apple"), not(target_os = "windows")))'.dependencies]
-wgpu-hal = { version = "=30.0.1", features = ["vulkan"] }
+[features]
+widgets = ["dep:zest-widgets"]
 
-[target.'cfg(target_os = "windows")'.dependencies]
-wgpu-hal = { version = "=30.0.1", features = ["dx12", "vulkan"] }
+[dev-dependencies]
+naga.workspace = true
 
-[target.'cfg(target_vendor = "apple")'.dependencies]
-wgpu-hal = { version = "=30.0.1", features = ["metal"] }
+[build-dependencies]
+# Keep shader compilation on the host and compatible with our Rust 1.95 MSRV.
+wesl.workspace = true
 
-# HAL calls are confined to the backend module tree; other modules deny unsafe.
-[lints.rust]
-unsafe_op_in_unsafe_fn = "deny"
-
-[lints.clippy]
-undocumented_unsafe_blocks = "deny"
+[lints]
+workspace = true

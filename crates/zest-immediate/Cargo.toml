@@ -1,0 +1,22 @@
+[package]
+name = "zest-immediate"
+description = "ZEST immediate windows and controls for embedded wgpu 30 render passes"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+zest-core.workspace = true
+zest-text.workspace = true
+zest-paint = { workspace = true, features = ["paths"] }
+zest-gpu.workspace = true
+wgpu.workspace = true
+winit.workspace = true
+bitflags = "2"
+lyon_tessellation.workspace = true
+log = "0.4"
+ab_glyph = "0.2"
+
+[lints]
+workspace = true

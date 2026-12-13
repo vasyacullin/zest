@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "base": "light",
+  "colors": {
+    "background": "#f2f5ed",
+    "surface": "#ffffff",
+    "raised": "#e6eee1",
+    "accent": "#006c53",
+    "on_accent": "#ffffff",
+    "selection": "#d6f7e7",
+    "focus": "#005f45",
+    "text": "#192e29",
+    "muted": "#49615a",
+    "border": "#cbdacf",
+    "control": "#728d81"
+  },
+  "radius": 12,
+  "body": { "size": 15, "weight": 490 },
+  "control_height": 40,
+  "transition_ms": 160
+}

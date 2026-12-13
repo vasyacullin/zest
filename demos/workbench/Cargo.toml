@@ -1,0 +1,24 @@
+[package]
+name = "zest-workbench"
+description = "Material editor demonstrating Zest docking and a live wgpu viewport"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+zest = { path = "../..", features = ["accessibility", "extras"] }
+zest-demo.workspace = true
+
+[features]
+windows-gui = []
+
+[build-dependencies]
+wesl.workspace = true
+
+[dev-dependencies]
+naga.workspace = true
+
+[lints]
+workspace = true

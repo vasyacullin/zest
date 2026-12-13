@@ -1,0 +1,10 @@
+<resources>
+    <color name="journal_green">#174B3D</color>
+    <style name="Journal" parent="android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar">true</item>
+        <item name="android:statusBarColor">#F4F4EC</item>
+        <item name="android:navigationBarColor">#F4F4EC</item>
+        <item name="android:windowBackground">#F4F4EC</item>
+    </style>
+</resources>

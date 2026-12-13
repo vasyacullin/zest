@@ -16,32 +16,109 @@ use bevy_ecs::prelude::{Component, Entity, World};
 use std::{
     collections::{HashMap, HashSet},
     fmt,
+    hash::{DefaultHasher, Hash, Hasher},
     sync::Arc,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum NodeKind {
     Container,
+    /// A named region with its own interaction role and child nodes.
+    Region(semantics::SemanticRole),
     Button,
+    /// A leaf whose control type participates in identity, independent of text.
+    Leaf(semantics::SemanticRole),
+}
+
+impl NodeKind {
+    pub fn is_container(self) -> bool {
+        matches!(self, Self::Container | Self::Region(_))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum Segment {
-    Scope(String),
-    Node(NodeKind, String),
+    Scope(Arc<str>),
+    Overlay(Arc<str>),
+    Node(NodeKind, Arc<str>),
+}
+
+/// A key for state associated with the current declaration path, including
+/// identity-only scopes. Obtaining a key creates no scene or layout node.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct ScopedKey {
+    path: Box<[Segment]>,
+    name: String,
+}
+
+#[derive(PartialEq, Eq)]
+struct Identity {
+    digest: u64,
+    path: Box<[Segment]>,
 }
 
 /// Full scoped identity: hash collisions cannot alias widgets because equality
 /// checks the entire path. ECS entities are never exposed to applications.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct WidgetId(Arc<[Segment]>);
+#[derive(Clone, PartialEq, Eq)]
+pub struct WidgetId(Arc<Identity>);
+
+impl fmt::Debug for WidgetId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("WidgetId").field(&self.0.path).finish()
+    }
+}
+
+impl Hash for WidgetId {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        // Layout, input, text and scene maps all reuse this path digest.
+        state.write_u64(self.0.digest);
+    }
+}
 
 impl WidgetId {
-    fn kind(&self) -> NodeKind {
-        match self.0.last().expect("widget identity has a node segment") {
+    fn child(parent: &[Segment], last: Segment) -> Self {
+        let mut path = Vec::with_capacity(parent.len() + 1);
+        path.extend_from_slice(parent);
+        path.push(last);
+        let mut hash = DefaultHasher::new();
+        path.hash(&mut hash);
+        Self(Arc::new(Identity {
+            digest: hash.finish(),
+            path: path.into_boxed_slice(),
+        }))
+    }
+
+    pub fn kind(&self) -> NodeKind {
+        match self
+            .0
+            .path
+            .last()
+            .expect("widget identity has a node segment")
+        {
             Segment::Node(kind, _) => *kind,
-            Segment::Scope(_) => unreachable!("widget identity ends in a node segment"),
+            Segment::Scope(_) | Segment::Overlay(_) => {
+                unreachable!("widget identity ends in a node segment")
+            }
         }
+    }
+
+    pub fn role(&self) -> semantics::SemanticRole {
+        match self.kind() {
+            NodeKind::Container => semantics::SemanticRole::Group,
+            NodeKind::Button => semantics::SemanticRole::Button,
+            NodeKind::Leaf(role) | NodeKind::Region(role) => role,
+        }
+    }
+
+    /// A strict ancestor test on the scoped paths. This does not check whether
+    /// the nodes are still mounted. A window overlay starts a new root path.
+    pub fn is_descendant_of(&self, parent: &Self) -> bool {
+        self.0.path.len() > parent.0.path.len() && self.is_within(parent)
+    }
+
+    /// Includes both the scope itself and all its descendants.
+    pub fn is_within(&self, scope: &Self) -> bool {
+        self.0.path.starts_with(&scope.0.path)
     }
 }
 
@@ -101,30 +178,96 @@ pub struct Ui {
     parent: Option<WidgetId>,
     order: usize,
     declarations: Vec<Declaration>,
+    overlays: Vec<Declaration>,
 }
 impl Ui {
+    /// Keys in different containers, overlays or `push_id` scopes are distinct.
+    pub fn scoped_key(&self, name: impl Into<String>) -> ScopedKey {
+        ScopedKey {
+            path: self.path.clone().into_boxed_slice(),
+            name: name.into(),
+        }
+    }
+
+    /// The current container. Identity-only scopes leave it unchanged.
+    pub fn parent(&self) -> Option<&WidgetId> {
+        self.parent.as_ref()
+    }
+
+    /// Emit a window-level layer after all regular roots. Keys are global to
+    /// this window. Partial subtree updates cannot insert window roots.
+    pub fn overlay<R>(&mut self, key: impl Into<String>, build: impl FnOnce(&mut Self) -> R) -> R {
+        let mut layer = Self::default();
+        layer.path.push(Segment::Overlay(Arc::from(key.into())));
+        let result = build(&mut layer);
+        self.overlays.extend(layer.declarations);
+        self.overlays.extend(layer.overlays);
+        result
+    }
+
     /// Identity scope only; does not create a scene node.
-    pub fn push_id(&mut self, key: impl Into<String>, build: impl FnOnce(&mut Self)) {
-        self.path.push(Segment::Scope(key.into()));
-        build(self);
+    pub fn push_id<R>(&mut self, key: impl Into<String>, build: impl FnOnce(&mut Self) -> R) -> R {
+        self.path.push(Segment::Scope(Arc::from(key.into())));
+        let result = build(self);
         self.path.pop();
+        result
     }
     /// Declares a button; returns identity, not a click response.
     pub fn button(&mut self, key: impl Into<String>, label: impl Into<String>) -> WidgetId {
         self.declare(NodeKind::Button, key.into(), label.into())
     }
+    /// Declare a typed leaf. Changing its role replaces its identity and drops
+    /// any captured input. Button leaves share the identity of [Self::button].
+    pub fn leaf(
+        &mut self,
+        role: semantics::SemanticRole,
+        key: impl Into<String>,
+        label: impl Into<String>,
+    ) -> WidgetId {
+        let kind = match role {
+            semantics::SemanticRole::Button => NodeKind::Button,
+            _ => NodeKind::Leaf(role),
+        };
+        self.declare(kind, key.into(), label.into())
+    }
     pub fn container(&mut self, key: impl Into<String>, build: impl FnOnce(&mut Self)) -> WidgetId {
-        let key = key.into();
-        let id = self.declare(NodeKind::Container, key.clone(), String::new());
+        self.container_with(key, |ui, _| build(ui)).0
+    }
+
+    /// Access the parent's stable path before declaring its children. This
+    /// lets virtual lists select a visible range from retained scroll state.
+    pub fn container_with<R>(
+        &mut self,
+        key: impl Into<String>,
+        build: impl FnOnce(&mut Self, &WidgetId) -> R,
+    ) -> (WidgetId, R) {
+        self.region_with(key, semantics::SemanticRole::Group, "", build)
+    }
+
+    /// Declare a semantic container. A focusable role makes the whole region
+    /// addressable. Its interactive descendants still receive their own input.
+    pub fn region_with<R>(
+        &mut self,
+        key: impl Into<String>,
+        role: semantics::SemanticRole,
+        label: impl Into<String>,
+        build: impl FnOnce(&mut Self, &WidgetId) -> R,
+    ) -> (WidgetId, R) {
+        let kind = if role == semantics::SemanticRole::Group {
+            NodeKind::Container
+        } else {
+            NodeKind::Region(role)
+        };
+        let id = self.declare(kind, key.into(), label.into());
         let parent = self.parent.replace(id.clone());
         let order = self.order;
         self.order = 0;
-        self.path.push(Segment::Node(NodeKind::Container, key));
-        build(self);
+        self.path.push(id.0.path.last().unwrap().clone());
+        let result = build(self, &id);
         self.path.pop();
         self.parent = parent;
         self.order = order;
-        id
+        (id, result)
     }
     /// Set semantic metadata on a node already declared in this builder.
     /// Unknown/undeclared IDs return false. Metadata is declarative: omitting
@@ -155,6 +298,7 @@ impl Ui {
             .declarations
             .iter_mut()
             .rev()
+            .chain(self.overlays.iter_mut().rev())
             .find(|declaration| &declaration.id == id)
         else {
             return false;
@@ -164,9 +308,7 @@ impl Ui {
         true
     }
     fn declare(&mut self, kind: NodeKind, key: String, label: String) -> WidgetId {
-        let mut path = self.path.clone();
-        path.push(Segment::Node(kind, key));
-        let id = WidgetId(path.into());
+        let id = WidgetId::child(&self.path, Segment::Node(kind, key.into()));
         self.declarations.push(Declaration {
             id: id.clone(),
             node: Node {
@@ -233,6 +375,12 @@ impl Scene {
     pub fn update(&mut self, build: impl FnOnce(&mut Ui)) -> Result<UpdateStats, ReconcileError> {
         let mut ui = Ui::default();
         build(&mut ui);
+        self.commit(ui)
+    }
+
+    /// Apply a separately prepared full declaration. The builder may be
+    /// populated while reading the previous scene's input and focus state.
+    pub fn commit(&mut self, ui: Ui) -> Result<UpdateStats, ReconcileError> {
         self.reconcile(ui, None)
     }
 
@@ -270,11 +418,11 @@ impl Scene {
         if !self.entities.contains_key(container) {
             return Err(ReconcileError::UnknownWidget(container.clone()));
         }
-        if container.kind() != NodeKind::Container {
+        if !container.kind().is_container() {
             return Err(ReconcileError::NotContainer(container.clone()));
         }
         let mut ui = Ui {
-            path: container.0.to_vec(),
+            path: container.0.path.to_vec(),
             parent: Some(container.clone()),
             ..Ui::default()
         };
@@ -284,18 +432,30 @@ impl Scene {
 
     fn reconcile(
         &mut self,
-        ui: Ui,
+        mut ui: Ui,
         scope: Option<WidgetId>,
     ) -> Result<UpdateStats, ReconcileError> {
-        let mut seen = HashSet::new();
+        for mut declaration in ui.overlays {
+            if declaration.node.parent.is_none() {
+                declaration.node.order = ui.order;
+                ui.order += 1;
+            }
+            ui.declarations.push(declaration);
+        }
+        let mut seen = HashSet::with_capacity(ui.declarations.len());
         for d in &ui.declarations {
             if !seen.insert(d.id.clone()) {
                 return Err(ReconcileError::DuplicateId(d.id.clone()));
             }
             // Ui is publicly Default: application code can replace the builder.
             // Never let a replacement escape the selected subtree.
-            if let Some(container) = &scope
-                && (d.id.0.len() <= container.0.len() || !d.id.0.starts_with(&container.0))
+            if scope
+                .as_ref()
+                .is_some_and(|container| !d.id.is_descendant_of(container))
+                || d.node
+                    .parent
+                    .as_ref()
+                    .is_some_and(|parent| Some(parent) != scope.as_ref() && !seen.contains(parent))
             {
                 return Err(ReconcileError::OutsideScope(d.id.clone()));
             }
@@ -334,7 +494,7 @@ impl Scene {
                 .entry(node.parent.clone())
                 .or_default()
                 .push(id.clone());
-            if id.kind() == NodeKind::Container {
+            if id.kind().is_container() {
                 next_children.entry(Some(id.clone())).or_default();
             }
         }

@@ -1,9 +1,8 @@
-//! Experimental direct HAL quad batches with two reusable frame slots.
+//! Safe wgpu rendering with two reusable instance buffers.
 //! DX12/Vulkan on Windows, Vulkan on Linux, Metal on Apple targets. Adjacent
 //! compatible materials batch without changing painter order. Supports clips and nearest
-//! RGBA8 images with bounded upload-ring staging. Widget rendering, text, device
-//! recovery are pending. Auto selects an available native API during initialization.
-#![deny(unsafe_code)]
+//! RGBA8 images with bounded upload-ring staging. WESL modules are linked at build
+//! time. Auto selects an available native API during initialization.
 
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 use std::{fmt, marker::PhantomData, rc::Rc, sync::Arc};
@@ -11,10 +10,23 @@ use zest_core::geometry::ScaleFactor;
 pub use zest_paint::Quad;
 use zest_paint::{DisplayList, ImageId, Primitive};
 
-#[allow(unsafe_code)]
+#[cfg(feature = "widgets")]
+mod atlas;
 mod backend;
+#[cfg(feature = "widgets")]
+mod frame;
+#[cfg(feature = "widgets")]
+pub use atlas::TextAtlasStats;
+#[cfg(feature = "widgets")]
+pub use frame::FrameRenderer;
+pub use wgpu;
 mod selection;
 pub use selection::{Backend, BackendFailure};
+
+/// Identity of one renderer and its image registry. Distinct even for two
+/// renderers attached to the same device. Does not keep GPU objects alive.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct RendererId(zest_core::resource::ResourceId<()>);
 
 /// The renderer retains this owner until its surface and GPU work are released.
 pub trait SurfaceWindow: HasDisplayHandle + HasWindowHandle + Send + Sync {}
@@ -44,11 +56,13 @@ pub struct Capture {
 /// CPU counters for the last successful presentation or offscreen capture.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct FrameStats {
-    /// Rectangle primitives submitted, including textured images.
+    /// Instance count, including textured images and individual path triangles.
     pub quads: usize,
     pub draw_calls: u32,
-    /// Vertex bytes for this render/capture; excludes separate image uploads.
+    /// Instance bytes for this render/capture; excludes separate image uploads.
     pub uploaded_bytes: u64,
+    /// Separate rounded clipping data. Zero for rectangular clips.
+    pub clip_bytes: u64,
     /// Capacity in bytes of the selected slot, retained until growth or drop.
     pub vertex_capacity: u64,
 }
@@ -67,12 +81,16 @@ pub struct RendererOptions {
     /// Bounded texture staging ring; power of two, at least 256 bytes and within
     /// adapter limits. Larger individual uploads use dedicated staging.
     pub upload_ring_capacity: u64,
+    /// Samples per pixel. 1 (default) or 4 for multisampled triangle edges.
+    /// Window and capture targets are resolved internally.
+    pub sample_count: u32,
 }
 impl Default for RendererOptions {
     fn default() -> Self {
         Self {
             backend: Backend::Auto,
             upload_ring_capacity: 4 * 1024 * 1024,
+            sample_count: 1,
         }
     }
 }
@@ -84,12 +102,16 @@ pub struct UploadStats {
     pub capacity: u64,
     pub buffer_allocations: u64,
     pub ring_uploads: u64,
+    /// Automatic UI and embedded uploads using wgpu queue writes.
+    pub queue_uploads: u64,
+    /// Padded bytes for staging copies and packed bytes for queue writes.
     pub staged_bytes: u64,
     pub pending_bytes: u64,
     pub peak_pending_bytes: u64,
     pub wraps: u64,
     pub waits: u64,
     pub dedicated_allocations: u64,
+    /// wgpu handles memory coherency internally, so this is always None.
     pub coherent: Option<bool>,
 }
 
@@ -106,7 +128,7 @@ pub enum RenderStatus {
 
 /// Owns the surface, device and all renderer resources. Calls are synchronous on
 /// one thread; queued GPU work may use two frame slots concurrently. Terminal
-/// HAL errors require recreating the renderer. Native handles are never exposed.
+/// device errors require recreating the renderer.
 ///
 /// ```compile_fail
 /// fn require_send<T: Send>() {}
@@ -114,12 +136,112 @@ pub enum RenderStatus {
 /// ```
 pub struct Renderer {
     inner: backend::NativeRenderer,
-    // Native surfaces stay on their creation thread; also prevents overlapping
-    // queue wait_for_idle calls through shared references on different threads.
+    // Keep surface operations on the window thread.
     thread: PhantomData<Rc<()>>,
 }
 
 impl Renderer {
+    /// Key caches of pipelines and registered images by this ID. It survives
+    /// a surface resize, and changes on recreation, including device recovery.
+    pub fn id(&self) -> RendererId {
+        self.inner.id
+    }
+
+    /// Integrate with an existing native wgpu device. Pass its matching queue.
+    /// Zest clones both handles and leaves the host's error callbacks in place.
+    /// Bundle creation and image uploads never submit commands on this path.
+    ///
+    /// The color target may be RGBA8/BGRA8 (linear or sRGB) or RGBA16Float.
+    /// Built-in screenshot readback requires an sRGB target. There is no
+    /// surface, so the application owns presentation, resizing and polling.
+    pub fn from_device(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        format: wgpu::TextureFormat,
+    ) -> Result<Self, RenderError> {
+        Self::from_device_with_samples(device, queue, format, 1)
+    }
+
+    /// Like [Self::from_device], with a sample count matching the host pass.
+    /// When executing a multisampled bundle the host supplies the resolve target.
+    pub fn from_device_with_samples(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        format: wgpu::TextureFormat,
+        sample_count: u32,
+    ) -> Result<Self, RenderError> {
+        Ok(Self {
+            inner: backend::NativeRenderer::from_device(
+                device.clone(),
+                queue.clone(),
+                format,
+                RendererOptions::default().upload_ring_capacity,
+                sample_count,
+                Default::default(),
+            )?,
+            thread: PhantomData,
+        })
+    }
+
+    pub fn device(&self) -> &wgpu::Device {
+        self.inner.device()
+    }
+    /// The last loss reported by a Zest-owned device. A lost device is
+    /// terminal for this renderer. Create a new one before drawing again.
+    /// Always returns `None` for [Self::from_device], where the application
+    /// owns wgpu's callbacks and is responsible for detecting device loss.
+    pub fn device_lost_reason(&self) -> Option<wgpu::DeviceLostReason> {
+        self.inner.device_lost_reason()
+    }
+    pub fn queue(&self) -> &wgpu::Queue {
+        self.inner.queue()
+    }
+    pub fn format(&self) -> wgpu::TextureFormat {
+        self.inner.format()
+    }
+    pub fn sample_count(&self) -> u32 {
+        self.inner.sample_count()
+    }
+
+    /// Record a reusable UI layer for a host-owned wgpu render pass. Use the
+    /// same device, one color attachment of [Self::format] and [Self::sample_count],
+    /// and no depth/stencil attachment. Width and height are physical pixels.
+    /// The bundle keeps its own immutable instances and references to textures.
+    /// Execute it with `pass.execute_bundles([&bundle])` after drawing the scene.
+    pub fn bundle_list(
+        &self,
+        list: &DisplayList,
+        scale: ScaleFactor,
+        width: u32,
+        height: u32,
+    ) -> Result<wgpu::RenderBundle, RenderError> {
+        self.inner.bundle(
+            list.primitives(),
+            list.rounded_clips(),
+            scale,
+            width,
+            height,
+        )
+    }
+
+    /// Bind an existing same-device RGBA8, BGRA8 or RGBA16Float texture as a
+    /// straight-alpha UI image. It must be a single-sample, single-layer 2D
+    /// texture with TEXTURE_BINDING usage. Do not destroy it while in use.
+    pub fn register_texture(&mut self, texture: &wgpu::Texture) -> Result<ImageId, RenderError> {
+        self.inner.register_texture(texture)
+    }
+
+    /// Like [Self::register_texture] with explicit minification and
+    /// magnification filtering. Set the paint image's premultiplied flag
+    /// for sources with linear RGB already multiplied by alpha.
+    pub fn register_filtered(
+        &mut self,
+        texture: &wgpu::Texture,
+        filter: wgpu::FilterMode,
+    ) -> Result<ImageId, RenderError> {
+        self.inner.register_filtered(texture, filter)
+    }
+
     /// Width and height are physical pixels. Zero dimensions start suspended.
     pub fn new<W: SurfaceWindow + 'static>(
         window: Arc<W>,
@@ -137,7 +259,16 @@ impl Renderer {
         options: RendererOptions,
     ) -> Result<Self, RenderError> {
         Ok(Self {
-            inner: backend::NativeRenderer::new(window, width, height, options)?,
+            inner: backend::NativeRenderer::new(Some(window), width, height, options)?,
+            thread: PhantomData,
+        })
+    }
+
+    /// Create an offscreen device. Capture and texture operations work without
+    /// a window or event loop. Presentation and resize require a surface.
+    pub fn headless(options: RendererOptions) -> Result<Self, RenderError> {
+        Ok(Self {
+            inner: backend::NativeRenderer::new(None, 0, 0, options)?,
             thread: PhantomData,
         })
     }
@@ -163,23 +294,31 @@ impl Renderer {
     }
 
     pub fn render(&mut self, quad: Quad, scale: ScaleFactor) -> Result<RenderStatus, RenderError> {
-        self.inner.render(&[Primitive::Quad(quad)], scale)
+        self.inner
+            .render(std::iter::once(Primitive::Quad(quad)), &[], scale)
     }
 
-    /// One draw per adjacent material run; solid-only lists use one draw. Empty lists clear
-    /// the target without uploading vertices or issuing a draw.
+    /// One instanced draw until the sampled texture changes. Solids and
+    /// analytic shapes can share any binding. Empty lists only clear.
     pub fn render_list(
         &mut self,
         list: &DisplayList,
         scale: ScaleFactor,
     ) -> Result<RenderStatus, RenderError> {
         self.inner
-            .render(&list.primitives().collect::<Vec<_>>(), scale)
+            .render(list.primitives(), list.rounded_clips(), scale)
     }
 
     /// Includes pending presentation and drains retired images after completion.
     pub fn wait_idle(&mut self) -> Result<(), RenderError> {
         self.inner.wait_idle()
+    }
+
+    /// Release transient draw buffers, the MSAA target and idle staging
+    /// storage without waiting for the GPU or polling a host-owned device.
+    /// Uploaded and registered images, pipelines and surfaces remain valid.
+    pub fn trim_memory(&mut self) -> Result<(), RenderError> {
+        self.inner.trim_memory()
     }
 
     /// Synchronous offscreen rendering/readback for tests and screenshots. This
@@ -192,8 +331,13 @@ impl Renderer {
         width: u32,
         height: u32,
     ) -> Result<Capture, RenderError> {
-        self.inner
-            .capture(&[Primitive::Quad(quad)], scale, width, height)
+        self.inner.capture(
+            std::iter::once(Primitive::Quad(quad)),
+            &[],
+            scale,
+            width,
+            height,
+        )
     }
 
     /// Offscreen counterpart to `render_list`, with synchronous RGBA8 readback.
@@ -204,8 +348,13 @@ impl Renderer {
         width: u32,
         height: u32,
     ) -> Result<Capture, RenderError> {
-        self.inner
-            .capture(&list.primitives().collect::<Vec<_>>(), scale, width, height)
+        self.inner.capture(
+            list.primitives(),
+            list.rounded_clips(),
+            scale,
+            width,
+            height,
+        )
     }
 
     /// Uploads top-to-bottom, straight-alpha sRGB RGBA8 pixels. Sampling is

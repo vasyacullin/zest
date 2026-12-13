@@ -36,9 +36,7 @@ impl Scene {
     /// Modal blocking does not alter `WidgetState::enabled()` or layout.
     pub fn input_allowed(&self, id: &WidgetId) -> bool {
         self.state(id).is_some_and(|state| state.enabled())
-            && self
-                .modal_root()
-                .is_none_or(|root| id.0.starts_with(&root.0))
+            && self.modal_root().is_none_or(|root| id.is_within(root))
     }
 
     /// Push a modal input scope and remember the current focus by entity

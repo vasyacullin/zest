@@ -80,10 +80,22 @@ impl LayoutTree {
             if !extent.width.is_finite() || !extent.height.is_finite() {
                 return Err(LayoutError::InvalidGeometry(id.clone()));
             }
+            // Independently rounded f32 origins, widths and padding can sum to
+            // one ULP beyond a perfectly fitting parent. Cap the tolerance so
+            // large virtual extents never hide a real fraction of a pixel.
+            let overflow = |extent: f64, size: f32| {
+                let distance = extent - f64::from(size);
+                let ulp = f64::from(size.next_up() - size);
+                if distance <= ulp.min(0.001) {
+                    0.0
+                } else {
+                    distance
+                }
+            };
             let max_offset = if entry.style.clip_children {
                 Point::new(
-                    (extent.width - f64::from(layout.size.width)).max(0.0),
-                    (extent.height - f64::from(layout.size.height)).max(0.0),
+                    overflow(extent.width, layout.size.width),
+                    overflow(extent.height, layout.size.height),
                 )
             } else {
                 Point::new(0.0, 0.0)

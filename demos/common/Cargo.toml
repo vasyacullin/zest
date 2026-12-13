@@ -1,0 +1,15 @@
+[package]
+name = "zest-demo"
+description = "Shared CLI and PNG export for the interactive Zest examples"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+zest = { path = "../..", features = ["desktop"] }
+png = "=0.18.1"
+
+[lints]
+workspace = true

@@ -63,9 +63,11 @@ pub(super) fn check(
     for row in first_hidden_row..viewport_end.min(image.height) {
         let start = (row * image.width * 4) as usize;
         if let Some((x, pixel)) = image.rgba8[start..start + image.width as usize * 4]
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .enumerate()
-            .find(|(_, pixel)| *pixel != [0, 0, 0, 255])
+            .find(|(_, pixel)| **pixel != [0, 0, 0, 255])
         {
             return Err(
                 format!("unexpected pixel under ancestor clip at ({x}, {row}): {pixel:?}").into(),

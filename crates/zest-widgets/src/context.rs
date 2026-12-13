@@ -1,0 +1,548 @@
+use crate::{
+    input::Input,
+    motion::Motion,
+    paint::Paint,
+    text::{Positioned, TextCache},
+    ui::{Build, Node, Previous},
+    *,
+};
+use std::{collections::HashMap, fmt, sync::Arc, time::Duration};
+use zest_core::{
+    ReconcileError, Scene, UpdateStats,
+    semantics::{SemanticRole, SemanticSnapshot},
+};
+use zest_layout::{ComputeStats, LayoutError, LayoutSnapshot, LayoutTree, SemanticView, SyncStats};
+use zest_paint::{DisplayList, ImageId, PaintError};
+use zest_text::{
+    EditError, Selection,
+    raster::{ParagraphLayout, RasterError},
+};
+
+/// Committed text and geometry from the last frame. A placeholder is
+/// presented separately so it cannot become part of a selection.
+pub struct EditorSnapshot<'a> {
+    pub paragraph: &'a Arc<ParagraphLayout>,
+    pub origin: Point<Logical>,
+    pub selection: Selection,
+    pub placeholder: bool,
+}
+
+impl<'a> EditorSnapshot<'a> {
+    pub fn text(&self) -> &'a str {
+        if self.placeholder {
+            ""
+        } else {
+            self.paragraph.text()
+        }
+    }
+}
+
+#[derive(Debug)]
+pub enum UiError {
+    Scene(ReconcileError),
+    Layout(LayoutError),
+    Paint(PaintError),
+    Text(WidgetId, RasterError),
+    Edit(WidgetId, EditError),
+    InvalidWidget(WidgetId, &'static str),
+    InvalidAnimation(zest_core::ScopedKey, &'static str),
+}
+impl fmt::Display for UiError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Scene(e) => write!(f, "scene: {e}"),
+            Self::Layout(e) => write!(f, "layout: {e}"),
+            Self::Paint(e) => write!(f, "paint: {e}"),
+            Self::Text(id, e) => write!(f, "text at {id:?}: {e}"),
+            Self::Edit(id, e) => write!(f, "edit at {id:?}: {e}"),
+            Self::InvalidWidget(id, why) => write!(f, "invalid control at {id:?}: {why}"),
+            Self::InvalidAnimation(id, why) => write!(f, "invalid animation at {id:?}: {why}"),
+        }
+    }
+}
+impl std::error::Error for UiError {}
+impl From<LayoutError> for UiError {
+    fn from(e: LayoutError) -> Self {
+        Self::Layout(e)
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct FrameInput {
+    pub viewport: Size<Logical>,
+    pub scale: ScaleFactor,
+    /// Monotonic time since the host started. Tests can supply a fixed clock.
+    pub time: Duration,
+}
+impl FrameInput {
+    pub fn new(width: f64, height: f64) -> Self {
+        Self {
+            viewport: Size::new(width, height),
+            scale: ScaleFactor::default(),
+            time: Duration::ZERO,
+        }
+    }
+}
+impl From<Size<Logical>> for FrameInput {
+    fn from(size: Size<Logical>) -> Self {
+        Self::new(size.width, size.height)
+    }
+}
+
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct FrameStats {
+    pub scene: UpdateStats,
+    pub sync: SyncStats,
+    pub layout: ComputeStats,
+    pub shaped: usize,
+    pub rasterized: usize,
+    pub primitives: usize,
+    pub textures: usize,
+    pub texture_bytes: usize,
+}
+
+/// An owned frame. Textures referenced by its display list live at least as long
+/// as this snapshot, even if controls are removed or the context changes DPI.
+#[derive(Clone)]
+pub struct Frame {
+    pub layout: LayoutSnapshot,
+    pub display_list: Arc<DisplayList>,
+    pub stats: FrameStats,
+    pub scale: ScaleFactor,
+    pub repaint_after: Option<Duration>,
+    pub clipboard: Option<String>,
+    pub close_requested: bool,
+    pub minimize_requested: bool,
+    pub cursor: Cursor,
+    pub wants_text_input: bool,
+    pub ime_cursor: Option<Rect<Logical>>,
+    textures: HashMap<ImageId, Texture>,
+}
+impl Frame {
+    /// Resolve a CPU-side image. Upload its straight-alpha sRGB bytes once per
+    /// image identity. Unresolved handles can be host-supplied canvas images.
+    pub fn texture(&self, id: ImageId) -> Option<&Texture> {
+        self.textures.get(&id)
+    }
+    pub fn textures(&self) -> impl Iterator<Item = (ImageId, &Texture)> {
+        self.textures.iter().map(|(id, p)| (*id, p))
+    }
+}
+
+/// Persistent state for one window or offscreen UI. Keep it between frames.
+/// No native handles, event loop or renderer are required.
+pub struct Context {
+    popup: Option<crate::popup::Popup>,
+    pub(crate) wake: Arc<crate::background::Wake>,
+    pub theme: Theme,
+    /// The outer panel below the window background. Defaults to a scrolling
+    /// column. Use `Panel::column().fill()` for an edge-to-edge application.
+    pub root: Panel,
+    /// Reserved logical pixels for system bars, display cutouts and keyboards.
+    /// The host keeps using full-window coordinates for paint and input.
+    /// Non-zero insets constrain the root to a scrollable, clipped rectangle.
+    pub safe_area: Edges,
+    last_area: Edges,
+    pub(crate) scene: Scene,
+    pub(crate) layout: LayoutTree,
+    pub(crate) input: Input,
+    cache: TextCache,
+    paragraphs: HashMap<WidgetId, Positioned>,
+    motion: HashMap<WidgetId, Motion>,
+    animations: HashMap<zest_core::ScopedKey, Motion>,
+    stats: FrameStats,
+}
+
+#[cfg(feature = "default-fonts")]
+impl Default for Context {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Context {
+    #[cfg(feature = "default-fonts")]
+    pub fn new() -> Self {
+        Self::with_fonts(&[
+            include_bytes!("../../../assets/fonts/NotoSans.ttf"),
+            include_bytes!("../../../assets/fonts/NotoSansArabic.ttf"),
+        ])
+        .expect("bundled Noto fonts")
+    }
+    /// Register a trusted TTF/OTF fallback list in order. The context owns
+    /// the font data and resolves font families once.
+    pub fn with_fonts(fonts: &[&[u8]]) -> Result<Self, RasterError> {
+        let theme = Theme::default();
+        Ok(Self {
+            popup: None,
+            wake: Arc::default(),
+            theme,
+            root: Panel::column().fill().scroll().padding(20.0).gap(theme.gap),
+            safe_area: Edges::default(),
+            last_area: Edges::default(),
+            scene: Scene::default(),
+            layout: LayoutTree::default(),
+            input: Input::default(),
+            cache: TextCache::new(fonts)?,
+            paragraphs: HashMap::new(),
+            motion: HashMap::new(),
+            animations: HashMap::new(),
+            stats: FrameStats::default(),
+        })
+    }
+
+    /// Set the CPU glyph mask budget (default 1 MiB). This is separate from
+    /// the current frame's text tiles and the renderer's texture atlas.
+    pub fn set_glyph_cache_budget(&mut self, bytes: usize) {
+        self.cache.set_glyph_cache_budget(bytes);
+    }
+
+    pub fn glyph_cache_stats(&self) -> zest_text::raster::GlyphCacheStats {
+        self.cache.glyph_cache_stats()
+    }
+
+    /// Drop cached text pixels and scratch buffers under memory pressure.
+    /// Focus, composition, selection, scroll positions and paragraph geometry
+    /// survive. Visible text is rasterized again on the next frame. Previously
+    /// returned [Frame]s keep their own references until the caller drops them.
+    pub fn trim_memory(&mut self) {
+        self.cache.trim_memory();
+        for text in self.paragraphs.values_mut() {
+            text.tiles = Vec::new();
+        }
+    }
+
+    pub fn scene(&self) -> &Scene {
+        &self.scene
+    }
+    pub fn layout(&self) -> Option<&LayoutSnapshot> {
+        self.layout.snapshot()
+    }
+    pub fn stats(&self) -> FrameStats {
+        self.stats
+    }
+    pub fn semantics(&self) -> SemanticSnapshot {
+        self.scene.semantic_snapshot()
+    }
+    pub fn semantic_view(&self) -> Option<SemanticView> {
+        self.layout().map(|l| l.semantic_view(&self.semantics()))
+    }
+
+    /// The current committed selection, for host clipboard integration.
+    /// Copy it successfully before sending [Key::Cut].
+    pub fn selected_text(&self) -> Option<&str> {
+        let run = self.paragraphs.get(self.scene.focused()?)?;
+        let selection = run.editor.as_ref()?.selection.as_ref()?.selection();
+        (!selection.is_caret()).then(|| &run.paragraph.text()[selection.range()])
+    }
+    /// Label or heading string after fitting to the last completed layout.
+    /// Offscreen labels with no prepared paragraph return `None`.
+    pub fn displayed_label(&self, id: &WidgetId) -> Option<&str> {
+        if !matches!(id.role(), SemanticRole::Label | SemanticRole::Heading) {
+            return None;
+        }
+        self.paragraphs.get(id).map(|p| p.paragraph.text())
+    }
+
+    /// True for a multiline editor in the last completed frame.
+    pub fn is_multiline(&self, id: &WidgetId) -> bool {
+        self.paragraphs
+            .get(id)
+            .and_then(|p| p.editor.as_ref())
+            .is_some_and(|e| e.multiline)
+    }
+
+    /// Current editor, including its scrolled logical origin. Unmounted fields
+    /// and IME compositions have no committed layout for external navigation.
+    pub fn editor_snapshot(&self, id: &WidgetId) -> Option<EditorSnapshot<'_>> {
+        let text = self.paragraphs.get(id)?;
+        let editor = text.editor.as_ref()?;
+        if editor.composing {
+            return None;
+        }
+        Some(EditorSnapshot {
+            paragraph: &text.paragraph,
+            origin: text.origin,
+            selection: editor
+                .selection
+                .as_ref()
+                .map_or(Selection::caret(0), |s| s.selection()),
+            placeholder: editor.selection.is_none(),
+        })
+    }
+
+    pub fn composing(&self) -> bool {
+        self.scene
+            .focused()
+            .and_then(|id| self.paragraphs.get(id))
+            .and_then(|p| p.editor.as_ref())
+            .is_some_and(|e| e.composing)
+    }
+
+    fn layout_nodes(
+        &mut self,
+        viewport: Size<Logical>,
+        nodes: &HashMap<WidgetId, Node>,
+        stats: &mut FrameStats,
+    ) -> Result<LayoutSnapshot, UiError> {
+        let sync = self.layout.sync_with_text(&self.scene, |id| {
+            let node = &nodes[id];
+            (
+                node.style,
+                node.text.as_ref().and_then(|run| run.content.clone()),
+            )
+        })?;
+        stats.sync.created += sync.created;
+        stats.sync.removed += sync.removed;
+        stats.sync.restyled += sync.restyled;
+        stats.sync.content_changed += sync.content_changed;
+        stats.sync.children_changed += sync.children_changed;
+        let layout = self.layout.compute(viewport)?;
+        stats.layout.performed |= layout.stats.performed;
+        stats.layout.measured_leaves += layout.stats.measured_leaves;
+        Ok(layout.snapshot)
+    }
+
+    /// Declare a complete frame. The callback runs exactly once. Changes to
+    /// application data are visible to subsequent declarations. A host should
+    /// honor [Frame::repaint_after] to refresh earlier siblings or animate.
+    pub fn frame(
+        &mut self,
+        input: impl Into<FrameInput>,
+        build_ui: impl FnOnce(&mut Ui<'_>),
+    ) -> Result<Frame, UiError> {
+        let frame = input.into();
+        let area = self.safe_area;
+        if [
+            frame.viewport.width,
+            frame.viewport.height,
+            f64::from(area.left),
+            f64::from(area.top),
+            f64::from(area.right),
+            f64::from(area.bottom),
+        ]
+        .iter()
+        .any(|v| *v < 0.0 || !(*v as f32).is_finite())
+        {
+            return Err(UiError::Layout(LayoutError::InvalidViewport));
+        }
+        let content = Rect::from_xywh(
+            f64::from(area.left).min(frame.viewport.width),
+            f64::from(area.top).min(frame.viewport.height),
+            (frame.viewport.width - f64::from(area.left) - f64::from(area.right)).max(0.),
+            (frame.viewport.height - f64::from(area.top) - f64::from(area.bottom)).max(0.),
+        );
+        if self.last_area != area {
+            self.input.reveal = true;
+        }
+        // Reset before calling user code, so a wake during the build schedules
+        // a following frame even if this frame has not finished yet.
+        self.wake
+            .pending
+            .swap(false, std::sync::atomic::Ordering::AcqRel);
+        let mut tree = zest_core::Ui::default();
+        let mut build = Build {
+            dropped_files: std::mem::take(&mut self.input.dropped_files),
+            shortcuts: std::mem::take(&mut self.input.shortcuts),
+            press: self.input.press.take(),
+            blurred: self.input.blurred,
+            input: std::mem::take(&mut self.input.pending),
+            escape: std::mem::take(&mut self.input.escape),
+            ..Default::default()
+        };
+        let previous = Previous {
+            content,
+            animations: &self.animations,
+            hovered_files: &self.input.hovered_files,
+            captured: self.input.captured(),
+            popup: self.popup.as_ref(),
+            wake: &self.wake,
+            scene: &self.scene,
+            stats: self.stats,
+            layout: self.layout.snapshot(),
+            text: &self.paragraphs,
+            offsets: &self.input.offsets,
+        };
+        self.cache.begin(frame.scale);
+        let mut ui = Ui {
+            cache: &mut self.cache,
+            tree: &mut tree,
+            build: &mut build,
+            previous,
+            frame,
+            theme: self.theme,
+            enabled: true,
+        };
+        let root = if area == Edges::default() {
+            self.root
+        } else {
+            self.root.in_content(content).scroll()
+        };
+        ui.panel_with("window", root, |ui, _| build_ui(ui));
+        if ui.build.modal.is_none() {
+            ui.finish_overlays(None);
+        }
+        if let Some(error) = build.error.take() {
+            return Err(error);
+        }
+
+        let mut stats = build.stats;
+        for (id, node) in &mut build.nodes {
+            self.cache
+                .measure(node, &mut stats)
+                .map_err(|e| UiError::Text(id.clone(), e))?;
+            if let Some(field) = node.style.invalid_field() {
+                return Err(UiError::Layout(LayoutError::InvalidStyle {
+                    widget: id.clone(),
+                    field,
+                }));
+            }
+        }
+        stats.scene = self.scene.commit(tree).map_err(UiError::Scene)?;
+        for (id, node) in &build.nodes {
+            if self.scene.locally_enabled(id) != Some(node.enabled) {
+                self.scene.set_enabled(id, node.enabled);
+            }
+        }
+        let popup = build.popup.as_ref().map(|p| &p.panel);
+        if popup.is_none() || self.scene.modal_root() != popup {
+            for root in build.modal.iter().chain(popup) {
+                if self.scene.modal_root() != Some(root) && self.scene.push_modal(root) {
+                    self.input.keyboard_focus = true;
+                    self.input.reveal = true;
+                }
+            }
+        }
+        self.popup = build.popup.take();
+        if let Some(id) = &build.focus
+            && id.role().focusable()
+            && self.scene.focus(id)
+        {
+            self.input.reveal = true;
+            self.input.keyboard_focus = true;
+        }
+        if self.input.blurred {
+            self.scene.clear_focus();
+        }
+        let mut layout = self.layout_nodes(frame.viewport, &build.nodes, &mut stats)?;
+        if let Some(popup) = &self.popup
+            && let Some(anchor) = layout.bounds(&popup.owner)
+        {
+            let node = build.nodes.get_mut(&popup.panel).unwrap();
+            let mut style = popup.panel_style(anchor, content, node.theme);
+            style.scroll_offset = node.style.scroll_offset;
+            if style != node.style {
+                node.style = style;
+                layout = self.layout_nodes(frame.viewport, &build.nodes, &mut stats)?;
+            }
+        }
+        if std::mem::take(&mut self.input.reveal)
+            && let Some(id) = self.scene.focused()
+            && let Some(plan) = layout.reveal_plan(id)
+            && !plan.adjustments.is_empty()
+        {
+            for item in plan.adjustments {
+                build
+                    .nodes
+                    .get_mut(&item.widget)
+                    .unwrap()
+                    .style
+                    .scroll_offset = item.offset;
+            }
+            layout = self.layout_nodes(frame.viewport, &build.nodes, &mut stats)?;
+        }
+        self.input.views = std::mem::take(&mut build.views);
+        self.input.context_menus = std::mem::take(&mut build.context_menus);
+        self.input.reconcile(&mut self.scene, &layout);
+
+        let focus = self.scene.focused();
+        let mut textures = HashMap::new();
+        let mut paragraphs = HashMap::new();
+        let mut ime_cursor = None;
+        self.input.editors.clear();
+        for bounds in layout.boxes() {
+            let id = &bounds.id;
+            let focused = Some(id) == focus;
+            if let Some(text) = self
+                .cache
+                .position(&build.nodes[id], bounds, focused, &mut stats)
+                .map_err(|e| UiError::Text(id.clone(), e))?
+            {
+                if let Some(edit) = &text.editor {
+                    if edit.max.y > 0.0 || edit.max.x > 0.0 {
+                        self.input.editors.insert(
+                            id.clone(),
+                            zest_layout::ScrollMetrics {
+                                offset: edit.scroll,
+                                max_offset: edit.max,
+                            },
+                        );
+                    }
+                    if focused && let Some(r) = edit.caret {
+                        ime_cursor = Rect::from_xywh(
+                            text.origin.x + r.x,
+                            text.origin.y + r.y,
+                            r.width,
+                            r.height,
+                        )
+                        .intersection(&text.clip);
+                    }
+                }
+                for tile in &text.tiles {
+                    textures
+                        .entry(tile.id)
+                        .or_insert_with(|| Texture::Text(tile.bitmap.clone()));
+                }
+                paragraphs.insert(id.clone(), text);
+            }
+        }
+        self.cache.finish();
+        let list = Paint {
+            scene: &self.scene,
+            layout: &layout,
+            paragraphs: &paragraphs,
+            motion: &mut self.motion,
+            input: &self.input,
+            frame,
+            theme: self.theme,
+        }
+        .draw(&mut build)
+        .map_err(UiError::Paint)?;
+        let wants_text_input = focus.is_some_and(|id| id.role() == SemanticRole::TextField);
+        self.paragraphs = paragraphs;
+        if !build.images.is_empty() {
+            for image in list.images() {
+                if let Some(data) = build.images.remove(&image.id) {
+                    textures.insert(image.id, data);
+                }
+            }
+        }
+        stats.primitives = list.len();
+        stats.textures = textures.len();
+        stats.texture_bytes = textures.values().map(|p| p.rgba8().len()).sum();
+        self.stats = stats;
+        self.last_area = area;
+        self.scene.take_paint_invalidation();
+        if let Some(theme) = build.theme
+            && self.theme != theme
+        {
+            self.theme = theme;
+            build.request(Duration::ZERO);
+        }
+        self.animations = build.animations;
+        Ok(Frame {
+            layout,
+            display_list: Arc::new(list),
+            stats,
+            scale: frame.scale,
+            repaint_after: build.repaint,
+            clipboard: build.clipboard,
+            close_requested: build.close,
+            minimize_requested: build.minimize && !build.close,
+            cursor: build.cursor.unwrap_or_else(|| self.input.cursor()),
+            wants_text_input,
+            ime_cursor,
+            textures,
+        })
+    }
+}

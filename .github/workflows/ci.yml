@@ -18,17 +18,45 @@ jobs:
       - run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
       - run: cargo test --workspace --all-features --locked
       - run: cargo check -p zest --no-default-features --locked
+      - run: cargo check -p zest --features widgets --locked
+      - run: cargo test -p zest --features paths --locked --doc
+      - run: cargo test -p zest --features theme-files --locked --doc
+      - run: cargo check -p zest --features extras --locked
+      - run: cargo check -p zest --features gpu --locked
+      - run: cargo check -p zest --features gpu,widgets --locked
+      - run: cargo check -p zest --features desktop --locked
+      - run: cargo test -p zest --features accessibility --locked --doc
+      - run: cargo check -p zest-widgets --no-default-features --locked
+      - if: runner.os == 'Linux'
+        name: Check NativeActivity on Android ARM64
+        run: |
+          rustup target add aarch64-linux-android
+          cargo clippy -p zest-android -p zest-adaptive --all-targets --target aarch64-linux-android --locked -- -D warnings
+      - if: runner.os == 'macOS'
+        name: Check iOS device target and build the simulator bundle
+        run: |
+          if [ "$(uname -m)" = arm64 ]; then sim=aarch64-apple-ios-sim; else sim=x86_64-apple-ios; fi
+          rustup target add aarch64-apple-ios "$sim"
+          IPHONEOS_DEPLOYMENT_TARGET=15.0 cargo clippy -p zest-adaptive --target aarch64-apple-ios --locked -- -D warnings
+          bash demos/adaptive/ios/build-simulator.sh
       - run: cargo run -p zest-headless --locked
       - run: cargo run -p zest-text-demo --locked
       - run: cargo run -p zest-layout-demo --locked
       - run: cargo run -p zest-layout-text-demo --locked
       - run: cargo bench -p zest-core --bench reconciliation --locked -- --smoke
+      - run: cargo bench -p zest-widgets --bench frames --locked -- --smoke
       - if: runner.os == 'Linux'
         name: Vulkan software smoke and pixel checks
         shell: bash
         run: |
           icd=$(find /usr/share/vulkan/icd.d -maxdepth 1 -name 'lvp_icd*.json' -print -quit)
           test -n "$icd"
+          VK_DRIVER_FILES="$icd" cargo run -p zest-gallery --locked -- --backend vulkan --smoke
+          VK_DRIVER_FILES="$icd" xvfb-run -a cargo run -p zest-gallery --locked -- --backend vulkan --window-smoke
+          VK_DRIVER_FILES="$icd" cargo run -p zest-workbench --locked -- --backend vulkan --smoke
+          VK_DRIVER_FILES="$icd" xvfb-run -a cargo run -p zest-workbench --locked -- --backend vulkan --window-smoke
+          VK_DRIVER_FILES="$icd" cargo run -p zest-adaptive --locked -- --backend vulkan --smoke
+          VK_DRIVER_FILES="$icd" xvfb-run -a cargo run -p zest-adaptive --locked -- --backend vulkan --window-smoke
           VK_DRIVER_FILES="$icd" xvfb-run -a cargo run -p zest-quad --locked -- --smoke
           VK_DRIVER_FILES="$icd" xvfb-run -a cargo run -p zest-quad --locked -- --layout --smoke
   msrv:

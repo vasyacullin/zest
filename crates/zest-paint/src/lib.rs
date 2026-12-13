@@ -1,8 +1,20 @@
-//! Backend-independent paint snapshots. Quads/images stay in painter order;
-//! nested clips intersect on the CPU, adjusting image UVs with their bounds.
+//! Backend-independent paint snapshots. Nested rectangular clips intersect on
+//! the CPU. Rounded masks retain their original bounds for fragment coverage.
+//! Cropping a shape preserves the original corners and stroke.
 mod cache;
+mod gradient;
+#[cfg(feature = "paths")]
+pub mod path;
+mod shadow;
+mod shape;
+mod triangle;
 pub use cache::DisplayListCache;
+pub use gradient::{GradientDirection, LinearGradient, SrgbGradient};
+pub use shadow::Shadow;
+pub use shape::{Line, RoundedRect};
 use std::fmt;
+pub use triangle::Triangle;
+pub use zest_core::geometry::RoundedClip;
 use zest_core::geometry::{Logical, Rect};
 use zest_core::resource::ResourceId;
 
@@ -13,13 +25,16 @@ pub type ImageId = ResourceId<ImageResource>;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Uv {}
 
-/// Normalized UVs address straight-alpha sRGB pixels. Tint is linear RGBA.
+/// Normalized UVs address texture pixels. Tint is straight linear RGBA.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Image {
     pub id: ImageId,
     pub bounds: Rect<Logical>,
     pub uv: Rect<Uv>,
     pub tint: [f32; 4],
+    /// Set for a host texture with RGB multiplied by alpha in linear light.
+    /// Automatic widget images carry their own sampling convention.
+    pub premultiplied: bool,
 }
 impl Image {
     pub fn new(id: ImageId, bounds: Rect<Logical>) -> Self {
@@ -28,6 +43,7 @@ impl Image {
             bounds,
             uv: Rect::from_xywh(0.0, 0.0, 1.0, 1.0),
             tint: [1.0; 4],
+            premultiplied: false,
         }
     }
     pub fn validate(&self) -> Result<(), PaintError> {
@@ -52,12 +68,40 @@ impl Image {
 pub enum Primitive {
     Quad(Quad),
     Image(Image),
+    Triangle(Triangle),
+    /// A filtered silhouette. The offset is applied relative to the original
+    /// bounds. Only the padded, clipped support in `visible` needs rasterizing.
+    Shadow {
+        bounds: Rect<Logical>,
+        radius: f32,
+        shadow: Shadow,
+        visible: Rect<Logical>,
+    },
+    Gradient {
+        gradient: LinearGradient,
+        visible: Rect<Logical>,
+    },
+    SrgbGradient {
+        gradient: SrgbGradient,
+        visible: Rect<Logical>,
+    },
+    /// The rasterizer draws only `visible` but evaluates coverage on `rect`.
+    RoundedRect {
+        rect: RoundedRect,
+        visible: Rect<Logical>,
+    },
+    /// Round-capped line, clipped without creating new caps at clip edges.
+    Line {
+        line: Line,
+        visible: Rect<Logical>,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Command {
     Quad(usize),
     Image(usize),
+    Shape(usize),
 }
 
 /// Straight-alpha linear RGBA in [0, 1]. The renderer premultiplies on upload.
@@ -72,15 +116,18 @@ impl Quad {
         if !finite_rect(self.bounds) || self.bounds.is_empty() {
             return Err(PaintError::InvalidBounds);
         }
-        if self
-            .color
-            .iter()
-            .any(|c| !c.is_finite() || !(0.0..=1.0).contains(c))
-        {
-            return Err(PaintError::InvalidColor);
-        }
-        Ok(())
+        validate_color(self.color)
     }
+}
+
+fn validate_color(color: [f32; 4]) -> Result<(), PaintError> {
+    if color
+        .iter()
+        .any(|c| !c.is_finite() || !(0.0..=1.0).contains(c))
+    {
+        return Err(PaintError::InvalidColor);
+    }
+    Ok(())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -89,14 +136,20 @@ pub enum PaintError {
     InvalidColor,
     InvalidClip,
     InvalidUv,
+    InvalidStroke,
+    #[cfg(feature = "paths")]
+    InvalidPath,
 }
 impl fmt::Display for PaintError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
-            Self::InvalidBounds => "quad bounds must be finite and nonempty",
+            Self::InvalidBounds => "paint coordinates must be finite and bounds nonempty",
             Self::InvalidColor => "RGBA channels must be finite and in [0, 1]",
             Self::InvalidClip => "clip coordinates and edges must be finite",
             Self::InvalidUv => "UV bounds must be finite, nonempty and within [0, 1]",
+            Self::InvalidStroke => "invalid corner radius, blur radius or stroke width",
+            #[cfg(feature = "paths")]
+            Self::InvalidPath => "invalid vector path, transform or tessellation parameters",
         })
     }
 }
@@ -115,7 +168,14 @@ fn finite_rect(rect: Rect<Logical>) -> bool {
     .all(|n| n.is_finite())
 }
 
-/// An immutable, validated sequence of clipped quads and images. Contains opaque
+/// One rounded mask over a contiguous range of painter-order primitives.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RoundedClipSpan {
+    pub clip: RoundedClip,
+    pub range: std::ops::Range<usize>,
+}
+
+/// An immutable, validated sequence of clipped geometry and images. Contains opaque
 /// image identities, no native GPU handles/ECS entities; buildable without a GPU.
 ///
 /// ```
@@ -133,7 +193,9 @@ fn finite_rect(rect: Rect<Logical>) -> bool {
 pub struct DisplayList {
     quads: Vec<Quad>,
     images: Vec<Image>,
+    shapes: Vec<Primitive>,
     order: Vec<Command>,
+    masks: Vec<RoundedClipSpan>,
 }
 
 impl DisplayList {
@@ -151,20 +213,46 @@ impl DisplayList {
     pub fn quads(&self) -> &[Quad] {
         &self.quads
     }
+    /// Visible image commands in their relative paint order. Useful when
+    /// preparing textures without scanning geometry or copying a display list.
+    pub fn images(&self) -> &[Image] {
+        &self.images
+    }
     pub fn len(&self) -> usize {
         self.order.len()
     }
     pub fn is_empty(&self) -> bool {
         self.order.is_empty()
     }
-    /// All primitives in painter order. `quads()` is the solid-only subset.
+    /// Additional masks over [`Self::primitives`], children before parents.
+    /// Two ranges are always nested or disjoint. An empty slice means that all
+    /// clipping has already been applied to the geometry.
+    pub fn rounded_clips(&self) -> &[RoundedClipSpan] {
+        &self.masks
+    }
+    /// All primitives in painter order. Renderers must also apply
+    /// [`Self::rounded_clips`]. `quads()` only includes plain quads.
     pub fn primitives(
         &self,
     ) -> impl ExactSizeIterator<Item = Primitive> + DoubleEndedIterator + '_ {
         self.order.iter().map(|command| match *command {
             Command::Quad(i) => Primitive::Quad(self.quads[i]),
             Command::Image(i) => Primitive::Image(self.images[i]),
+            Command::Shape(i) => self.shapes[i],
         })
+    }
+
+    /// Resolve logical image handles to a particular renderer without changing
+    /// the clip, tint or order of any primitive. The source stays immutable.
+    pub fn try_map_images<E>(
+        &self,
+        mut resolve: impl FnMut(ImageId) -> Result<ImageId, E>,
+    ) -> Result<Self, E> {
+        let mut mapped = self.clone();
+        for image in &mut mapped.images {
+            image.id = resolve(image.id)?;
+        }
+        Ok(mapped)
     }
 }
 
@@ -265,10 +353,32 @@ impl Painter<'_> {
         bounds: Rect<Logical>,
         build: impl FnOnce(&mut Painter<'_>) -> Result<R, PaintError>,
     ) -> Result<R, PaintError> {
+        self.with_clips(bounds, &[], build)
+    }
+
+    /// Clip every primitive in this scope to the same antialiased corners.
+    /// The radius is in logical pixels, clamped to half the shorter side.
+    pub fn with_rounded_clip<R>(
+        &mut self,
+        bounds: Rect<Logical>,
+        radius: f32,
+        build: impl FnOnce(&mut Painter<'_>) -> Result<R, PaintError>,
+    ) -> Result<R, PaintError> {
+        self.with_clips(bounds, &[RoundedClip::new(bounds, radius)], build)
+    }
+
+    /// Apply a rectangular clip and an outer-to-inner stack of masks in one
+    /// scope. Useful when painting a flat layout snapshot in declaration order.
+    pub fn with_clips<R>(
+        &mut self,
+        bounds: Rect<Logical>,
+        masks: &[RoundedClip],
+        build: impl FnOnce(&mut Painter<'_>) -> Result<R, PaintError>,
+    ) -> Result<R, PaintError> {
         if !finite_rect(bounds) {
             return Err(PaintError::InvalidClip);
         }
-        let clip = if bounds.is_empty() {
+        let mut clip = if bounds.is_empty() {
             Clip::Empty
         } else {
             match self.clip {
@@ -279,10 +389,25 @@ impl Painter<'_> {
                     .map_or(Clip::Empty, Clip::Bounds),
             }
         };
+        for mask in masks {
+            if !finite_rect(mask.bounds) {
+                return Err(PaintError::InvalidClip);
+            }
+            if !mask.radius.is_finite() || mask.radius < 0.0 {
+                return Err(PaintError::InvalidStroke);
+            }
+            if let Clip::Bounds(b) = clip {
+                clip = b
+                    .intersection(&mask.bounds)
+                    .map_or(Clip::Empty, Clip::Bounds);
+            }
+        }
         let start = (
             self.list.quads.len(),
             self.list.images.len(),
             self.list.order.len(),
+            self.list.shapes.len(),
+            self.list.masks.len(),
         );
         let result = build(&mut Painter {
             list: self.list,
@@ -292,6 +417,16 @@ impl Painter<'_> {
             self.list.quads.truncate(start.0);
             self.list.images.truncate(start.1);
             self.list.order.truncate(start.2);
+            self.list.shapes.truncate(start.3);
+            self.list.masks.truncate(start.4);
+        } else if start.2 < self.list.order.len() {
+            let end = self.list.order.len();
+            for &clip in masks.iter().rev().filter(|mask| mask.radius > 0.0) {
+                self.list.masks.push(RoundedClipSpan {
+                    clip,
+                    range: start.2..end,
+                });
+            }
         }
         result
     }
@@ -392,6 +527,50 @@ mod tests {
             bounds: Rect::from_xywh(x, 0.0, 20.0, 20.0),
             color: [1.0, 0.0, 0.0, 1.0],
         }
+    }
+
+    #[test]
+    fn rounded_masks_are_nested_in_paint_order_and_rollback_with_commands() {
+        let b = Rect::from_xywh(0., 0., 10., 10.);
+        let list = DisplayList::build(|p| {
+            p.with_rounded_clip(b, 0., |p| p.quad(quad(0.)))?;
+            let failed: Result<(), PaintError> = p.with_clip(b, |p| {
+                p.with_rounded_clip(b, 5., |p| p.quad(quad(0.)))?;
+                Err(PaintError::InvalidStroke)
+            });
+            assert!(failed.is_err());
+            for r in [-1., f32::NAN, f32::INFINITY] {
+                assert_eq!(
+                    p.with_rounded_clip(b, r, |_| -> Result<(), PaintError> { panic!() }),
+                    Err(PaintError::InvalidStroke)
+                );
+            }
+            p.with_rounded_clip(b, 5., |p| {
+                p.quad(quad(0.))?;
+                p.with_rounded_clip(b, 3., |p| p.quad(quad(2.)))?;
+                p.quad(quad(30.))
+            })?;
+            p.with_rounded_clip(b, 2., |p| p.quad(quad(30.)))?;
+            p.quad(quad(20.))
+        })
+        .unwrap();
+        assert_eq!(list.len(), 4);
+        assert_eq!(
+            list.rounded_clips(),
+            &[
+                RoundedClipSpan {
+                    clip: RoundedClip::new(b, 3.),
+                    range: 2..3
+                },
+                RoundedClipSpan {
+                    clip: RoundedClip::new(b, 5.),
+                    range: 1..3
+                },
+            ]
+        );
+        assert_eq!(list.quads()[2].bounds.size.width, 8.);
+        assert_eq!(list.quads()[3].bounds.size.width, 20.);
+        assert_eq!(list.try_map_images(Ok::<_, ()>).unwrap(), list);
     }
 
     #[test]

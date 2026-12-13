@@ -7,12 +7,31 @@ use std::{
 
 static NEXT_OWNER: AtomicU64 = AtomicU64::new(1);
 
+fn next_owner() -> u64 {
+    NEXT_OWNER
+        .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
+        .expect("resource owner identities exhausted")
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ResourceId<Kind> {
     owner: u64,
     slot: usize,
     generation: u64,
     kind: PhantomData<fn() -> Kind>,
+}
+
+impl<Kind> ResourceId<Kind> {
+    /// A fresh identity for an independently owned immutable resource.
+    /// It never resolves in a [ResourceArena], including a future one.
+    pub fn standalone() -> Self {
+        Self {
+            owner: next_owner(),
+            slot: 0,
+            generation: 0,
+            kind: PhantomData,
+        }
+    }
 }
 
 struct Slot<T> {
@@ -42,11 +61,8 @@ pub struct ResourceArena<Kind, T> {
 
 impl<Kind, T> Default for ResourceArena<Kind, T> {
     fn default() -> Self {
-        let owner = NEXT_OWNER
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
-            .expect("resource owner identities exhausted");
         Self {
-            owner,
+            owner: next_owner(),
             slots: Vec::new(),
             free: Vec::new(),
             len: 0,
