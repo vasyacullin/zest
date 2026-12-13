@@ -22,10 +22,13 @@ REPO = "https://github.com/vasyacullin/zest"
 PACKAGE = "zest-ui"
 COMPONENTS = ("core", "paint", "text", "layout", "widgets", "extras",
               "gpu", "platform", "immediate", "web")
+# The Android host exchanges JSON with ZestActivity. Building desktop widgets
+# for Android alone should not compile the bridge or require its dependencies.
+HOST = 'any(not(target_os = "android"), feature = "android")'
+PLATFORM = f'all({HOST}, any(feature = "desktop", feature = "android", feature = "ios"))'
 NATIVE = [
     "dep:winit", "dep:arboard", "dep:sysinfo", "dep:windows", "dep:objc2-app-kit",
-    "dep:objc2", "dep:objc2-foundation", "dep:objc2-ui-kit", "dep:jni",
-    "dep:serde", "dep:serde_json",
+    "dep:objc2", "dep:objc2-foundation", "dep:objc2-ui-kit",
 ]
 FEATURES = {
     "default": [],
@@ -43,7 +46,7 @@ FEATURES = {
     "dialogs": ["extras", "dep:rfd"],
     "desktop": ["widgets", "gpu", *NATIVE],
     "shell": ["desktop", "dep:tray-icon", "dep:notify-rust"],
-    "android": ["widgets", "gpu", *NATIVE],
+    "android": ["widgets", "gpu", *NATIVE, "dep:jni", "dep:serde", "dep:serde_json"],
     "ios": ["widgets", "gpu", *NATIVE],
     "accessibility": ["desktop", "dep:accesskit", "dep:accesskit_winit"],
     "immediate": [
@@ -193,8 +196,7 @@ def rewrite(code, component, external=False):
             code = re.sub(r'(?m)^[ \t]*#\[cfg\(feature = "default-fonts"\)\]\n', '', code)
         code = code.replace('"default-fonts"', '"widgets"')
     if external and component not in ("core", "paint"):
-        gate = ('any(feature = "desktop", feature = "android", feature = "ios")'
-                if component == "platform" else f'feature = "{component}"')
+        gate = PLATFORM if component == "platform" else f'feature = "{component}"'
         if not code.startswith(f"#![cfg({gate})]"):
             code = f"#![cfg({gate})]\n" + code
     return code
@@ -203,9 +205,10 @@ def rewrite(code, component, external=False):
 def library(original):
     # Keep the facade, the prelude and platform-specific exports intact.
     body = original.replace("pub use zest_core::", "pub use self::core::")
+    body = body.replace('feature = "desktop"', f'all(feature = "desktop", {HOST})')
     at = body.index("pub use self::core::commands;")
-    body = body[:at] + """pub mod core;
-#[cfg(any(feature = "desktop", feature = "android", feature = "ios"))]
+    body = body[:at] + f"""pub mod core;
+#[cfg({PLATFORM})]
 pub mod platform;
 #[cfg(feature = "immediate")]
 pub mod immediate;

@@ -83,6 +83,10 @@ system appearance. Exhaustive matches on `gpu::Backend` now need a
 | `extras` | Widgets, command palette, undo history, editable grids, calendar, rich text, plots, toasts, trees, split panes and docking |
 | `desktop,extras` | Desktop runner with the editor extensions used by Material Lab |
 
+For Android builds, enable `android` to include the native host and its
+Java bridge. A project targeting both desktop and Android can enable
+`desktop,android` together.
+
 The published package also includes the workspace's `zest-immediate` and
 `zest-web` crates as `zest::immediate` and `zest::web`. Enable the `immediate`
 and `web` features respectively. With `widgets`, the prelude exports both
