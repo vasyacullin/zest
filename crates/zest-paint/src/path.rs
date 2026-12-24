@@ -1,14 +1,14 @@
 //! Optional, reusable tessellation for Bézier paths. Build a [Path] with
 //! [Path::builder], then keep a [PathMesh] in application or asset state.
 //! The mesh owns neither a device nor a window. Cloning shares the buffers.
-use super::{PaintError, Painter, Triangle, validate_color};
+use super::{Gradient, PaintError, Painter, triangle::TriangleFill};
 use lyon_tessellation::{
     BuffersBuilder, FillOptions, FillTessellator, FillVertex, LineCap, LineJoin, StrokeOptions,
     StrokeTessellator, StrokeVertex, VertexBuffers, math, path::Event,
 };
 pub use lyon_tessellation::{FillRule, math::point, path::Path};
 use std::sync::Arc;
-use zest_core::geometry::{Canvas, CanvasTransform, Point};
+use zest_core::geometry::{Canvas, CanvasTransform, Logical, Point, Rect};
 
 type Geometry = VertexBuffers<Point<Canvas>, u32>;
 
@@ -118,21 +118,39 @@ impl Painter<'_> {
         transform: CanvasTransform,
         color: [f32; 4],
     ) -> Result<(), PaintError> {
-        validate_color(color)?;
+        self.paint_mesh(mesh, transform, TriangleFill::Solid(color))
+    }
+
+    /// Apply one continuous gradient to a filled or stroked path. The view
+    /// maps the mesh to logical space. `bounds` positions the gradient in
+    /// that space, independently of clipping and tessellation.
+    pub fn mesh_gradient(
+        &mut self,
+        mesh: &PathMesh,
+        transform: CanvasTransform,
+        bounds: Rect<Logical>,
+        gradient: &Gradient,
+    ) -> Result<(), PaintError> {
+        self.paint_mesh(mesh, transform, TriangleFill::Gradient(bounds, gradient))
+    }
+
+    fn paint_mesh(
+        &mut self,
+        mesh: &PathMesh,
+        transform: CanvasTransform,
+        fill: TriangleFill<'_>,
+    ) -> Result<(), PaintError> {
         if !transform.is_finite() {
             return Err(PaintError::InvalidPath);
         }
-        let shapes = self.list.shapes.len();
-        let order = self.list.order.len();
-        for indices in mesh.0.indices.as_chunks::<3>().0 {
-            let points = indices.map(|i| transform.map(mesh.0.vertices[i as usize]));
-            if let Err(e) = self.triangle(Triangle::new(points, color)) {
-                self.list.shapes.truncate(shapes);
-                self.list.order.truncate(order);
-                return Err(e);
-            }
-        }
-        Ok(())
+        let triangles = mesh
+            .0
+            .indices
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .map(|indices| indices.map(|i| transform.map(mesh.0.vertices[i as usize])));
+        self.triangles(triangles, fill)
     }
 }
 
@@ -140,7 +158,6 @@ impl Painter<'_> {
 mod tests {
     use super::*;
     use crate::{DisplayList, Primitive};
-    use zest_core::geometry::Rect;
 
     fn nested() -> Path {
         let mut b = Path::builder();
@@ -176,6 +193,59 @@ mod tests {
                 area += ((b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)).abs() * 0.5;
             }
             assert!((area - expected).abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn meshes_share_one_ramp_across_clipped_triangles_and_roll_back_on_error() {
+        let path = nested();
+        let bounds = Rect::from_xywh(0., 0., 20., 20.);
+        let crop = Rect::from_xywh(2., 2., 16., 16.);
+        let view = CanvasTransform::new([-2., 0., 0., 2., 20., 0.]);
+        let fill = Gradient::angled(0.3, [(0., [1.; 4]), (1., [0.; 4])]);
+        let clear = Gradient::angled(0.3, [(0., [0.; 4]), (1., [0.; 4])]);
+        let invalid = Gradient::angled(0., [(0., [1.; 4])]);
+        for mesh in [
+            PathMesh::fill(&path, 0.1).unwrap(),
+            PathMesh::stroke(&path, 1., 0.1).unwrap(),
+        ] {
+            let list = DisplayList::build(|p| {
+                p.mesh_gradient(&mesh, view, bounds, &clear)?;
+                p.with_clip(Rect::from_xywh(30., 30., 2., 2.), |p| {
+                    assert_eq!(
+                        p.mesh_gradient(&mesh, view, bounds, &invalid),
+                        Err(PaintError::InvalidGradient)
+                    );
+                    p.mesh_gradient(&mesh, view, bounds, &fill)
+                })?;
+                p.with_rounded_clip(crop, 2., |p| p.mesh_gradient(&mesh, view, bounds, &fill))?;
+                let overflow = CanvasTransform::new([1e308, 0., 0., 1., 0., 0.]);
+                assert_eq!(
+                    p.mesh_gradient(&mesh, overflow, bounds, &fill),
+                    Err(PaintError::InvalidBounds)
+                );
+                Ok(())
+            })
+            .unwrap();
+            let solid = DisplayList::build(|p| {
+                p.with_rounded_clip(crop, 2., |p| p.mesh(&mesh, view, [1.; 4]))
+            })
+            .unwrap();
+            assert!(list.len() > 1);
+            assert_eq!(list.len(), solid.len());
+            assert_eq!(list.gradients(), std::slice::from_ref(&fill));
+            assert_eq!(list.rounded_clips(), solid.rounded_clips());
+            for (a, b) in list.primitives().zip(solid.primitives()) {
+                let Primitive::Triangle(t) = b else { panic!() };
+                assert_eq!(
+                    a,
+                    Primitive::GradientTriangle {
+                        points: t.points,
+                        bounds,
+                        gradient: 0
+                    }
+                );
+            }
         }
     }
 

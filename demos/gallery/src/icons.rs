@@ -154,6 +154,37 @@ pub fn colors(p: &mut Painter<'_>, b: Bounds, c: Color) -> Draw {
     Ok(())
 }
 
+pub fn gradients(p: &mut Painter<'_>, b: Bounds, c: Color) -> Draw {
+    for i in 0..5 {
+        let x = b.origin.x + 1. + f64::from(i) * 4.;
+        p.line(Line::new(
+            Point::new(x, b.origin.y + 2.),
+            Point::new(x, b.origin.y + 16.),
+            1.6,
+            c.alpha(255 - i * 44).linear(),
+        ))?;
+    }
+    Ok(())
+}
+
+pub fn layers(p: &mut Painter<'_>, b: Bounds, c: Color) -> Draw {
+    lines(
+        p,
+        b,
+        c,
+        &[
+            [1., 5.5, 9., 1.5],
+            [9., 1.5, 17., 5.5],
+            [17., 5.5, 9., 9.5],
+            [9., 9.5, 1., 5.5],
+            [1., 9., 9., 13.],
+            [9., 13., 17., 9.],
+            [1., 12.5, 9., 16.5],
+            [9., 16.5, 17., 12.5],
+        ],
+    )
+}
+
 pub fn dialog(p: &mut Painter<'_>, b: Bounds, c: Color) -> Draw {
     p.rounded_rect(
         RoundedRect::new(
@@ -189,6 +220,23 @@ pub fn images(p: &mut Painter<'_>, b: Bounds, c: Color) -> Draw {
             [6.0, 10.0, 9.0, 13.0],
             [9.0, 13.0, 13.0, 8.0],
             [13.0, 8.0, 16.0, 11.0],
+        ],
+    )
+}
+
+pub fn menus(p: &mut Painter<'_>, b: Bounds, c: Color) -> Draw {
+    lines(
+        p,
+        b,
+        c,
+        &[
+            [1., 2., 13., 2.],
+            [1., 7., 8., 7.],
+            [1., 12., 7., 12.],
+            [11., 5., 13., 7.],
+            [13., 7., 11., 9.],
+            [10., 12., 18., 12.],
+            [10., 16., 16., 16.],
         ],
     )
 }

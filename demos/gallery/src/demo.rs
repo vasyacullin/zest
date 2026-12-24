@@ -1,4 +1,7 @@
-use crate::{Result, canvas, colors, controls, dialogs, icons, images, lists, map, text};
+use crate::{
+    Result, canvas, colors, controls, dialogs, gradients, icons, images, layers, lists, map, menus,
+    text,
+};
 use std::time::Duration;
 use zest::extras::{Command, CommandPalette, CommandRegistry};
 use zest::{desktop::FrameRenderer, prelude::*, widgets::Icon};
@@ -31,9 +34,12 @@ pub enum Page {
     Dialogs,
     Map,
     Colors,
+    Gradients,
+    Layers,
+    Menus,
 }
 impl Page {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 11] = [
         Self::Controls,
         Self::Text,
         Self::Lists,
@@ -42,6 +48,9 @@ impl Page {
         Self::Dialogs,
         Self::Map,
         Self::Colors,
+        Self::Gradients,
+        Self::Layers,
+        Self::Menus,
     ];
     fn name(self) -> &'static str {
         match self {
@@ -53,6 +62,9 @@ impl Page {
             Self::Dialogs => "Dialogs",
             Self::Map => "Map",
             Self::Colors => "Colors",
+            Self::Gradients => "Gradients",
+            Self::Layers => "Layers",
+            Self::Menus => "Menus",
         }
     }
     fn icon(self) -> Icon {
@@ -65,6 +77,9 @@ impl Page {
             Self::Dialogs => icons::dialog,
             Self::Map => icons::map,
             Self::Colors => icons::colors,
+            Self::Gradients => icons::gradients,
+            Self::Layers => icons::layers,
+            Self::Menus => icons::menus,
         }
     }
     fn source(self) -> &'static str {
@@ -77,6 +92,9 @@ impl Page {
             Self::Dialogs => include_str!("dialogs.rs"),
             Self::Map => include_str!("map.rs"),
             Self::Colors => include_str!("colors.rs"),
+            Self::Gradients => include_str!("gradients.rs"),
+            Self::Layers => include_str!("layers.rs"),
+            Self::Menus => include_str!("menus.rs"),
         }
     }
 }
@@ -101,10 +119,13 @@ enum Action {
 fn commands() -> &'static CommandRegistry<Action> {
     static COMMANDS: std::sync::OnceLock<CommandRegistry<Action>> = std::sync::OnceLock::new();
     COMMANDS.get_or_init(|| {
-        let pages = Page::ALL.into_iter().zip('1'..='9').map(|(page, key)| {
-            Command::new(Action::Show(page), format!("Go to {}", page.name()))
-                .shortcut(Shortcut::command(key))
-        });
+        let pages = Page::ALL
+            .into_iter()
+            .zip("1234567890M".chars())
+            .map(|(page, key)| {
+                Command::new(Action::Show(page), format!("Go to {}", page.name()))
+                    .shortcut(Shortcut::command(key))
+            });
         CommandRegistry::new(
             pages.chain([
                 Command::new(Action::Tab(Tab::Inspect), "Inspect frame")
@@ -138,6 +159,9 @@ pub struct Gallery {
     dialogs: dialogs::Dialogs,
     map: map::Metro,
     colors: colors::Sunset,
+    gradients: gradients::Studio,
+    layers: layers::Mixer,
+    menus: menus::Rosette,
     menu: bool,
     copied: Option<Duration>,
 }
@@ -205,14 +229,14 @@ impl Gallery {
             nav.colors.control = Color::rgb(0x8c9fbe);
             nav.colors.on_accent = Color::rgb(0x162444);
         }
-        let short = !compact && ui.viewport().height < 800.;
+        let short = !compact && ui.viewport().height < 888.;
         let panel = if compact {
             Panel::column().padding_xy(14.0, 10.0).gap(10.0)
         } else {
             Panel::column()
                 .width(216.0)
-                .padding_xy(16.0, if short { 18. } else { 26. })
-                .gap(if short { 5. } else { 8. })
+                .padding_xy(16.0, if short { 14. } else { 26. })
+                .gap(if short { 2. } else { 6. })
                 .scroll()
         };
         ui.with_theme(nav, |ui| {
@@ -237,14 +261,19 @@ impl Gallery {
                     return;
                 }
                 ui.panel(
-                    Panel::column().padding_xy(13.0, if short { 10. } else { 14. }),
+                    Panel::column().padding_xy(13.0, if short { 6. } else { 14. }),
                     |ui| ui.caption("Component gallery"),
                 );
                 for page in Page::ALL {
                     let entry = Button::new(page.name())
                         .selected(self.page == page)
                         .icon(page.icon())
-                        .height(if short { 41. } else { 43. });
+                        .height(if short { 36. } else { 44. });
+                    let entry = if page == Page::Layers {
+                        entry.named("Layers page")
+                    } else {
+                        entry
+                    };
                     if ui.add_keyed(page.name(), entry).clicked() {
                         self.apply(ui, Action::Show(page));
                     }
@@ -381,6 +410,9 @@ impl Gallery {
                                 Page::Dialogs => self.dialogs.ui(ui),
                                 Page::Map => self.map.ui(ui),
                                 Page::Colors => self.colors.ui(ui),
+                                Page::Gradients => self.gradients.ui(ui),
+                                Page::Layers => self.layers.ui(ui),
+                                Page::Menus => self.menus.ui(ui),
                             }
                         },
                     );
@@ -409,6 +441,9 @@ impl Gallery {
                     Page::Dialogs => "dialogs.rs",
                     Page::Map => "map.rs",
                     Page::Colors => "colors.rs",
+                    Page::Gradients => "gradients.rs",
+                    Page::Layers => "layers.rs",
+                    Page::Menus => "menus.rs",
                 };
                 section(ui, file);
                 let copied = self.copied.is_some_and(|t| ui.time() < t);
@@ -479,6 +514,21 @@ pub fn smoke(renderer: &mut FrameRenderer) -> Result {
                 let frame = ctx.frame(FrameInput::new(width, height), |ui| gallery.ui(ui))?;
                 assert!(frame.stats.textures > 0);
                 let image = renderer.capture(&frame)?;
+                if page == Page::Layers && tab == Tab::Preview && width == 1100. {
+                    let stats = renderer.renderer().last_frame_stats();
+                    assert!(stats.layer_count >= 1);
+                    assert!(
+                        stats.layer_bytes < u64::from(image.width) * u64::from(image.height) * 4
+                    );
+                }
+                if page == Page::Gradients && tab == Tab::Preview && width == 1100. {
+                    // Track, panel and three discs share the same seven stops.
+                    assert_eq!(frame.display_list.gradients().len(), 5);
+                    assert_eq!(
+                        renderer.renderer().last_frame_stats().gradient_bytes,
+                        4 + 7 * 20
+                    );
+                }
                 assert!(image.rgba8.as_chunks::<4>().0.iter().any(|px| px[0] > 200));
             }
         }

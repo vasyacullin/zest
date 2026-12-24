@@ -2,19 +2,29 @@ use crate::{RenderError, error};
 use zest_core::geometry::{Logical, Point, Rect, ScaleFactor};
 use zest_paint::{GradientDirection, ImageId, Primitive};
 
+mod gradient;
+pub(crate) use gradient::PaintTable;
+mod plan;
+pub(crate) use plan::{Pass, Plan};
+
 // Five vec4s and one off-axis displacement per instance.
 pub(crate) const INSTANCE_BYTES: usize = 88;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Source {
+    Texture(Option<ImageId>),
+    Target(usize),
+}
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Draw {
-    pub backdrop: bool,
-    pub image: Option<ImageId>,
+    pub source: Source,
     pub first: u32,
     pub count: u32,
 }
 pub(crate) struct Batch {
     pub bytes: Vec<u8>,
-    pub draws: Vec<Draw>,
-    pub masks: Vec<u8>,
+    pub plan: Plan,
+    pub table: Vec<u8>,
+    pub clip_bytes: usize,
 }
 
 pub(crate) fn prepare(
@@ -23,6 +33,7 @@ pub(crate) fn prepare(
     width: u32,
     height: u32,
     max_bytes: u64,
+    mut table: PaintTable<'_>,
 ) -> Result<Batch, RenderError> {
     if width == 0 || height == 0 {
         return Err(error("batch", "nonzero target dimensions are required"));
@@ -41,10 +52,20 @@ pub(crate) fn prepare(
     bytes
         .try_reserve_exact(len)
         .map_err(|e| error("instance allocation", e))?;
-    let mut draws: Vec<Draw> = Vec::new();
+    let mut plan = plan::Planner::new(primitives.len(), [width, height]);
+    let clip_bytes = table.bytes.len();
     let dpi = scale.get();
     let ndc_x = |x| (2.0 * x / f64::from(width) - 1.0) as f32;
     let ndc_y = |y| (1.0 - 2.0 * y / f64::from(height)) as f32;
+    let triangle = |points: [Point<Logical>; 3], color| {
+        let [a, b, c] = points.map(|p| p.to_physical(scale));
+        (
+            [ndc_x(a.x), ndc_y(a.y), ndc_x(b.x), ndc_y(b.y)],
+            [ndc_x(c.x), ndc_y(c.y), 0., 0.],
+            color,
+            None,
+        )
+    };
     let position = |rect: Rect<Logical>| {
         let rect = rect.to_physical(scale);
         [
@@ -78,6 +99,21 @@ pub(crate) fn prepare(
         let premultiply = |[r, g, b, a]: [f32; 4]| [r * a, g * a, b * a, a];
         let mut extra = [0.0; 4];
         let (mut vertices, mut uv, color, image) = match primitive {
+            Primitive::Layer { layer, count } => {
+                layer.validate().map_err(|e| error("layer", e))?;
+                plan.open(index, count)?;
+                let start = bytes.len();
+                bytes.resize(start + INSTANCE_BYTES, 0);
+                let params = [
+                    layer.opacity,
+                    layer.saturation,
+                    layer.brightness,
+                    layer.contrast,
+                ];
+                bytes[start + 32..start + 48]
+                    .copy_from_slice(params.map(f32::to_ne_bytes).as_flattened());
+                continue;
+            }
             Primitive::Backdrop {
                 bounds,
                 visible,
@@ -123,15 +159,8 @@ pub(crate) fn prepare(
             }
             Primitive::Triangle(t) => {
                 t.validate().map_err(|e| error("triangle", e))?;
-                let [a, b, c] = t.points.map(|p| p.to_physical(scale));
                 shape[3] = -3.0;
-                let ab = [ndc_x(a.x), ndc_y(a.y), ndc_x(b.x), ndc_y(b.y)];
-                (
-                    ab,
-                    [ndc_x(c.x), ndc_y(c.y), 0., 0.],
-                    premultiply(t.color),
-                    None,
-                )
+                triangle(t.points, premultiply(t.color))
             }
             Primitive::Gradient { gradient, visible } => {
                 gradient.validate().map_err(|e| error("gradient", e))?;
@@ -148,6 +177,28 @@ pub(crate) fn prepare(
                     premultiply(gradient.start),
                     None,
                 )
+            }
+            Primitive::GradientFill {
+                bounds,
+                visible,
+                radius,
+                gradient,
+            } => {
+                let center;
+                (shape, center) = box_params(bounds, radius, -9.);
+                let (params, geometry) = table.encode(gradient, bounds, dpi, matrix)?;
+                extra = geometry;
+                (position(visible), relative(visible, center), params, None)
+            }
+            Primitive::GradientTriangle {
+                points,
+                bounds,
+                gradient,
+            } => {
+                shape[3] = -10.;
+                let (params, geometry) = table.encode(gradient, bounds, dpi, matrix)?;
+                extra = geometry;
+                triangle(points, params)
             }
             Primitive::SrgbGradient { gradient, visible } => {
                 gradient.validate().map_err(|e| error("sRGB gradient", e))?;
@@ -238,7 +289,10 @@ pub(crate) fn prepare(
             let a = map(x, y);
             let d = map(r, b);
             vertices = [a[0], a[1], d[0], d[1]];
-            if matches!(primitive, Primitive::Triangle(_)) {
+            if matches!(
+                primitive,
+                Primitive::Triangle(_) | Primitive::GradientTriangle { .. }
+            ) {
                 let c = map(uv[0], uv[1]);
                 uv[0] = c[0];
                 uv[1] = c[1];
@@ -260,27 +314,25 @@ pub(crate) fn prepare(
             }
             bytes.extend_from_slice(&value.to_ne_bytes());
         }
-        let backdrop = matches!(primitive, Primitive::Backdrop { .. });
-        if let Some(last) = draws.last_mut()
-            && !last.backdrop
-            && !backdrop
-            && (image.is_none() || last.image.is_none() || last.image == image)
-        {
-            last.image = last.image.or(image);
-            last.count += 1;
-        } else {
-            draws.push(Draw {
-                backdrop,
-                image,
-                first: index as u32,
-                count: 1,
-            });
+        if !matches!(primitive, Primitive::Transform(_)) {
+            let triangle = matches!(
+                primitive,
+                Primitive::Triangle(_) | Primitive::GradientTriangle { .. }
+            );
+            plan.geometry(vertices, skew, triangle.then_some([uv[0], uv[1]]));
         }
+        plan.draw(
+            index,
+            image,
+            matches!(primitive, Primitive::Backdrop { .. }),
+            &mut bytes,
+        );
     }
     Ok(Batch {
         bytes,
-        draws,
-        masks: Vec::new(),
+        plan: plan.finish(),
+        table: table.bytes,
+        clip_bytes,
     })
 }
 
@@ -323,6 +375,103 @@ mod tests {
             color: [1.0, 0.5, 0.0, 0.5],
         })
     }
+
+    #[test]
+    fn layers_split_runs_and_only_depend_on_earlier_targets() {
+        let layer = |count| Primitive::Layer {
+            layer: zest_paint::Layer::opacity(0.5),
+            count,
+        };
+        let bounds = Rect::from_xywh(5., 5., 16., 20.);
+        let blur = Primitive::Backdrop {
+            bounds,
+            visible: bounds,
+            radius: 0.,
+            blur: 3.,
+        };
+        let items = [
+            quad(),
+            layer(5),
+            quad(),
+            layer(1),
+            quad(),
+            blur,
+            quad(),
+            blur,
+            quad(),
+        ];
+        let batch = prepare(
+            items.into_iter(),
+            ScaleFactor::default(),
+            128,
+            128,
+            4096,
+            PaintTable::default(),
+        )
+        .unwrap();
+        let plan = batch.plan;
+        assert_eq!(plan.passes.len(), 3);
+        assert_eq!(plan.passes[0].draws.len(), 4);
+        assert_eq!(plan.passes[1].draws.len(), 4);
+        assert_eq!(plan.passes[2].draws.len(), 1);
+        assert_eq!(
+            plan.targets
+                .iter()
+                .map(|t| (t.pass, t.end, t.backdrop))
+                .collect::<Vec<_>>(),
+            [(2, 1, false), (1, 2, true), (1, 4, false), (0, 2, true),]
+        );
+        for (i, target) in plan.targets.iter().enumerate() {
+            for draw in &plan.passes[target.pass].draws[..target.end] {
+                if let Source::Target(j) = draw.source {
+                    assert!(j < i);
+                }
+            }
+        }
+        assert_eq!(plan.draw_calls(), 13);
+        for items in [
+            vec![layer(0)],
+            vec![layer(usize::MAX), quad()],
+            vec![layer(2), layer(2), quad(), quad()],
+        ] {
+            assert!(
+                prepare(
+                    items.into_iter(),
+                    ScaleFactor::default(),
+                    128,
+                    128,
+                    4096,
+                    PaintTable::default()
+                )
+                .is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn layer_crop_uses_all_transformed_corners_and_the_third_triangle_vertex() {
+        use zest_core::geometry::Affine;
+        let layer = Primitive::Layer {
+            layer: zest_paint::Layer::opacity(0.5),
+            count: 3,
+        };
+        let matrix =
+            Affine::rotation(std::f64::consts::FRAC_PI_4).then(Affine::translation(60., 0.));
+        let triangle = Primitive::Triangle(zest_paint::Triangle::new(
+            [Point::new(1., 1.), Point::new(5., 1.), Point::new(150., 0.)],
+            [1.; 4],
+        ));
+        let batch = prepare(
+            [layer, Primitive::Transform(matrix), quad(), triangle].into_iter(),
+            ScaleFactor::default(),
+            256,
+            256,
+            4096,
+            PaintTable::default(),
+        )
+        .unwrap();
+        assert_eq!(batch.plan.passes[1].size, [143, 107]);
+    }
     #[test]
     fn fractional_dpi_uv_and_premultiplied_layout() {
         let batch = prepare(
@@ -331,6 +480,7 @@ mod tests {
             300,
             150,
             4096,
+            PaintTable::default(),
         )
         .unwrap();
         let floats: Vec<_> = batch
@@ -359,26 +509,24 @@ mod tests {
             100,
             100,
             4096,
+            PaintTable::default(),
         )
         .unwrap();
         assert_eq!(
-            batch.draws,
+            batch.plan.passes[0].draws,
             [
                 Draw {
-                    backdrop: false,
-                    image: Some(id),
+                    source: Source::Texture(Some(id)),
                     first: 0,
                     count: 5
                 },
                 Draw {
-                    backdrop: false,
-                    image: Some(id2),
+                    source: Source::Texture(Some(id2)),
                     first: 5,
                     count: 2
                 },
                 Draw {
-                    backdrop: false,
-                    image: Some(id),
+                    source: Source::Texture(Some(id)),
                     first: 7,
                     count: 1
                 }
@@ -390,15 +538,23 @@ mod tests {
                 ScaleFactor::default(),
                 100,
                 100,
-                INSTANCE_BYTES as u64
+                INSTANCE_BYTES as u64,
+                PaintTable::default(),
             )
             .is_err()
         );
         assert!(
-            prepare([].into_iter(), ScaleFactor::default(), 100, 100, 0)
-                .unwrap()
-                .bytes
-                .is_empty()
+            prepare(
+                [].into_iter(),
+                ScaleFactor::default(),
+                100,
+                100,
+                0,
+                PaintTable::default()
+            )
+            .unwrap()
+            .bytes
+            .is_empty()
         );
     }
     #[test]
@@ -414,11 +570,22 @@ mod tests {
                     ScaleFactor::default(),
                     100,
                     100,
-                    4096
+                    4096,
+                    PaintTable::default(),
                 )
                 .is_err()
             );
         }
-        assert!(prepare([quad()].into_iter(), ScaleFactor::default(), 0, 0, 4096).is_err());
+        assert!(
+            prepare(
+                [quad()].into_iter(),
+                ScaleFactor::default(),
+                0,
+                0,
+                4096,
+                PaintTable::default()
+            )
+            .is_err()
+        );
     }
 }

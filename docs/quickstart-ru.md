@@ -7,6 +7,9 @@
 | Команда | Что попробовать |
 | --- | --- |
 | `cargo run -p zest-gallery --locked` | Откройте **Colors**, измените цвет заката и нажмите **Source**, чтобы посмотреть код этой страницы. |
+| `cargo run -p zest-gallery --locked -- --page menus` | Откройте [многоуровневое меню](menus.png) и измените рисунок через верхнюю строку или боковой список. |
+| `cargo run -p zest-gallery --locked -- --page gradients` | Настройте [градиент](gradients.png) и нажмите **Copy Rust**, чтобы скопировать код заливки. |
+| `cargo run -p zest-gallery --locked -- --page layers --samples 4` | Откройте [редактор слоёв](layers.png), выберите **Boats** и уменьшите непрозрачность парусников. |
 | `cargo run -p zest-gallery --example studio --features studio --locked` | В **Editions** измените ячейку, в **Source** проверьте автодополнение, в **Appearance** настройте тему и сохраните её в JSON. |
 | `cargo run -p zest-workbench --locked` | Покрутите модель в **Viewport**, измените материал, перетащите вкладку к краю соседней панели. |
 | `cargo run -p zest-adaptive --locked` | Создайте запись в дневнике и измените ширину окна. При ширине меньше 780 логических пикселей список и карточка открываются по отдельности. |
@@ -18,6 +21,121 @@
 В любом окне стандартного хоста Zest нажмите **F12**, чтобы открыть
 [инспектор](devtools.md). Включите выбор мышью и щёлкните по виджету.
 Для проверки в браузере есть [пример WebGPU](../demos/webgpu).
+
+В [таблице замеров](../README.md#cpu-frame-benchmarks) можно сравнить Zest,
+GPUI, gpui-fast и dear-imgui-rs на пяти одинаковых сценах. Время подготовки
+кадра на CPU указано в микросекундах. [Методика и команды](../benchmarks/README.md)
+помогут повторить тест на своём компьютере.
+
+### Многоуровневые меню
+
+Откройте **Menus** по Ctrl+M. В верхней строке выберите **Design → Petals →
+Count → 8 petals**. В вертикальном меню выберите **Palette → Cool → Tide**.
+Команды также доступны по правому клику на рисунке.
+
+Используйте `ui.menu_bar` для горизонтальной строки, `ui.vertical_menu` для
+вертикального списка. Оба принимают одно и то же дерево `MenuItem`.
+Вложенные ветки также работают в `ui.menu_button` и `ui.context_menu`.
+
+```rust
+use zest::prelude::*;
+
+fn commands() -> [MenuItem<&'static str>; 2] {
+    [
+        MenuItem::submenu("Файл", [
+            MenuItem::submenu("Экспорт", [
+                MenuItem::new("PNG", "png"),
+                MenuItem::new("SVG", "svg"),
+            ]),
+            MenuItem::separator(),
+            MenuItem::new("Сохранить", "save").hint("Ctrl+S"),
+        ]),
+        MenuItem::new("Справка", "help"),
+    ]
+}
+
+fn menus(ui: &mut Ui<'_>) -> Option<&'static str> {
+    let top = ui.menu_bar(commands());
+    let side = ui.panel(Panel::column().width(200.), |ui| ui.vertical_menu(commands()));
+    top.or(side)
+}
+```
+
+Нажмите F10, чтобы перейти в верхнее меню. Переключайтесь стрелками
+влево и вправо. В [боковом меню](menus-vertical.png) используйте стрелки
+вверх и вниз. Enter или пробел открывает ветку либо выбирает команду.
+Стрелка вправо открывает следующий уровень. Escape возвращает на один
+уровень. На [узком экране](menus-touch.png) для возврата можно нажать
+на стрелку у названия родителя.
+`.checked(true)` показывает галочку. `.hint("Ctrl+S")` выводит подсказку,
+а само сочетание назначается через `Shortcut`.
+
+Если приложение рисует интерфейс в своём проходе wgpu, используйте
+[меню `zest-immediate`](reference.md#choosing-a-menu-api). Внутри
+`ui.menu_bar` и `ui.vertical_menu` можно вкладывать вызовы `ui.menu`
+и обрабатывать выбор через `ui.menu_item`.
+
+[Исходный код Gallery](../demos/gallery/src/menus.rs) и
+[проверка меню без окна](widgets.md#nested-menus).
+
+### Градиенты
+
+Редактор доступен в локальной версии библиотеки. В галерее нажмите **Ctrl+9**.
+Перетащите маркер или выберите его и коснитесь нового места на шкале.
+Щелчок с Shift добавляет точку с цветом под курсором. Клавиши Page Up и
+Page Down переключают точки, стрелки сдвигают их на 1%, а с Shift — на 10%.
+Отключите **Layers**, чтобы увидеть заливку без кругов поверх неё.
+
+Кнопка **Copy Rust** копирует объявление `let fill = …`. Чтобы применить
+заливку к панели, вставьте его в обработчик окна перед `ui.gradient_panel`.
+Например, так можно задать линейный градиент с тремя цветами.
+
+```rust
+use zest::prelude::*;
+
+fn preview(ui: &mut Ui<'_>) {
+    let fill = Gradient::angled(35_f32.to_radians(), [
+        (0., Color::rgb(0x2a166c)),
+        (0.4, Color::rgb(0x11d6d1)),
+        (1., Color::rgb(0xffec99)),
+    ]);
+    let panel = Panel::column().height(120.).radius(14.);
+    ui.gradient_panel(panel, &fill, |_| {});
+}
+```
+
+В [примере с GradientEditor](widgets.md#editing-gradients) показано, как
+добавить в своё приложение шкалу и редактор цвета выбранной точки.
+
+### Слои и прозрачность
+
+Нажмите **Ctrl+0** в галерее. Выберите **Scene** для всего пейзажа или
+**Sky**, **Peaks**, **Boats** для отдельной группы фигур. Измените
+непрозрачность, насыщенность, яркость и контраст. Переключатель
+**Original** показывает исходный вид, сохраняя ваши настройки. Кнопка
+**Copy Rust** копирует параметры выбранного слоя.
+
+Чтобы приглушить панель с текстом и кнопками, примените эффект к группе.
+Перекрывающиеся элементы сначала рисуются вместе. Затем Zest накладывает
+готовое изображение с указанной непрозрачностью.
+
+```rust
+use zest::prelude::*;
+
+fn preview(ui: &mut Ui<'_>) {
+    let layer = Layer::opacity(0.7).saturation(0.3);
+    let panel = Panel::column().padding(16.).background(Color::rgb(0x31498a));
+    ui.layer_panel(panel, layer, |ui| {
+        ui.add(Label::new("Предпросмотр").color(Color::WHITE));
+    });
+}
+```
+
+Для существующего виджета используйте `ui.set_layer(&response.id, layer)`.
+Внутри холста доступны `p.with_layer(layer, |p| …)` и
+`p.with_opacity(0.5, |p| …)`. Непрозрачность задаётся от 0 до 1. Даже при
+нуле виджеты сохраняют место, фокус и обработку ввода. Чтобы отключить
+управление, оберните их в `ui.enabled(false, |ui| …)`.
 
 ### Системное оформление
 
@@ -59,7 +177,7 @@ cargo build --release --locked -p zest-gallery -p zest-workbench -p zest-adaptiv
 [`zest-ui` с crates.io](https://crates.io/crates/zest-ui).
 
 ```toml
-zest = { package = "zest-ui", version = "0.2.0", features = ["desktop"] }
+zest = { package = "zest-ui", version = "0.3.0", features = ["desktop"] }
 ```
 
 Для разработки с локальной копией репозитория рядом с `hello-zest`
@@ -141,6 +259,18 @@ fn greeting() -> Result<(), zest::widgets::testing::TestError> {
 `FrameRenderer::bundle` и выполните полученный `RenderBundle` в своём
 проходе отрисовки. Пример есть в [руководстве по интеграции](widgets.md#embed-in-a-wgpu-application)
 и [проверке на GPU](../demos/gallery/src/gpu_checks.rs).
+
+Если текстура внутри слоя меняется каждый кадр, один раз вызовите
+`FrameRenderer::prepare_bundle`. Затем в каждом кадре вызовите
+`prepared.encode(&mut encoder)` после обновления текстуры, до открытия
+основного прохода. Внутри прохода выполните возвращённый пакет команд
+через `pass.execute_bundles([bundle])`. В варианте с `FrameRenderer::bundle`
+содержимое слоёв фиксируется при записи.
+
+Во встраиваемом модуле `zest-immediate` методы `with_layer` и
+`with_opacity` есть у `Ui` и `DrawListMut`. Эффект действует на команды
+выбранного списка. Для обновляемых текстур в составе группы доступен
+`WgpuRenderer::prepare_draw_data`.
 
 Шейдеры интерфейса находятся в [модулях WESL](../crates/zest-gpu/src/shaders).
 Связанные модули собираются в WGSL в каталоге Cargo `OUT_DIR`. Для

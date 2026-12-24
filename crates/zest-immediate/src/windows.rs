@@ -192,6 +192,12 @@ impl<'a> Window<'a> {
             .unwrap_or_default();
         let appearing = old.seen == 0 || old.seen != ui.frame_count().wrapping_sub(1);
         let mut panel = self.layout(id, old, appearing)?;
+        if panel.layer >= 4 {
+            let mut draw = ui.draw.borrow_mut();
+            if draw.layers.len() <= panel.layer {
+                draw.layers.resize_with(panel.layer + 1, Vec::new);
+            }
+        }
         self.interact(&mut panel);
         let a = panel.origin;
         let b = add(a, panel.size);
@@ -253,7 +259,7 @@ impl<'a> Window<'a> {
         let mut size = choose(self.size, old.size, [320., 220.]);
         let mut panel = Panel::root(size);
         if self.popup {
-            origin = s.popups.iter().find(|(k, _)| *k == id)?.1;
+            origin = s.popups.iter().find(|p| p.id == id)?.origin;
         }
         if self.child {
             origin = s.window().pos;
@@ -283,6 +289,9 @@ impl<'a> Window<'a> {
         };
         panel.layer = if self.tooltip {
             3
+        } else if self.popup && s.windows.iter().any(|w| w.popup) {
+            // Keep nested windows above later commands in their parent.
+            3 + s.windows.iter().filter(|w| w.popup).count()
         } else if self.popup || self.focus {
             2
         } else if self.child {

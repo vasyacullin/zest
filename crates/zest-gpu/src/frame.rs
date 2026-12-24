@@ -196,18 +196,26 @@ impl FrameRenderer {
         let commands = mapped(frame, &self.textures);
         self.gpu
             .inner
-            .render(commands, frame.display_list.rounded_clips(), frame.scale)
+            .render(commands, &frame.display_list, frame.scale)
     }
 
-    /// Build a reusable host layer without submitting commands. A transparent
-    /// theme background leaves the host scene visible. See [Renderer::bundle_list].
+    /// Build a reusable host layer. A transparent theme background leaves
+    /// the host scene visible. Offscreen effects resolve now, as in
+    /// [Renderer::bundle_list]. For live layer inputs use [Self::prepare_bundle].
     pub fn bundle(&mut self, frame: &Frame) -> Result<wgpu::RenderBundle, RenderError> {
+        let prepared = self.prepare_bundle(frame)?;
+        self.gpu.inner.snapshot(prepared)
+    }
+
+    /// Record the UI and all dependencies for submission by the host.
+    /// See [PreparedBundle::encode] for the required pass order.
+    pub fn prepare_bundle(&mut self, frame: &Frame) -> Result<PreparedBundle, RenderError> {
         let size = frame.layout.viewport().to_physical(frame.scale);
         self.sync(frame)?;
         let commands = mapped(frame, &self.textures);
-        self.gpu.inner.bundle(
+        self.gpu.inner.prepare_bundle(
             commands,
-            frame.display_list.rounded_clips(),
+            &frame.display_list,
             frame.scale,
             size.width.round() as u32,
             size.height.round() as u32,
@@ -221,7 +229,7 @@ impl FrameRenderer {
         let commands = mapped(frame, &self.textures);
         self.gpu.inner.capture(
             commands,
-            frame.display_list.rounded_clips(),
+            &frame.display_list,
             frame.scale,
             size.width.round() as u32,
             size.height.round() as u32,

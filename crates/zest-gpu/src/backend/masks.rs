@@ -1,5 +1,6 @@
-//! A single table for all draws, addressed by the absolute instance index.
-//! The ordinary pipeline has no storage bindings or mask lookups.
+//! The table starts with one clip head per instance, followed by mask links.
+//! Multi-stop gradients append their stops after the links during batching.
+//! The ordinary pipeline has no storage bindings or table lookups.
 use super::*;
 use std::collections::HashMap;
 
@@ -84,7 +85,7 @@ pub(super) fn encode(
 
 pub(super) struct Pipeline {
     pub pipeline: wgpu::RenderPipeline,
-    layout: wgpu::BindGroupLayout,
+    pub(super) layout: wgpu::BindGroupLayout,
 }
 
 pub(super) struct Slot {
@@ -97,7 +98,7 @@ impl Pipeline {
         let layout = gpu
             .device
             .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                label: Some("Zest mask layout"),
+                label: Some("Zest clip and gradient layout"),
                 entries: &[wgpu::BindGroupLayoutEntry {
                     binding: 0,
                     visibility: wgpu::ShaderStages::FRAGMENT,
@@ -115,13 +116,14 @@ impl Pipeline {
             gpu.samples,
             &gpu.image_layout,
             Some(&layout),
+            false,
         );
         Self { pipeline, layout }
     }
 
     pub(super) fn bind(&self, device: &wgpu::Device, buffer: &wgpu::Buffer) -> wgpu::BindGroup {
         device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("Zest masks"),
+            label: Some("Zest clips and gradients"),
             layout: &self.layout,
             entries: &[wgpu::BindGroupEntry {
                 binding: 0,
@@ -140,7 +142,7 @@ impl Pipeline {
         let size = bytes.len() as u64;
         if slot.as_ref().is_none_or(|s| s.buffer.size() < size) {
             let buffer = device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("Zest frame masks"),
+                label: Some("Zest frame clips and gradients"),
                 size: size.next_power_of_two().min(limit(&device.limits())),
                 usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,

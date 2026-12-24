@@ -3,19 +3,24 @@
 //! Cropping a shape preserves the original corners and stroke.
 mod cache;
 mod gradient;
+mod layer;
 #[cfg(feature = "paths")]
 pub mod path;
 mod shadow;
 mod shape;
 mod triangle;
 pub use cache::DisplayListCache;
-pub use gradient::{GradientDirection, LinearGradient, SrgbGradient};
+pub use gradient::{
+    Gradient, GradientDirection, GradientKind, GradientSpread, GradientStop, LinearGradient,
+    SrgbGradient,
+};
+pub use layer::Layer;
 pub use shadow::Shadow;
 pub use shape::{Line, RoundedRect};
 use std::fmt;
 pub use triangle::Triangle;
 pub use zest_core::geometry::RoundedClip;
-use zest_core::geometry::{Affine, Logical, Rect};
+use zest_core::geometry::{Affine, Logical, Point, Rect};
 use zest_core::resource::ResourceId;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -66,6 +71,14 @@ impl Image {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Primitive {
+    /// Composite the next `count` commands as one isolated [Layer].
+    /// The count includes nested layer markers and transform changes.
+    /// A mask surrounding the layer applies to this command only. Inner
+    /// masks are encoded on the child commands in their own ranges.
+    Layer {
+        layer: Layer,
+        count: usize,
+    },
     Backdrop {
         bounds: Rect<Logical>,
         visible: Rect<Logical>,
@@ -88,6 +101,21 @@ pub enum Primitive {
     Gradient {
         gradient: LinearGradient,
         visible: Rect<Logical>,
+    },
+    /// A multi-stop fill. The index belongs to [DisplayList::gradients] in
+    /// this snapshot. The gradient is positioned relative to the full bounds.
+    GradientFill {
+        bounds: Rect<Logical>,
+        visible: Rect<Logical>,
+        radius: f32,
+        gradient: usize,
+    },
+    /// Clipped triangle with a common gradient coordinate system across
+    /// the entire mesh. `bounds` positions the fill and does not crop it.
+    GradientTriangle {
+        points: [Point<Logical>; 3],
+        bounds: Rect<Logical>,
+        gradient: usize,
     },
     SrgbGradient {
         gradient: SrgbGradient,
@@ -145,6 +173,8 @@ pub enum PaintError {
     InvalidClip,
     InvalidUv,
     InvalidStroke,
+    InvalidGradient,
+    InvalidLayer,
     #[cfg(feature = "paths")]
     InvalidPath,
 }
@@ -156,6 +186,8 @@ impl fmt::Display for PaintError {
             Self::InvalidClip => "clip coordinates and edges must be finite",
             Self::InvalidUv => "UV bounds must be finite, nonempty and within [0, 1]",
             Self::InvalidStroke => "invalid corner radius, blur radius or stroke width",
+            Self::InvalidGradient => "invalid gradient geometry or stop positions",
+            Self::InvalidLayer => "layer opacity must be in [0, 1] and filter factors in [0, 16]",
             #[cfg(feature = "paths")]
             Self::InvalidPath => "invalid vector path, transform or tessellation parameters",
         })
@@ -174,6 +206,18 @@ fn finite_rect(rect: Rect<Logical>) -> bool {
     ]
     .iter()
     .all(|n| n.is_finite())
+}
+
+fn validate_mask(mask: &RoundedClip) -> Result<(), PaintError> {
+    if !finite_rect(mask.bounds)
+        || (mask.transform != Affine::IDENTITY && mask.transform.inverse().is_none())
+    {
+        return Err(PaintError::InvalidClip);
+    }
+    if !mask.radius.is_finite() || mask.radius < 0.0 {
+        return Err(PaintError::InvalidStroke);
+    }
+    Ok(())
 }
 
 /// One rounded mask over a contiguous range of painter-order primitives.
@@ -201,6 +245,7 @@ pub struct RoundedClipSpan {
 pub struct DisplayList {
     quads: Vec<Quad>,
     images: Vec<Image>,
+    gradients: Vec<Gradient>,
     shapes: Vec<Primitive>,
     order: Vec<Command>,
     masks: Vec<RoundedClipSpan>,
@@ -227,6 +272,12 @@ impl DisplayList {
     pub fn images(&self) -> &[Image] {
         &self.images
     }
+    /// Multi-stop fills in paint order, indexed by [Primitive::GradientFill]
+    /// and [Primitive::GradientTriangle]. One mesh shares a single entry.
+    /// Cloned snapshots share the immutable color stops.
+    pub fn gradients(&self) -> &[Gradient] {
+        &self.gradients
+    }
     pub fn len(&self) -> usize {
         self.order.len()
     }
@@ -239,8 +290,35 @@ impl DisplayList {
     pub fn rounded_clips(&self) -> &[RoundedClipSpan] {
         &self.masks
     }
+    // Keep the parent's antialiased coverage on the resolved layer. Masking
+    // each child would compound the opacity where their edges overlap.
+    fn push_mask(&mut self, mut start: usize, clip: RoundedClip) {
+        let mut index = start;
+        while index < self.len() {
+            if let Command::Shape(i) = self.order[index]
+                && let Primitive::Layer { count, .. } = self.shapes[i]
+            {
+                self.masks.push(RoundedClipSpan {
+                    clip,
+                    range: start..index + 1,
+                });
+                start = index + 1 + count;
+                index = start;
+            } else {
+                index += 1;
+            }
+        }
+        if start < self.len() {
+            self.masks.push(RoundedClipSpan {
+                clip,
+                range: start..self.len(),
+            });
+        }
+    }
     /// All primitives in painter order. Renderers must also apply
-    /// [`Self::rounded_clips`]. `quads()` only includes plain quads.
+    /// [`Self::rounded_clips`] and resolve [`Self::gradients`] from this list.
+    /// [Primitive::Layer] encloses a contiguous group of commands.
+    /// `quads()` only includes plain quads.
     pub fn primitives(
         &self,
     ) -> impl ExactSizeIterator<Item = Primitive> + DoubleEndedIterator + '_ {
@@ -326,8 +404,9 @@ impl Painter<'_> {
             return Ok(());
         }
         self.transform = matrix;
-        self.list.order.push(Command::Shape(self.list.shapes.len()));
-        self.list.shapes.push(Primitive::Transform(matrix));
+        if !matches!(self.clip, Clip::Empty) {
+            self.push_shape(Primitive::Transform(matrix));
+        }
         Ok(())
     }
     pub fn quad(&mut self, mut quad: Quad) -> Result<(), PaintError> {
@@ -436,6 +515,25 @@ impl Painter<'_> {
         self.clip_scope(bounds, None, masks, build)
     }
 
+    /// Apply window-space masks to a group whose children may use different
+    /// transforms. Leaves the current CPU clipping rectangle unchanged.
+    /// Outside a layer these masks cover its composite exactly once.
+    pub fn with_screen_masks<R>(
+        &mut self,
+        masks: &[RoundedClip],
+        build: impl FnOnce(&mut Painter<'_>) -> Result<R, PaintError>,
+    ) -> Result<R, PaintError> {
+        for mask in masks {
+            validate_mask(mask)?;
+        }
+        let start = self.list.len();
+        let result = self.scope(self.clip, None, build)?;
+        for &mask in masks.iter().rev() {
+            self.list.push_mask(start, mask);
+        }
+        Ok(result)
+    }
+
     /// Paint local geometry with the exact ancestor clips of a transformed
     /// layout box. `bounds` is local and `screen` and `masks` are in window space.
     pub fn with_screen_clips<R>(
@@ -479,14 +577,7 @@ impl Painter<'_> {
             }
         };
         for mask in masks {
-            if !finite_rect(mask.bounds)
-                || (mask.transform != Affine::IDENTITY && mask.transform.inverse().is_none())
-            {
-                return Err(PaintError::InvalidClip);
-            }
-            if !mask.radius.is_finite() || mask.radius < 0.0 {
-                return Err(PaintError::InvalidStroke);
-            }
+            validate_mask(mask)?;
             if screen.is_none()
                 && let Clip::Bounds(b) = clip
             {
@@ -495,30 +586,9 @@ impl Painter<'_> {
                     .map_or(Clip::Empty, Clip::Bounds);
             }
         }
-        let start = (
-            self.list.quads.len(),
-            self.list.images.len(),
-            self.list.order.len(),
-            self.list.shapes.len(),
-            self.list.masks.len(),
-        );
-        let mut child = Painter {
-            list: self.list,
-            clip,
-            transform: self.transform,
-        };
-        let result = build(&mut child);
-        if result.is_ok() && child.transform != self.transform {
-            child.set_transform(self.transform)?;
-        }
-        if result.is_err() {
-            self.list.quads.truncate(start.0);
-            self.list.images.truncate(start.1);
-            self.list.order.truncate(start.2);
-            self.list.shapes.truncate(start.3);
-            self.list.masks.truncate(start.4);
-        } else if start.2 < self.list.order.len() {
-            let end = self.list.order.len();
+        let start = self.list.len();
+        let result = self.scope(clip, None, build)?;
+        if start < self.list.len() {
             for &mask in masks
                 .iter()
                 .rev()
@@ -529,19 +599,13 @@ impl Painter<'_> {
                 } else {
                     mask
                 };
-                self.list.masks.push(RoundedClipSpan {
-                    clip,
-                    range: start.2..end,
-                });
+                self.list.push_mask(start, clip);
             }
             if let Some(screen) = screen {
-                self.list.masks.push(RoundedClipSpan {
-                    clip: RoundedClip::new(screen, 0.),
-                    range: start.2..end,
-                });
+                self.list.push_mask(start, RoundedClip::new(screen, 0.));
             }
         }
-        result
+        Ok(result)
     }
 }
 
@@ -640,6 +704,128 @@ mod tests {
             bounds: Rect::from_xywh(x, 0.0, 20.0, 20.0),
             color: [1.0, 0.0, 0.0, 1.0],
         }
+    }
+
+    #[test]
+    fn layer_ranges_include_nested_commands_and_restore_transforms() {
+        let shift = Affine::translation(3., 2.);
+        let list = DisplayList::build(|p| {
+            p.quad(quad(0.))?;
+            p.with_opacity(0.4, |p| {
+                p.set_transform(shift)?;
+                p.with_layer(Layer::default().saturation(0.), |p| p.image(image()))?;
+                p.quad(quad(4.))
+            })?;
+            p.set_transform(Affine::IDENTITY)?;
+            p.quad(quad(8.))
+        })
+        .unwrap();
+        let commands = list.primitives().collect::<Vec<_>>();
+        assert!(matches!(commands.as_slice(), [
+            Primitive::Quad(_),
+            Primitive::Layer { count: 5, .. },
+            Primitive::Transform(start),
+            Primitive::Layer { count: 1, .. },
+            Primitive::Image(_),
+            Primitive::Quad(_),
+            Primitive::Transform(end),
+            Primitive::Quad(_)
+        ] if *start == shift && *end == Affine::IDENTITY));
+        let copy = list.try_map_images::<()>(Ok).unwrap();
+        assert_eq!(list, copy);
+    }
+
+    #[test]
+    fn invalid_and_invisible_layers_validate_without_leaking_commands() {
+        let list = DisplayList::build(|p| {
+            for invalid in [
+                Layer::opacity(1.01),
+                Layer::opacity(f32::NAN),
+                Layer::default().saturation(-0.1),
+                Layer::default().contrast(f32::INFINITY),
+                Layer::opacity(0.).brightness(16.01),
+            ] {
+                assert_eq!(
+                    p.with_layer(invalid, |_| panic!()),
+                    Err::<(), _>(PaintError::InvalidLayer)
+                );
+            }
+            let mut bad = quad(0.);
+            bad.color[0] = f32::NAN;
+            assert_eq!(
+                p.with_opacity(0., |p| p.quad(bad)),
+                Err(PaintError::InvalidColor)
+            );
+            let value = p.with_opacity(0., |p| {
+                p.set_transform(Affine::translation(1., 0.))?;
+                p.with_opacity(0.5, |p| p.image(image()))?;
+                Ok(42)
+            })?;
+            assert_eq!(value, 42);
+            p.with_opacity(0.1, |p| p.set_transform(Affine::translation(1., 2.)))?;
+            p.with_opacity(1., |p| p.quad(quad(8.)))
+        })
+        .unwrap();
+        assert_eq!(
+            list.primitives().collect::<Vec<_>>(),
+            [Primitive::Quad(quad(8.))]
+        );
+        assert!(list.images().is_empty());
+    }
+
+    #[test]
+    fn caught_failures_discard_layers_masks_images_and_gradients() {
+        let b = quad(0.).bounds;
+        let gradient = Gradient::linear([0., 0.], [1., 0.], [(0., [1.; 4]), (1., [0.; 4])]);
+        let list = DisplayList::build(|p| {
+            let draw = |p: &mut Painter<'_>| {
+                p.with_rounded_clip(b, 5., |p| {
+                    p.quad(quad(0.))?;
+                    p.image(image())?;
+                    p.fill_gradient(b, 0., &gradient)
+                })
+            };
+            let failure = p.with_opacity(0.2, |p| {
+                draw(p)?;
+                Err::<(), _>(PaintError::InvalidStroke)
+            });
+            assert_eq!(failure, Err(PaintError::InvalidStroke));
+            let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                p.with_opacity(0.5, |p| -> Result<(), PaintError> {
+                    draw(p)?;
+                    panic!("application scope")
+                })
+            }));
+            assert!(caught.is_err());
+            p.quad(quad(4.))
+        })
+        .unwrap();
+        assert_eq!(list, DisplayList::build(|p| p.quad(quad(4.))).unwrap());
+    }
+
+    #[test]
+    fn external_masks_cover_the_composite_once_and_skip_the_children() {
+        let b = quad(0.).bounds;
+        let list = DisplayList::build(|p| {
+            p.with_rounded_clip(b, 8., |p| {
+                p.quad(quad(0.))?;
+                p.with_opacity(0.5, |p| {
+                    p.with_rounded_clip(b, 2., |p| {
+                        p.quad(quad(0.))?;
+                        p.quad(quad(4.))
+                    })
+                })?;
+                p.quad(quad(6.))
+            })
+        })
+        .unwrap();
+        assert_eq!(
+            list.rounded_clips()
+                .iter()
+                .map(|mask| { (mask.clip.radius, mask.range.clone()) })
+                .collect::<Vec<_>>(),
+            [(2., 2..4), (8., 0..2), (8., 4..5)]
+        );
     }
 
     #[test]

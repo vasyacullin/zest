@@ -386,6 +386,7 @@ impl Context {
             dropped_files: std::mem::take(&mut self.input.dropped_files),
             shortcuts: std::mem::take(&mut self.input.shortcuts),
             press: self.input.press.take(),
+            menu_release: self.input.menu_release.take(),
             blurred: self.input.blurred,
             input: std::mem::take(&mut self.input.pending),
             escape: std::mem::take(&mut self.input.escape),
@@ -398,6 +399,7 @@ impl Context {
             hovered_files: &self.input.hovered_files,
             captured: self.input.captured(),
             held_arrows: &self.input.held_arrows,
+            pointer: self.input.pointer,
             popup: self.popup.as_ref(),
             wake: &self.wake,
             scene: &self.scene,
@@ -477,14 +479,9 @@ impl Context {
         let mut layout = self.layout_nodes(frame.viewport, &build.nodes, &mut stats)?;
         if let Some(popup) = &self.popup
             && let Some(anchor) = layout.bounds(&popup.owner)
+            && popup.reposition(anchor, content, &mut build)
         {
-            let node = build.nodes.get_mut(&popup.panel).unwrap();
-            let mut style = popup.panel_style(anchor, content, node.theme);
-            style.scroll_offset = node.style.scroll_offset;
-            if style != node.style {
-                node.style = style;
-                layout = self.layout_nodes(frame.viewport, &build.nodes, &mut stats)?;
-            }
+            layout = self.layout_nodes(frame.viewport, &build.nodes, &mut stats)?;
         }
         if std::mem::take(&mut self.input.reveal)
             && let Some(id) = self.scene.focused()

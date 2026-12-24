@@ -93,21 +93,28 @@ impl Line {
 }
 
 impl Painter<'_> {
+    pub(super) fn visible_bounds(&self, bounds: Rect<Logical>) -> Option<Rect<Logical>> {
+        match self.clip {
+            Clip::Empty => None,
+            Clip::Bounds(clip) => bounds.intersection(&clip),
+            Clip::Unbounded => Some(bounds),
+        }
+    }
+
     pub(super) fn shape(
         &mut self,
         bounds: Rect<Logical>,
         make: impl FnOnce(Rect<Logical>) -> Primitive,
     ) {
-        let visible = match self.clip {
-            Clip::Empty => return,
-            Clip::Bounds(clip) => match bounds.intersection(&clip) {
-                Some(visible) => visible,
-                None => return,
-            },
-            Clip::Unbounded => bounds,
+        let Some(visible) = self.visible_bounds(bounds) else {
+            return;
         };
+        self.push_shape(make(visible));
+    }
+
+    pub(super) fn push_shape(&mut self, shape: Primitive) {
         self.list.order.push(Command::Shape(self.list.shapes.len()));
-        self.list.shapes.push(make(visible));
+        self.list.shapes.push(shape);
     }
 
     pub fn rounded_rect(&mut self, mut rect: RoundedRect) -> Result<(), PaintError> {

@@ -284,6 +284,15 @@ impl Io {
     pub fn want_text_input(&self) -> bool {
         self.editing || self.text.get()
     }
+    /// Редактор с собственным курсором запрашивает ввод на каждом кадре в фокусе.
+    /// Запрос включает IME и виден обработчикам сочетаний клавиш до следующего кадра.
+    pub fn request_text_input(&self) {
+        self.text.set(true);
+    }
+    /// Учитывает повторы клавиш и текст, поступивший от IME без нажатия.
+    pub fn has_keyboard_input(&self) -> bool {
+        !self.repeated.is_empty() || !self.chars.is_empty()
+    }
     pub fn want_capture_mouse(&self) -> bool {
         self.capture.get()
     }
@@ -338,16 +347,33 @@ impl Io {
             self.last = Some((b, Instant::now(), self.mouse));
         }
     }
+    /// Передать кнопку мыши из собственного цикла событий вместо winit.
+    pub fn add_mouse_button_event(&mut self, button: MouseButton, down: bool) {
+        self.button(button, down);
+    }
+    /// Передать физическую клавишу из собственного цикла событий. Повторное
+    /// нажатие удерживаемой клавиши учитывается как автоповтор.
+    pub fn add_key_event(&mut self, key: Key, down: bool) {
+        let code = key.code();
+        self.key_state(code, down, self.keys.contains(&code));
+    }
+    fn key_state(&mut self, code: KeyCode, down: bool, repeat: bool) {
+        if !down {
+            self.keys.remove(&code);
+            return;
+        }
+        self.keys.insert(code);
+        self.repeated.insert(code);
+        if !repeat {
+            self.typed.insert(code);
+        }
+    }
     fn key(&mut self, event: &winit::event::KeyEvent) {
         if let PhysicalKey::Code(code) = event.physical_key {
-            if !event.state.is_pressed() {
-                self.keys.remove(&code);
+            let down = event.state.is_pressed();
+            self.key_state(code, down, event.repeat);
+            if !down {
                 return;
-            }
-            self.keys.insert(code);
-            self.repeated.insert(code);
-            if !event.repeat {
-                self.typed.insert(code);
             }
         }
         if let Some(text) = &event.text

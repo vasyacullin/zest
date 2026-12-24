@@ -4,21 +4,64 @@ use crate::{text::Run, ui::Visual, *};
 use zest_core::semantics::{SemanticProperties, SemanticRole, SemanticValue};
 use zest_paint::Shadow;
 
+mod cascade;
+
 /// A menu entry carrying an application action. Labels and enabled state
 /// are checked again before an action is returned to the caller.
+#[derive(Clone, Debug, PartialEq, Eq)]
 #[must_use]
 pub struct MenuItem<A> {
     entry: Entry,
-    action: A,
+    command: Command<A>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Command<A> {
+    Action(A),
+    Submenu(Vec<MenuItem<A>>),
+    Separator,
 }
 
 impl<A> MenuItem<A> {
     pub fn new(label: impl Into<String>, action: A) -> Self {
         Self {
             entry: Entry::new(label.into()),
-            action,
+            command: Command::Action(action),
         }
     }
+
+    /// A branch of the same menu. Empty branches and branches without any
+    /// available commands are disabled automatically.
+    pub fn submenu(label: impl Into<String>, items: impl IntoIterator<Item = Self>) -> Self {
+        Self {
+            entry: Entry::new(label.into()),
+            command: Command::Submenu(items.into_iter().collect()),
+        }
+    }
+
+    /// A visual divider that never receives focus or invokes a command.
+    pub fn separator() -> Self {
+        Self {
+            entry: Entry::new(String::new()),
+            command: Command::Separator,
+        }
+    }
+
+    /// Display a check mark on a leaf command. The application owns the value.
+    pub fn checked(mut self, checked: bool) -> Self {
+        self.entry.checked = Some(checked);
+        self
+    }
+
+    fn available(&self) -> bool {
+        self.entry.enabled
+            && match &self.command {
+                Command::Action(_) => true,
+                Command::Submenu(children) => children.iter().any(Self::available),
+                Command::Separator => false,
+            }
+    }
+
     pub fn enabled(mut self, enabled: bool) -> Self {
         self.entry.enabled = enabled;
         self
@@ -36,12 +79,13 @@ impl<A> MenuItem<A> {
     }
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct Entry {
     label: String,
     key: Option<String>,
     hint: Option<String>,
     enabled: bool,
+    checked: Option<bool>,
 }
 
 impl Entry {
@@ -51,6 +95,7 @@ impl Entry {
             enabled: true,
             key: None,
             hint: None,
+            checked: None,
         }
     }
 }
@@ -60,6 +105,8 @@ enum Kind {
     Choice,
     Button,
     Context,
+    Horizontal,
+    Vertical,
 }
 
 #[derive(Clone, Copy)]
@@ -73,9 +120,6 @@ impl Anchor {
             owner.origin = at;
             owner.size.height = 0.;
         }
-        if self.kind != Kind::Choice {
-            owner.size.width = 248.;
-        }
         owner
     }
 }
@@ -83,13 +127,35 @@ impl Anchor {
 pub(crate) struct Popup {
     pub owner: WidgetId,
     pub panel: WidgetId,
-    items: Vec<(WidgetId, Entry)>,
+    body: PopupBody,
     anchor: Anchor,
 }
 
+enum PopupBody {
+    Choices(Vec<(WidgetId, Entry)>),
+    Actions(cascade::State),
+}
+
 impl Popup {
-    pub fn panel_style(&self, owner: Rect<Logical>, content: Rect<Logical>, theme: Theme) -> Style {
-        menu_panel(self.anchor.rect(owner), content, theme, self.items.len()).style
+    pub fn reposition(
+        &self,
+        owner: Rect<Logical>,
+        content: Rect<Logical>,
+        build: &mut crate::ui::Build,
+    ) -> bool {
+        match &self.body {
+            PopupBody::Actions(state) => state.reposition(self.anchor, owner, content, build),
+            PopupBody::Choices(items) => {
+                let node = build.nodes.get_mut(&self.panel).unwrap();
+                let mut style = menu_panel(owner, content, node.theme, items.len()).style;
+                style.scroll_offset = node.style.scroll_offset;
+                if style == node.style {
+                    return false;
+                }
+                node.style = style;
+                true
+            }
+        }
     }
 }
 
@@ -97,10 +163,17 @@ pub(crate) struct Menu {
     owner: WidgetId,
     anchor: Anchor,
     rect: Rect<Logical>,
-    items: Vec<Entry>,
-    selected: Option<usize>,
-    focus: Option<usize>,
     theme: Theme,
+    body: MenuBody,
+}
+
+enum MenuBody {
+    Choices {
+        items: Vec<Entry>,
+        selected: usize,
+        focus: Option<usize>,
+    },
+    Actions(cascade::Open),
 }
 
 pub(crate) struct Tip {
@@ -168,7 +241,7 @@ impl Widget for ComboBox<'_> {
         let count = self.options.len();
         let (open, picked) = if let Some(anchor) = ui.menu_anchor(&response, Kind::Choice) {
             let choices = self.options.iter().cloned().map(Entry::new).collect();
-            ui.options(&response, anchor, choices, Some(*self.index))
+            ui.options(&response, anchor, choices, *self.index)
         } else {
             (false, None)
         };
@@ -217,7 +290,7 @@ impl Ui<'_> {
         items: impl IntoIterator<Item = MenuItem<A>>,
     ) -> Option<A> {
         let items: Vec<_> = items.into_iter().collect();
-        let enabled = items.iter().any(|item| item.entry.enabled);
+        let enabled = items.iter().any(MenuItem::available);
         let name = name.into();
         self.push_id(crate::ui::call_site(), |ui| {
             ui.enabled(enabled, |ui| {
@@ -260,12 +333,7 @@ impl Ui<'_> {
         let Some(anchor) = self.menu_anchor(owner, kind) else {
             return (false, None);
         };
-        let (entries, actions): (Vec<_>, Vec<_>) = items
-            .into_iter()
-            .map(|item| (item.entry, item.action))
-            .unzip();
-        let (open, selected) = self.options(owner, anchor, entries, None);
-        (open, selected.and_then(|i| actions.into_iter().nth(i)))
+        self.open_actions(owner, anchor, items)
     }
 
     // Do not pull from a lazy action iterator on closed context menus.
@@ -297,7 +365,7 @@ impl Ui<'_> {
         owner: &Response,
         anchor: Anchor,
         items: Vec<Entry>,
-        selected: Option<usize>,
+        selected: usize,
     ) -> (bool, Option<usize>) {
         let last = self
             .previous
@@ -312,6 +380,9 @@ impl Ui<'_> {
         let mut picked = None;
         let mut focus = None;
         if let Some(popup) = last {
+            let PopupBody::Choices(options) = &popup.body else {
+                return (false, None);
+            };
             let panel = self
                 .previous
                 .layout
@@ -321,12 +392,12 @@ impl Ui<'_> {
                 .build
                 .press
                 .is_some_and(|p| !panel.is_some_and(|r| r.contains(p)))
-                || !popup.items.iter().map(|(_, entry)| entry).eq(&items)
+                || !options.iter().map(|(_, entry)| entry).eq(&items)
             {
                 open = false;
             }
             if open {
-                for (index, (id, entry)) in popup.items.iter().enumerate() {
+                for (index, (id, entry)) in options.iter().enumerate() {
                     let Some(input) = self.build.input.get(id).filter(|_| entry.enabled) else {
                         continue;
                     };
@@ -355,7 +426,7 @@ impl Ui<'_> {
                 }
             }
         } else if open {
-            focus = selected
+            focus = Some(selected)
                 .filter(|&i| items.get(i).is_some_and(|item| item.enabled))
                 .or_else(|| {
                     if owner.key_pressed(Key::Up) {
@@ -370,9 +441,11 @@ impl Ui<'_> {
                 owner: owner.id.clone(),
                 anchor,
                 rect,
-                items,
-                selected,
-                focus,
+                body: MenuBody::Choices {
+                    items,
+                    selected,
+                    focus,
+                },
                 theme: self.theme(),
             });
         }
@@ -408,86 +481,43 @@ impl Ui<'_> {
     }
 
     fn show_menu(&mut self, menu: Menu) {
-        let theme = self.theme();
-        let anchor = menu.anchor.rect(menu.rect);
-        let panel = menu_panel(anchor, self.content_rect(), theme, menu.items.len());
-        let choices = menu.anchor.kind == Kind::Choice;
-        let role = if choices {
-            SemanticRole::Group
-        } else {
-            SemanticRole::Menu
+        let MenuBody::Choices {
+            items,
+            selected,
+            focus,
+        } = menu.body
+        else {
+            return self.show_actions(menu);
         };
-        let key = if choices {
-            "choice-list"
-        } else {
-            "action-menu"
-        };
-        let (panel, items) = self.panel_node(key.to_owned(), panel, role, |ui, _| {
-            menu.items
-                .into_iter()
-                .enumerate()
-                .map(|(index, entry)| {
-                    let option = if choices {
-                        ui.add_keyed(
+        let panel = menu_panel(menu.rect, self.content_rect(), self.theme(), items.len());
+        let (panel, items) = self.panel_node(
+            "choice-list".into(),
+            panel,
+            None,
+            SemanticRole::Group,
+            |ui, _| {
+                items
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, entry)| {
+                        let option = ui.add_keyed(
                             index,
-                            Button::new(&entry.label).selected(Some(index) == menu.selected),
-                        )
-                    } else {
-                        ui.menu_item(index, &entry)
-                    };
-                    if menu.focus == Some(index) {
-                        ui.request_focus(&option.id);
-                    }
-                    (option.id, entry)
-                })
-                .collect()
-        });
+                            Button::new(&entry.label).selected(index == selected),
+                        );
+                        if focus == Some(index) {
+                            ui.request_focus(&option.id);
+                        }
+                        (option.id, entry)
+                    })
+                    .collect()
+            },
+        );
         self.build.popup = Some(Popup {
             owner: menu.owner,
             panel,
-            items,
+            body: PopupBody::Choices(items),
             anchor: menu.anchor,
         });
-    }
-
-    fn menu_item(&mut self, index: usize, item: &Entry) -> Response {
-        let mut props = SemanticProperties::default().named(&item.label);
-        if let Some(hint) = &item.hint {
-            props = props.described(hint);
-        }
-        let theme = self.theme();
-        let panel = Panel::row()
-            .height(theme.control_height)
-            .radius(theme.radius)
-            .padding_xy(12., 0.)
-            .gap(10.);
-        self.enabled(item.enabled, |ui| {
-            ui.region(index, panel, SemanticRole::MenuItem, props, |ui, _| {
-                let colors = theme.colors;
-                let color = if item.enabled {
-                    colors.text
-                } else {
-                    colors.muted
-                };
-                ui.add(
-                    Label::new(&item.label)
-                        .named("")
-                        .color(color)
-                        .ellipsize()
-                        .grow(),
-                );
-                if let Some(hint) = &item.hint {
-                    ui.add(
-                        Label::new(hint)
-                            .named("")
-                            .font(theme.caption)
-                            .color(colors.muted)
-                            .ellipsize(),
-                    );
-                }
-            })
-            .0
-        })
     }
 
     fn show_tip(&mut self, tip: Tip) {
@@ -553,7 +583,7 @@ pub(crate) fn menu_panel(
     } else {
         y0 - height - 4.0
     };
-    Panel::column()
+    menu_surface(theme, height < h || count > 7)
         .absolute(
             content.origin.x
                 + (anchor.origin.x - content.origin.x)
@@ -562,13 +592,17 @@ pub(crate) fn menu_panel(
         )
         .width(width as f32)
         .height(height as f32)
+}
+
+fn menu_surface(theme: Theme, overflow: bool) -> Panel {
+    Panel::column()
         .scroll()
         .radius(theme.radius)
         .shadow(Shadow::new(20., Color::BLACK.alpha(96).linear()).offset(0., 6.))
         .background(theme.colors.surface)
         .border(1.0, theme.colors.control)
         .edges(Edges {
-            right: if height < h || count > 7 { 14.0 } else { 6.0 },
+            right: if overflow { 14.0 } else { 6.0 },
             ..Edges::all(6.0)
         })
 }

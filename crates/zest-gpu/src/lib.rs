@@ -15,7 +15,7 @@ mod atlas;
 mod backend;
 #[cfg(feature = "shaders")]
 mod material;
-pub use backend::profiler::GpuTimings;
+pub use backend::{PreparedBundle, profiler::GpuTimings};
 #[cfg(feature = "shaders")]
 pub use material::Material;
 #[cfg(feature = "widgets")]
@@ -63,11 +63,20 @@ pub struct Capture {
 pub struct FrameStats {
     /// Instance count, including textured images and individual path triangles.
     pub quads: usize,
+    /// Draw calls across the output, isolated layers and blur prefixes.
     pub draw_calls: u32,
+    /// Number of visible isolated groups rendered to intermediate textures.
+    pub layer_count: usize,
+    /// Number of isolated groups using an existing offscreen texture slot.
+    pub layer_reuses: usize,
+    /// Resolved layer pixels in bytes, excluding blur and MSAA attachments.
+    pub layer_bytes: u64,
     /// Instance bytes for this render/capture; excludes separate image uploads.
     pub uploaded_bytes: u64,
-    /// Separate mask data for rounded and transformed clipping.
+    /// Clip indices and masks in the optional fragment storage buffer.
     pub clip_bytes: u64,
+    /// Stop counts and premultiplied colors in the same storage buffer.
+    pub gradient_bytes: u64,
     /// Capacity in bytes of the selected slot, retained until growth or drop.
     pub vertex_capacity: u64,
 }
@@ -224,7 +233,13 @@ impl Renderer {
     /// Record a reusable UI layer for a host-owned wgpu render pass. Use the
     /// same device, one color attachment of [Self::format] and [Self::sample_count],
     /// and no depth/stencil attachment. Width and height are physical pixels.
+    /// Use a viewport of this size at (0, 0) so pixel coordinates match the
+    /// layer's rounded clips, gradients and backdrop effects.
     /// The bundle keeps its own immutable instances and references to textures.
+    /// Resolving isolated groups and blur prefixes submits work to the queue
+    /// at recording time. Re-record after changing an input texture inside
+    /// one of those groups. Direct image draws still sample on each replay.
+    /// Use [Self::prepare_bundle_list] for live textures in every pass.
     /// Execute it with `pass.execute_bundles([&bundle])` after drawing the scene.
     pub fn bundle_list(
         &self,
@@ -233,13 +248,23 @@ impl Renderer {
         width: u32,
         height: u32,
     ) -> Result<wgpu::RenderBundle, RenderError> {
-        self.inner.bundle(
-            list.primitives(),
-            list.rounded_clips(),
-            scale,
-            width,
-            height,
-        )
+        self.inner
+            .snapshot(self.prepare_bundle_list(list, scale, width, height)?)
+    }
+
+    /// Record a reusable bundle including all layer and blur passes without
+    /// submitting them. Call [PreparedBundle::encode] on the host's command
+    /// encoder each frame before beginning the target render pass. Target
+    /// requirements are the same as for [Self::bundle_list].
+    pub fn prepare_bundle_list(
+        &self,
+        list: &DisplayList,
+        scale: ScaleFactor,
+        width: u32,
+        height: u32,
+    ) -> Result<PreparedBundle, RenderError> {
+        self.inner
+            .prepare_bundle(list.primitives(), list, scale, width, height)
     }
 
     /// Bind an existing same-device RGBA8, BGRA8 or RGBA16Float texture as a
@@ -312,8 +337,11 @@ impl Renderer {
     }
 
     pub fn render(&mut self, quad: Quad, scale: ScaleFactor) -> Result<RenderStatus, RenderError> {
-        self.inner
-            .render(std::iter::once(Primitive::Quad(quad)), &[], scale)
+        self.inner.render(
+            std::iter::once(Primitive::Quad(quad)),
+            &DisplayList::default(),
+            scale,
+        )
     }
 
     /// One instanced draw until the sampled texture changes. Solids and
@@ -323,8 +351,7 @@ impl Renderer {
         list: &DisplayList,
         scale: ScaleFactor,
     ) -> Result<RenderStatus, RenderError> {
-        self.inner
-            .render(list.primitives(), list.rounded_clips(), scale)
+        self.inner.render(list.primitives(), list, scale)
     }
 
     /// Includes pending presentation and drains retired images after completion.
@@ -351,7 +378,7 @@ impl Renderer {
     ) -> Result<Capture, RenderError> {
         self.inner.capture(
             std::iter::once(Primitive::Quad(quad)),
-            &[],
+            &DisplayList::default(),
             scale,
             width,
             height,
@@ -366,13 +393,8 @@ impl Renderer {
         width: u32,
         height: u32,
     ) -> Result<Capture, RenderError> {
-        self.inner.capture(
-            list.primitives(),
-            list.rounded_clips(),
-            scale,
-            width,
-            height,
-        )
+        self.inner
+            .capture(list.primitives(), list, scale, width, height)
     }
 
     /// Uploads top-to-bottom, straight-alpha sRGB RGBA8 pixels. Sampling is

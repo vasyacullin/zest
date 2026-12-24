@@ -38,6 +38,60 @@ fn scale() -> ScaleFactor {
 }
 
 #[test]
+fn menu_bar_exposes_branches_checkmarks_and_collapse_to_accesskit() {
+    let mut ctx = Context::new();
+    let mut bridge = Bridge::default();
+    let mut picked = Vec::new();
+    let mut draw = |ctx: &mut Context, bridge: &mut Bridge| {
+        ctx.frame(FrameInput::new(920., 420.), |ui| {
+            let checked = MenuItem::new("Grid", 1).checked(true);
+            let guides = MenuItem::submenu("Guides", [checked]);
+            if let Some(action) = ui.menu_bar([MenuItem::submenu("View", [guides])]) {
+                picked.push(action);
+            }
+        })
+        .unwrap();
+        bridge.update(ctx, scale(), "Editor")
+    };
+    let mut tree = Consumer::new(draw(&mut ctx, &mut bridge), true);
+    let mut changes = Changes::default();
+    assert!(
+        bridge
+            .published
+            .values()
+            .any(|(_, node)| node.role() == Role::MenuBar)
+    );
+    for name in ["View", "Guides"] {
+        let item = id(&bridge, &ctx, name);
+        let node = &bridge.published[&item].1;
+        assert_eq!(node.is_expanded(), Some(false));
+        assert_eq!(node.has_popup(), Some(accesskit::HasPopup::Menu));
+        assert!(bridge.request(&mut ctx, request(item, Action::Expand, None)));
+        tree.update_and_process_changes(draw(&mut ctx, &mut bridge), &mut changes);
+    }
+    let guides = id(&bridge, &ctx, "Guides");
+    let check = id(&bridge, &ctx, "Grid");
+    assert_eq!(bridge.published[&guides].1.is_expanded(), Some(true));
+    assert_eq!(bridge.published[&check].1.role(), Role::MenuItemCheckBox);
+    assert_eq!(
+        bridge.published[&check].1.toggled(),
+        Some(accesskit::Toggled::True)
+    );
+    assert!(bridge.request(&mut ctx, request(guides, Action::Collapse, None)));
+    tree.update_and_process_changes(draw(&mut ctx, &mut bridge), &mut changes);
+    assert!(!bridge.published.contains_key(&check));
+    assert_eq!(bridge.published[&guides].1.is_expanded(), Some(false));
+    assert!(!bridge.request(&mut ctx, request(check, Action::Click, None)));
+    assert!(bridge.request(&mut ctx, request(guides, Action::Expand, None)));
+    tree.update_and_process_changes(draw(&mut ctx, &mut bridge), &mut changes);
+    let check = id(&bridge, &ctx, "Grid");
+    assert!(bridge.request(&mut ctx, request(check, Action::Click, None)));
+    tree.update_and_process_changes(draw(&mut ctx, &mut bridge), &mut changes);
+    assert_eq!(picked, [1]);
+    assert!(ctx.scene().modal_root().is_none());
+}
+
+#[test]
 fn context_and_action_menus_share_the_live_accessibility_tree() {
     let mut ctx = Context::new();
     let mut bridge = Bridge::default();

@@ -1,4 +1,6 @@
-use super::{Clip, Command, PaintError, Painter, Primitive, validate_color};
+use super::{
+    Clip, Gradient, PaintError, Painter, Primitive, gradient::validate_box, validate_color,
+};
 use zest_core::geometry::{Logical, Point, Rect};
 
 type P = Point<Logical>;
@@ -29,27 +31,108 @@ fn area([a, b, c]: [P; 3]) -> f64 {
     (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum TriangleFill<'a> {
+    Solid([f32; 4]),
+    Gradient(Rect<Logical>, &'a Gradient),
+}
+
 impl Painter<'_> {
     pub fn triangle(&mut self, triangle: Triangle) -> Result<(), PaintError> {
-        triangle.validate()?;
-        if triangle.color[3] == 0.0 || area(triangle.points) == 0.0 {
-            return Ok(());
-        }
-        match self.clip {
-            Clip::Empty => {}
-            Clip::Unbounded => self.emit_triangle(triangle),
-            Clip::Bounds(clip) => {
-                clip_triangle(triangle.points, clip, |points| {
-                    self.emit_triangle(Triangle::new(points, triangle.color));
-                });
-            }
-        }
-        Ok(())
+        self.fill_triangles([triangle.points], triangle.color)
     }
 
-    fn emit_triangle(&mut self, triangle: Triangle) {
-        self.list.order.push(Command::Shape(self.list.shapes.len()));
-        self.list.shapes.push(Primitive::Triangle(triangle));
+    /// Draw a triangle list with a single linear RGBA color. A nonfinite
+    /// vertex or area discards the complete list. Degenerate faces are skipped.
+    pub fn fill_triangles(
+        &mut self,
+        triangles: impl IntoIterator<Item = [Point<Logical>; 3]>,
+        color: [f32; 4],
+    ) -> Result<(), PaintError> {
+        self.scope(self.clip, None, |p| {
+            p.triangles(triangles, TriangleFill::Solid(color))
+        })
+    }
+
+    /// Position a fill in logical coordinates independently of the triangle.
+    /// Pass the same bounds to adjacent triangles to keep the colors aligned.
+    pub fn triangle_gradient(
+        &mut self,
+        points: [Point<Logical>; 3],
+        bounds: Rect<Logical>,
+        gradient: &Gradient,
+    ) -> Result<(), PaintError> {
+        self.fill_triangles_gradient([points], bounds, gradient)
+    }
+
+    /// Draw adjacent triangles with one shared gradient and coordinate frame.
+    /// The iterator is consumed once. Clipping and triangulation preserve the
+    /// fill across edges, and an invalid face rolls back the whole call.
+    pub fn fill_triangles_gradient(
+        &mut self,
+        triangles: impl IntoIterator<Item = [Point<Logical>; 3]>,
+        bounds: Rect<Logical>,
+        gradient: &Gradient,
+    ) -> Result<(), PaintError> {
+        self.scope(self.clip, None, |p| {
+            p.triangles(triangles, TriangleFill::Gradient(bounds, gradient))
+        })
+    }
+
+    /// Validate the fill once and add one ramp only if geometry survives
+    /// clipping. A late overflow rolls back the complete mesh.
+    pub(super) fn triangles(
+        &mut self,
+        triangles: impl IntoIterator<Item = [P; 3]>,
+        fill: TriangleFill<'_>,
+    ) -> Result<(), PaintError> {
+        let visible = match fill {
+            TriangleFill::Solid(color) => {
+                validate_color(color)?;
+                color[3] != 0.
+            }
+            TriangleFill::Gradient(bounds, gradient) => {
+                validate_box(bounds, 0.)?;
+                gradient.validate()?;
+                gradient.stops().iter().any(|s| s.color[3] != 0.)
+            }
+        };
+        let shapes = self.list.shapes.len();
+        let order = self.list.order.len();
+        let gradient = self.list.gradients.len();
+        for points in triangles {
+            let signed_area = area(points);
+            if !signed_area.is_finite() {
+                self.list.shapes.truncate(shapes);
+                self.list.order.truncate(order);
+                return Err(PaintError::InvalidBounds);
+            }
+            if !visible || signed_area == 0. {
+                continue;
+            }
+            let clip = self.clip;
+            let mut emit = |points| {
+                self.push_shape(match fill {
+                    TriangleFill::Solid(color) => Primitive::Triangle(Triangle::new(points, color)),
+                    TriangleFill::Gradient(bounds, _) => Primitive::GradientTriangle {
+                        points,
+                        bounds,
+                        gradient,
+                    },
+                });
+            };
+            match clip {
+                Clip::Empty => {}
+                Clip::Unbounded => emit(points),
+                Clip::Bounds(bounds) => clip_triangle(points, bounds, emit),
+            }
+        }
+        if self.list.shapes.len() != shapes
+            && let TriangleFill::Gradient(_, fill) = fill
+        {
+            self.list.gradients.push(fill.clone());
+        }
+        Ok(())
     }
 }
 
@@ -158,6 +241,36 @@ mod tests {
         }
         assert_eq!(covered, 4.);
         assert_eq!(list.len(), 2);
+    }
+
+    #[test]
+    fn triangle_lists_share_one_ramp_and_reject_a_late_invalid_vertex_atomically() {
+        let a = P::new(2., 1.);
+        let b = P::new(12., 1.);
+        let c = P::new(12., 9.);
+        let d = P::new(2., 9.);
+        let bounds = Rect::from_xywh(2., 1., 10., 8.);
+        let fill = Gradient::angled(0., [(0., [1.; 4]), (1., [0.; 4])]);
+        let bad = [[a, b, c], [a, c, P::new(f64::NAN, 0.)]];
+        let list = DisplayList::build(|p| {
+            p.fill_triangles_gradient([[a, b, c], [c, d, a]], bounds, &fill)?;
+            assert_eq!(
+                p.fill_triangles(bad, [1.; 4]),
+                Err(PaintError::InvalidBounds)
+            );
+            assert_eq!(
+                p.fill_triangles_gradient(bad, bounds, &fill),
+                Err(PaintError::InvalidBounds)
+            );
+            p.fill_triangles_gradient([[a, b, b]], bounds, &fill)
+        })
+        .unwrap();
+        assert_eq!(list.len(), 2);
+        assert_eq!(list.gradients(), &[fill]);
+        assert!(
+            list.primitives()
+                .all(|p| matches!(p, Primitive::GradientTriangle { gradient: 0, .. }))
+        );
     }
 
     #[test]

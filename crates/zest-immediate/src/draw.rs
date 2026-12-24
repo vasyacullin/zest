@@ -11,6 +11,17 @@ pub struct DrawListMut<'a> {
 }
 
 impl Ui {
+    /// Применяет эффект к командам текущего окна как к одной группе.
+    /// Фоновый и передний списки рисования остаются независимыми.
+    pub fn with_layer<R>(&self, layer: Layer, f: impl FnOnce() -> R) -> Result<R, PaintError> {
+        self.get_window_draw_list().with_layer(layer, f)
+    }
+
+    /// Задаёт общую непрозрачность группе виджетов текущего окна.
+    pub fn with_opacity<R>(&self, opacity: f32, f: impl FnOnce() -> R) -> Result<R, PaintError> {
+        self.with_layer(Layer::opacity(opacity), f)
+    }
+
     pub fn get_window_draw_list(&self) -> DrawListMut<'_> {
         DrawListMut {
             ui: self,
@@ -31,7 +42,50 @@ impl Ui {
         v
     }
 }
+
+struct GroupScope<'a> {
+    list: DrawListMut<'a>,
+    start: usize,
+    committed: bool,
+}
+
+impl Drop for GroupScope<'_> {
+    fn drop(&mut self) {
+        if !self.committed {
+            self.list.ui.draw.borrow_mut().layers[self.list.layer].truncate(self.start);
+        }
+    }
+}
+
 impl<'a> DrawListMut<'a> {
+    /// Собирает команды этого списка в один слой. Функция выполняется и
+    /// при нулевой непрозрачности, чтобы сохранить ввод и раскладку.
+    pub fn with_layer<R>(&self, layer: Layer, f: impl FnOnce() -> R) -> Result<R, PaintError> {
+        layer.validate()?;
+        let clip = self.clip();
+        let mut scope = GroupScope {
+            list: *self,
+            start: self.ui.draw.borrow().layers[self.layer].len(),
+            committed: false,
+        };
+        let result = f();
+        if layer.opacity > 0. {
+            let mut data = self.ui.draw.borrow_mut();
+            let list = &mut data.layers[self.layer];
+            if layer != Layer::IDENTITY && list.len() > scope.start {
+                let children = list.split_off(scope.start);
+                list.push((clip, Paint::Layer(layer, children)));
+            }
+            scope.committed = true;
+        }
+        Ok(result)
+    }
+
+    /// Смешивает перекрывающиеся фигуры до применения непрозрачности.
+    pub fn with_opacity<R>(&self, opacity: f32, f: impl FnOnce() -> R) -> Result<R, PaintError> {
+        self.with_layer(Layer::opacity(opacity), f)
+    }
+
     fn clip(&self) -> Bounds {
         let state = self.ui.state.borrow();
         if let Some(&clip) = state.clips.last() {

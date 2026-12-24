@@ -1,0 +1,13 @@
+[package]
+name = "bench-dear-imgui-rs"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "bench-dear-imgui-rs"
+path = "../src/imgui.rs"
+
+[dependencies]
+frame-bench = { path = ".." }
+dear-imgui-rs = { version = "=0.24.0", features = ["build-from-source"] }

@@ -37,6 +37,7 @@ pub(super) fn create(
     samples: u32,
     images: &wgpu::BindGroupLayout,
     masks: Option<&wgpu::BindGroupLayout>,
+    cropped: bool,
 ) -> wgpu::RenderPipeline {
     let groups = [Some(images), masks];
     let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -48,20 +49,28 @@ pub(super) fn create(
         label: Some("Zest quad.wesl"),
         source: wgpu::ShaderSource::Wgsl(SHADER.into()),
     });
+    let buffers = [
+        Some(wgpu::VertexBufferLayout {
+            array_stride: INSTANCE_BYTES as u64,
+            step_mode: wgpu::VertexStepMode::Instance,
+            attributes: &wgpu::vertex_attr_array![
+                0 => Float32x4, 1 => Float32x4, 2 => Float32x4, 3 => Float32x4, 4 => Float32x4, 5 => Float32x2
+            ],
+        }),
+        Some(wgpu::VertexBufferLayout {
+            array_stride: 0,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &wgpu::vertex_attr_array![6 => Float32x4, 7 => Float32x4],
+        }),
+    ];
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some("Zest instanced shapes and images"),
         layout: Some(&layout),
         vertex: wgpu::VertexState {
             module: &module,
-            entry_point: Some("vs_main"),
+            entry_point: Some(if cropped { "vs_layer" } else { "vs_main" }),
             compilation_options: Default::default(),
-            buffers: &[Some(wgpu::VertexBufferLayout {
-                array_stride: INSTANCE_BYTES as u64,
-                step_mode: wgpu::VertexStepMode::Instance,
-                attributes: &wgpu::vertex_attr_array![
-                    0 => Float32x4, 1 => Float32x4, 2 => Float32x4, 3 => Float32x4, 4 => Float32x4, 5 => Float32x2
-                ],
-            })],
+            buffers: &buffers[..1 + usize::from(cropped)],
         },
         fragment: Some(wgpu::FragmentState {
             module: &module,
@@ -118,7 +127,7 @@ impl NativeRenderer {
     pub(crate) fn capture(
         &mut self,
         primitives: impl ExactSizeIterator<Item = Primitive>,
-        masks: &[RoundedClipSpan],
+        list: &DisplayList,
         scale: ScaleFactor,
         width: u32,
         height: u32,
@@ -130,7 +139,7 @@ impl NativeRenderer {
             ));
         }
         self.validate_extent(width, height)?;
-        let batch = self.prepare(primitives, masks, scale, width, height)?;
+        let batch = self.prepare(primitives, list, scale, width, height)?;
         let row = width * 4;
         let pitch = row.next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
         let size = u64::from(pitch) * u64::from(height);

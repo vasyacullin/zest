@@ -1,5 +1,6 @@
 use zest_core::geometry::{Rect, ScaleFactor};
 use zest_gpu::{Quad, Renderer, RendererOptions};
+use zest_paint::DisplayList;
 
 #[test]
 #[ignore = "requires GPU"]
@@ -24,5 +25,25 @@ fn timed_capture() {
     assert_eq!(enabled, timing.is_some());
     if let Some(t) = timing {
         assert!(t.draw_ms.is_finite() && t.draw_ms >= 0.);
+    }
+    let layers = DisplayList::build(|p| {
+        p.with_opacity(0.5, |p| {
+            let bounds = Rect::from_xywh(4., 4., 8., 8.);
+            p.quad(Quad {
+                bounds,
+                color: [1.; 4],
+            })?;
+            p.backdrop_blur(bounds, 0., 2.)
+        })
+    })
+    .unwrap();
+    gpu.capture_list(&layers, ScaleFactor::default(), 16, 16)
+        .unwrap();
+    assert_eq!(gpu.last_frame_stats().layer_count, 1);
+    if let Some(first) = timing {
+        let second = gpu.gpu_timings().unwrap();
+        assert!(second.serial > first.serial);
+        assert!(second.draw_ms.is_finite() && second.draw_ms >= 0.);
+        assert!(second.upload_ms.is_none_or(|ms| ms.is_finite() && ms >= 0.));
     }
 }

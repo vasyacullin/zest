@@ -71,7 +71,7 @@ pub(super) fn hue(p: &mut Painter<'_>, slider: SliderInfo) -> Result {
     disabled(p, slider.canvas)
 }
 
-fn checker(p: &mut Painter<'_>, b: Rect<Logical>) -> Result {
+pub(crate) fn checker(p: &mut Painter<'_>, b: Rect<Logical>) -> Result {
     // Bound the work even if a host supplies an enormous logical viewport.
     let edge = (b.size.height / 4.).max(7.).max(b.size.width / 256.);
     p.quad(Quad {

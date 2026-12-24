@@ -64,8 +64,8 @@ and reverse the edited timing curve or switch to a spring. On **Dialogs**,
 open **Actions** or right-click the workspace name. **Source** displays
 the running example's Rust file. **Inspect** shows controls, bounds, focus and
 work done in the previous frame. Try light, dark or high contrast in the sidebar.
-Use Ctrl+K to search commands, Ctrl+1 through Ctrl+8 to jump to a page and
-Ctrl+Shift+I to inspect it. On macOS use Command for these shortcuts.
+Use Ctrl+K to search commands, Ctrl+1 through Ctrl+9 and Ctrl+0 for the
+first ten pages, Ctrl+M for **Menus** and Ctrl+Shift+I to inspect a page. On macOS use Command for these shortcuts.
 Choose **Edit** under Appearance or press Ctrl+Shift+T to preview theme changes.
 Copy the JSON to keep a preset, or drag a JSON file onto the gallery to
 follow live edits. See [theme files](themes.md).
@@ -104,6 +104,65 @@ palette. See the [color picker guide](widgets.md#color-and-custom-sliders)
 and [palette example](../demos/gallery/src/colors.rs).
 
 ![Color picker and live sunset palette](colors.png)
+
+### Nested menus
+
+```sh
+cargo run -p zest-gallery --locked -- --page menus
+cargo run -p zest-gallery --locked -- --page menus --open-menu Design/Petals/Count --width 1500 --samples 4 --capture target/menus.png
+```
+
+![Horizontal menu bar and vertical tools with a nested submenu](menus.png)
+
+On **Menus** (Ctrl+M), choose **Design → Petals → Count → 8 petals**.
+Then use **Palette → Cool → Tide** in the vertical tools, or right-click
+the rosette and choose **Details → Grid lines**. The same drawing responds
+to all three menus. **File → Copy recipe** copies its palette, petal count
+and tip shape.
+
+Compare the [vertical menu in dark mode](menus-vertical.png) with the
+[narrow layout](menus-touch.png). When the columns no longer fit, tap the
+arrow beside the parent's name to go back one level. In offscreen previews `--open-menu`
+takes a slash-separated path of enabled menu items. See the
+[widget API](widgets.md#nested-menus) and [example source](../demos/gallery/src/menus.rs).
+
+### Gradient editor
+
+```sh
+cargo run -p zest-gallery --locked -- --page gradients
+```
+
+![Seven editable color stops, a conic gradient and the active color picker](gradients.png)
+
+Open **Gradients** with Ctrl+9. Drag a stop or select one and tap its new
+position. Shift-click inserts the sampled color. Use **Add** to split the
+widest gap. Switch between **Linear**, **Radial** and **Conic** to compare
+the same colors in each fill. Turn off **Layers** to see just the background.
+**Copy Rust** copies that fill, including the current transparency and angle
+or radius. Complete the hex color before copying. Paste the code into a
+scope with `use zest::prelude::*;` in a local
+checkout. See [keyboard controls](widgets.md#editing-gradients) and the
+[example source](../demos/gallery/src/gradients.rs).
+
+## Layer mixer
+
+```sh
+cargo run -p zest-gallery --locked -- --page layers --samples 4
+```
+
+![Layer mixer with a mountain sunset, two sailboats and four controls for the peaks](layers.png)
+
+Press **Ctrl+0** to open **Layers**. Select **Boats** and reduce **Opacity**.
+The sails, masts and hulls fade together. Set **Saturation** to zero and the
+boats turn gray while the lake keeps its colors. **Scene** adjusts the whole
+composition, including edits made to the other three groups.
+
+Click a track, drag its thumb or use the arrow keys. **Original** bypasses
+the adjustments without losing them. **Reset** restores the initial mix.
+**Copy Rust** copies the selected layer's settings for use with
+[`ui.layer_panel`](widgets.md#layer-effects) or
+[`painter.with_layer`](paths.md#isolated-layers).
+The [example](../demos/gallery/src/layers.rs) paints every shape with Zest.
 
 ## Material Lab
 

@@ -72,6 +72,49 @@ impl App {
 }
 
 #[test]
+fn menu_bar_tools_and_context_menu_edit_the_same_rosette() {
+    let mut app = App::page(Page::Controls);
+    app.ctx
+        .handle_event(Event::Shortcut(Shortcut::command('M')));
+    app.render();
+    assert_eq!(app.gallery.page, Page::Menus);
+    let click = |app: &mut App, name: &str| {
+        let target = app
+            .ctx
+            .semantics()
+            .find_target(
+                Query::new()
+                    .role(Role::MenuItem)
+                    .named(name)
+                    .input_allowed(true),
+            )
+            .unwrap();
+        assert!(app.ctx.activate(&target));
+        app.render()
+    };
+    for name in [
+        "Design", "Petals", "Count", "8 petals", "Palette", "Cool", "Tide",
+    ] {
+        click(&mut app, name);
+    }
+    let canvas = app.find("Rosette");
+    assert!(app.ctx.show_context_menu(&canvas));
+    app.render();
+    click(&mut app, "Petals");
+    click(&mut app, "Pointed tips");
+    click(&mut app, "File");
+    let copy = click(&mut app, "Copy recipe");
+    assert_eq!(
+        copy.clipboard.as_deref(),
+        Some("Tide   /   8 petals   /   Pointed")
+    );
+    click(&mut app, "Reset");
+    app.render();
+    app.find("Citrus   /   12 petals   /   Round");
+    assert!(app.ctx.scene().modal_root().is_none());
+}
+
+#[test]
 fn a_sampler_change_replaces_both_views_and_keeps_old_frames_immutable() {
     let mut app = App::page(Page::Images);
     let asset = |frame: &Frame| {
@@ -377,6 +420,202 @@ fn commands_filter_navigate_and_respect_the_active_dialog() {
         .handle_event(Event::Shortcut(Shortcut::command('i').shift()));
     app.render();
     app.find("Frame inspector");
+}
+
+#[test]
+fn layer_mixer_shortcut_selection_copy_and_original_preview() {
+    use zest::paint::Primitive;
+    let mut app = App::page(Page::Controls);
+    app.ctx
+        .handle_event(Event::Shortcut(Shortcut::command('0')));
+    let first = app.render();
+    assert_eq!(app.gallery.page, Page::Layers);
+    let layers = |frame: &Frame| {
+        frame
+            .display_list
+            .primitives()
+            .filter_map(|cmd| {
+                if let Primitive::Layer { layer, .. } = cmd {
+                    Some(layer)
+                } else {
+                    None
+                }
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        layers(&first),
+        [Layer::IDENTITY.saturation(1.08), Layer::opacity(0.84)]
+    );
+    let set = |app: &mut App, name, value| {
+        let id = app
+            .ctx
+            .semantics()
+            .find_target(Query::new().role(Role::Slider).named(name))
+            .unwrap();
+        assert!(app.ctx.set_value(&id, value));
+        app.render();
+    };
+    let copy = |app: &mut App| app.activate("Copy layer Rust").clipboard.unwrap();
+    let default = copy(&mut app);
+    app.activate("Boats");
+    set(&mut app, "Opacity", 47.);
+    set(&mut app, "Brightness", 125.);
+    set(&mut app, "Saturation", 0.);
+    set(&mut app, "Contrast", 86.);
+    let settings = copy(&mut app);
+    assert_eq!(
+        settings,
+        "let layer = Layer::opacity(0.47)\n    .saturation(0.00)\n    .brightness(1.25)\n    .contrast(0.86);"
+    );
+    assert_eq!(layers(&app.render()).len(), 3);
+    app.activate("Original");
+    assert!(layers(&app.render()).is_empty());
+    app.activate("Original");
+    assert_eq!(copy(&mut app), settings);
+    app.activate("Peaks");
+    assert_eq!(copy(&mut app), default);
+    app.activate("Boats");
+    assert_eq!(copy(&mut app), settings);
+    app.activate("Reset");
+    assert_eq!(copy(&mut app), default);
+    assert_eq!(layers(&app.render()), layers(&first));
+    app.activate("Source");
+    assert_eq!(
+        app.activate("Copy code").clipboard.as_deref(),
+        Some(include_str!("layers.rs"))
+    );
+}
+
+#[test]
+fn gradient_editor_exports_current_geometry_and_colors_and_keeps_source_available() {
+    let mut app = App::page(Page::Controls);
+    app.ctx
+        .handle_event(Event::Shortcut(Shortcut::command('9')));
+    let first = app.render();
+    assert_eq!(app.gallery.page, Page::Gradients);
+    assert_eq!(first.display_list.gradients().len(), 5);
+    let code = |app: &mut App| app.activate("Copy gradient Rust").clipboard.unwrap();
+    let original = code(&mut app);
+    assert!(original.starts_with("let fill = Gradient::conic("));
+    assert!(original.contains("0x11d6d1"));
+    app.activate("Linear");
+    assert!(app.ctx.set_value(&app.find("Angle"), 45.));
+    app.render();
+    let linear = code(&mut app);
+    assert!(linear.starts_with("let fill = Gradient::angled(0.7853982, ["));
+    app.activate("Radial");
+    assert!(app.ctx.set_value(&app.find("Radius"), 40.));
+    app.render();
+    app.activate("Next stop");
+    app.render();
+    assert!(
+        app.ctx
+            .replace_text(&app.find("Stop color hex"), "#1f203080")
+    );
+    app.render();
+    let radial = code(&mut app);
+    assert!(radial.contains("Gradient::radial([0.5, 0.5], [0.4, 0.4]"));
+    assert!(radial.contains("Color::rgb(0x1f2030).alpha(128).linear()"));
+    assert!(!radial.contains("0xffec99"));
+    app.activate("Add stop");
+    assert_eq!(code(&mut app).lines().count(), radial.lines().count() + 1);
+    app.activate("Remove stop");
+    assert_eq!(code(&mut app), radial);
+    app.activate("Layers");
+    assert_eq!(app.render().display_list.gradients().len(), 2);
+    app.activate("Reset");
+    assert_eq!(code(&mut app), original);
+    app.activate("Source");
+    assert_eq!(
+        app.activate("Copy code").clipboard.as_deref(),
+        Some(include_str!("gradients.rs"))
+    );
+}
+
+#[test]
+fn gradient_slider_stays_put_and_hex_drafts_belong_to_one_stop() {
+    let mut app = App::page(Page::Gradients);
+    for (mode, name, min, max) in [
+        ("Linear", "Angle", 0., 360.),
+        ("Radial", "Radius", 10., 100.),
+    ] {
+        app.activate(mode);
+        for width in [340., 375., 720., 952., 1100.] {
+            let render = |app: &mut App| {
+                app.ctx
+                    .frame(FrameInput::new(width, 740.), |ui| app.gallery.ui(ui))
+                    .unwrap()
+            };
+            // Switching between one and two columns replaces the slider.
+            render(&mut app);
+            let id = app.find(name);
+            let mut track = None;
+            for value in [min, max] {
+                assert!(app.ctx.set_value(&id, value));
+                render(&mut app);
+                let frame = render(&mut app);
+                let rect = frame.layout.bounds(id.id()).unwrap();
+                assert_eq!(*track.get_or_insert(rect), rect, "{name} at {width}");
+                assert!(rect.size.width >= 88., "{name} at {width}: {rect:?}");
+                assert_eq!(frame.layout.visible_bounds(id.id()), Some(rect));
+            }
+        }
+    }
+    // The end stops have matching colors to close the conic gradient.
+    app.activate("Previous stop");
+    app.activate("Previous stop");
+    let hex = |app: &App, text: &str| {
+        app.ctx
+            .semantics()
+            .find_target(
+                Query::new()
+                    .named("Stop color hex")
+                    .value(&Value::Text(text.into())),
+            )
+            .is_ok()
+    };
+    assert!(hex(&app, "#2a166c"));
+    assert!(app.ctx.replace_text(&app.find("Stop color hex"), "#12"));
+    app.render();
+    assert!(hex(&app, "#12"));
+    app.render();
+    assert!(!app.ctx.activate(&app.find("Copy gradient Rust")));
+    app.activate("Previous stop");
+    assert!(hex(&app, "#2a166c"));
+    app.render();
+    assert!(app.activate("Copy gradient Rust").clipboard.is_some());
+}
+
+#[test]
+fn gradient_toolbar_and_preview_fit_on_small_screens() {
+    let mut app = App::page(Page::Gradients);
+    for (w, h) in [(340., 640.), (375., 812.), (1100., 740.)] {
+        let frame = app
+            .ctx
+            .frame(FrameInput::new(w, h), |ui| app.gallery.ui(ui))
+            .unwrap();
+        let mut toolbar_y = None;
+        for name in [
+            "Add stop",
+            "Remove stop",
+            "Reset",
+            "Copy gradient Rust",
+            "Layered gradient",
+        ] {
+            let target = app.find(name);
+            let bounds = frame.layout.bounds(target.id()).unwrap();
+            assert_eq!(
+                frame.layout.visible_bounds(target.id()),
+                Some(bounds),
+                "{name} at {w}"
+            );
+            if name != "Layered gradient" {
+                assert!(bounds.size.width >= 44. && bounds.size.height >= 44.);
+                assert_eq!(*toolbar_y.get_or_insert(bounds.origin.y), bounds.origin.y);
+            }
+        }
+    }
 }
 
 #[test]

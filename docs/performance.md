@@ -1,5 +1,14 @@
 # Measuring Zest
 
+## Comparing four UI libraries
+
+The [comparison workspace](../benchmarks/README.md) measures the same
+CPU scenes in Zest, GPUI, gpui-fast and dear-imgui-rs. See the
+[results](../README.md#cpu-frame-benchmarks) and the reproducible table
+in that workspace. The four adapters use a scale of 1 and omit text.
+The Zest-only benchmark below uses 125% DPI, text shaping and real input.
+Its times describe different work.
+
 ## Widget frames
 
 Run the [CPU benchmark](../crates/zest-widgets/benches/frames.rs) from the
@@ -105,12 +114,12 @@ earlier spike.
 ## GPU checks
 
 Run the hardware tests explicitly. These cover nested clipping under
-rotation, translated controls, blur, atlas previews, custom WESL images and
-timestamp readback. See [profiling](devtools.md#reading-the-graphs) for
+rotation, translated controls, blur, atlas previews, multi-stop gradients,
+isolated layers, custom WESL images and timestamp readback. See [profiling](devtools.md#reading-the-graphs) for
 the meaning of each timing and the limits of the GPU percentage.
 
 ```sh
-cargo test --locked -p zest-gpu --all-features --test effects --test material --test profile -- --ignored --nocapture
+cargo test --locked -p zest-gpu --all-features --test effects --test gradients --test layers --test material --test profile -- --ignored --nocapture
 ```
 
 Run the interactive examples in smoke mode with

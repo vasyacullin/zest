@@ -233,6 +233,7 @@ pub(crate) struct Input {
     pub dropped_files: Vec<PathBuf>,
     pub shortcuts: Vec<Shortcut>,
     pub press: Option<Point<Logical>>,
+    pub menu_release: Option<Point<Logical>>,
     pub offsets: HashMap<WidgetId, Point<Logical>>,
     pub pending: HashMap<WidgetId, Pending>,
     pub hovered: Option<WidgetId>,
@@ -355,7 +356,10 @@ impl Input {
         p: Point<Logical>,
     ) -> bool {
         self.pointer = Some(p);
-        let mut changed = self.hover(scene, layout);
+        // The modal menu owns pointer hits, but an open menu bar also tracks
+        // motion along its underlying headers, outside the popup columns.
+        let mut changed = self.hover(scene, layout)
+            || scene.modal_root().is_some_and(|id| id.role() == Role::Menu);
         if let Some((id, axis, grab)) = &self.bar_drag {
             if let Some(node) = layout.boxes().iter().find(|n| &n.id == id)
                 && let Some(offset) =
@@ -677,6 +681,10 @@ impl Input {
             }
             Event::Release(p) => {
                 self.pointer = valid(p).then_some(p);
+                let menu = scene.modal_root().is_some_and(|id| id.role() == Role::Menu);
+                if menu {
+                    self.menu_release = self.pointer;
+                }
                 self.bar_drag = None;
                 let changed = self.hover(scene, layout);
                 let captured = self.activation.captured().cloned();
@@ -686,13 +694,14 @@ impl Input {
                 let result = self
                     .activation
                     .pointer_release(scene, self.hovered.as_ref());
-                self.activation(result) || changed || captured.is_some()
+                self.activation(result) || changed || captured.is_some() || menu
             }
             Event::Cancel => {
                 self.held_arrows.clear();
                 self.hovered_files.clear();
                 self.touch = None;
                 self.press = None;
+                self.menu_release = None;
                 self.activation.reset(scene);
                 self.bar_drag = None;
                 self.pointer = None;

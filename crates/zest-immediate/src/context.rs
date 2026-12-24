@@ -86,10 +86,12 @@ impl Context {
         }
         activate(ui.font.clone(), ui.size.get());
         ui.state.get_mut().begin(&mut ui.io);
+        ui.begin_menus();
         ui
     }
     pub fn render(&mut self) -> &mut DrawData {
         let state = self.ui.state.get_mut();
+        state.menus.finish(&mut state.popups);
         if !self.ui.io.buttons.contains(&MouseButton::Left) {
             state.active = 0;
         }
@@ -121,7 +123,8 @@ pub(crate) struct State {
     pub edit: Option<(u64, TextBuffer)>,
     pub frame: usize,
     pub toggles: HashMap<u64, bool>,
-    pub popups: Vec<(u64, V)>,
+    pub popups: Vec<crate::popup::Popup>,
+    pub menus: crate::menu::Menus,
     pub tabs: Vec<TabRow>,
     pub selected: HashMap<u64, u64>,
     pub stack: Vec<HitRegion>,
@@ -169,7 +172,7 @@ impl State {
         if io.left_pressed() {
             self.focus = 0;
             let depth = top.map_or(0, |r| r.popup_depth);
-            if depth < self.popups.len() {
+            if depth < self.popups.len() && !self.menus.owns_hit(&self.popups, self.target, mouse) {
                 self.popups.truncate(depth);
                 self.blocked_click = true;
                 io.consume_click();

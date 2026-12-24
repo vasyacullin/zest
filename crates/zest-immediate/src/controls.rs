@@ -180,42 +180,6 @@ impl Ui {
     pub fn selectable(&self, key: impl AsRef<str>) -> bool {
         self.selectable_config(key).build()
     }
-    pub fn menu_item(&self, key: impl AsRef<str>) -> bool {
-        self.selectable(key)
-    }
-    pub fn menu_item_enabled_selected_no_shortcut(
-        &self,
-        key: impl AsRef<str>,
-        selected: bool,
-        enabled: bool,
-    ) -> bool {
-        let _disable = self.begin_disabled_with_cond(!enabled);
-        self.selectable_config(key).selected(selected).build()
-    }
-    pub fn menu_item_toggle_no_shortcut(
-        &self,
-        key: impl AsRef<str>,
-        value: &mut bool,
-        enabled: bool,
-    ) -> bool {
-        let clicked = self.menu_item_enabled_selected_no_shortcut(key, *value, enabled);
-        if clicked {
-            *value = !*value;
-        }
-        clicked
-    }
-    pub fn begin_menu(&self, key: impl AsRef<str>) -> Option<Scope<'_>> {
-        let k = key.as_ref();
-        let id = format!("##menu{}", self.id(k));
-        if self.button_with_size(format!("{k}  >"), [-1., 0.]) {
-            self.open_popup(&id);
-        }
-        self.begin_popup(id)
-    }
-    pub fn menu<R>(&self, k: impl AsRef<str>, f: impl FnOnce() -> R) -> Option<R> {
-        let _scope = self.begin_menu(k)?;
-        Some(f())
-    }
     pub fn begin_combo(&self, key: impl AsRef<str>, preview: impl AsRef<str>) -> Option<Scope<'_>> {
         let key = key.as_ref();
         let k = format!("##combo{}", self.id(key));
@@ -235,8 +199,8 @@ impl Ui {
             .build();
         if it.clicked {
             self.open_popup(&k);
-            if let Some((_, pos)) = self.state.borrow_mut().popups.last_mut() {
-                *pos = [it.a[0], it.b[1]];
+            if let Some(popup) = self.state.borrow_mut().popups.last_mut() {
+                popup.origin = [it.a[0], it.b[1]];
             }
         }
         self.follow_label(key);

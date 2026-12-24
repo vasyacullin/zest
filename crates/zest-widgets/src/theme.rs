@@ -8,6 +8,13 @@ use std::time::Duration;
     serde(try_from = "String", into = "String")
 )]
 pub struct Color(pub [u8; 4]);
+
+impl From<Color> for [f32; 4] {
+    fn from(color: Color) -> Self {
+        color.linear()
+    }
+}
+
 #[cfg(feature = "theme-files")]
 impl TryFrom<String> for Color {
     type Error = &'static str;
@@ -68,6 +75,23 @@ impl Color {
         Self(std::array::from_fn(|i| {
             (f32::from(self.0[i]) * (1.0 - t) + f32::from(other.0[i]) * t).round() as u8
         }))
+    }
+
+    /// Convert straight linear RGBA into sRGB bytes, including straight alpha.
+    /// Reject nonfinite channels and values outside the unit interval.
+    pub fn from_linear([r, g, b, a]: [f32; 4]) -> Option<Self> {
+        if ![r, g, b, a].into_iter().all(|v| (0.0..=1.0).contains(&v)) {
+            return None;
+        }
+        let [r, g, b] = [r, g, b].map(|v| {
+            let encoded = if v <= 0.0031308 {
+                12.92 * v
+            } else {
+                1.055 * v.powf(1. / 2.4) - 0.055
+            };
+            (encoded * 255.).round() as u8
+        });
+        Some(Self([r, g, b, (a * 255.).round() as u8]))
     }
 
     pub fn linear(self) -> [f32; 4] {

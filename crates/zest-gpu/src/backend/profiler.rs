@@ -5,7 +5,8 @@ use std::sync::{
 use wgpu::{BufferUsages as Usage, Features, util::DeviceExt};
 
 /// GPU timestamps in milliseconds. The upload interval covers the instance
-/// buffer copy and transition into the UI pass. The draw interval includes MSAA.
+/// buffer copy and transition into the first UI pass. The draw interval spans
+/// every layer, backdrop prefix and MSAA resolve through the final output.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct GpuTimings {
     pub serial: u64,
@@ -111,12 +112,13 @@ pub(crate) struct Sample {
     pub copy: bool,
 }
 impl Sample {
-    pub fn writes(&self) -> wgpu::RenderPassTimestampWrites<'_> {
+    pub fn writes(&self, first: bool, last: bool) -> wgpu::RenderPassTimestampWrites<'_> {
+        debug_assert!(first || last);
         let start = u32::from(self.copy);
         wgpu::RenderPassTimestampWrites {
             query_set: &self.queries,
-            beginning_of_pass_write_index: Some(start),
-            end_of_pass_write_index: Some(start + 1),
+            beginning_of_pass_write_index: first.then_some(start),
+            end_of_pass_write_index: last.then_some(start + 1),
         }
     }
 }

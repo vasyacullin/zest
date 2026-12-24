@@ -25,7 +25,11 @@ fn role(ctx: &Context, item: &SemanticNode) -> Role {
         S::Radio => Role::RadioButton,
         S::Selectable => Role::ListBoxOption,
         S::ComboBox => Role::ComboBox,
+        S::MenuBar => Role::MenuBar,
         S::Menu => Role::Menu,
+        S::MenuItem if matches!(item.value, Some(SemanticValue::Checked(_))) => {
+            Role::MenuItemCheckBox
+        }
         S::MenuItem => Role::MenuItem,
         S::Disclosure => Role::DisclosureTriangle,
         S::Slider => Role::Slider,
@@ -127,7 +131,7 @@ pub(super) fn project(ctx: &Context, scale: ScaleFactor, item: &SemanticNode, mo
         Some(SemanticValue::Selected(value)) => node.set_selected(*value),
         Some(SemanticValue::Expanded(value)) => {
             node.set_expanded(*value);
-            if item.role == S::Button {
+            if matches!(item.role, S::Button | S::MenuItem) {
                 node.set_has_popup(accesskit::HasPopup::Menu);
             }
         }

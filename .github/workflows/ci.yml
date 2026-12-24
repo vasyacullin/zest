@@ -15,6 +15,9 @@ jobs:
       - if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libxkbcommon-x11-0 libwayland-dev libx11-dev mesa-vulkan-drivers xvfb
       - run: cargo fmt --all -- --check
+      - if: runner.os == 'Linux'
+        name: Check benchmark samples and README table
+        run: python3 -B benchmarks/test_report.py
       - run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
       - run: cargo test --workspace --all-features --locked
       - run: cargo check -p zest --no-default-features --locked
@@ -57,7 +60,7 @@ jobs:
         run: |
           icd=$(find /usr/share/vulkan/icd.d -maxdepth 1 -name 'lvp_icd*.json' -print -quit)
           test -n "$icd"
-          VK_DRIVER_FILES="$icd" cargo test -p zest-gpu --locked --all-features --test effects --test material --test profile -- --ignored
+          VK_DRIVER_FILES="$icd" cargo test -p zest-gpu --locked --all-features --test effects --test gradients --test layers --test material --test profile -- --ignored
           VK_DRIVER_FILES="$icd" xvfb-run -a cargo run -p zest-gallery --example studio --features studio --locked -- --backend vulkan --theme --inspect --window-smoke
           VK_DRIVER_FILES="$icd" xvfb-run -a cargo run -p zest-gallery --example dock_windows --locked -- --window-smoke
           VK_DRIVER_FILES="$icd" cargo run -p zest-gallery --locked -- --backend vulkan --smoke

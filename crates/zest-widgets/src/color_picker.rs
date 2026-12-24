@@ -2,6 +2,7 @@
 //! belong to the application, so hiding a panel doesn't discard either.
 use crate::{input::Action, prelude::*, ui::Visual};
 mod draw;
+pub(crate) use draw::checker;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct Hsv {

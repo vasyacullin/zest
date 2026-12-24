@@ -1,11 +1,22 @@
 use super::*;
+
+pub(crate) struct Popup {
+    pub id: u64,
+    pub origin: V,
+    pub opener: Option<u64>,
+}
+
 impl Ui {
     pub fn open_popup(&self, key: impl AsRef<str>) {
         let id = window_id(key.as_ref());
         let mut s = self.state.borrow_mut();
         let depth = s.windows.iter().filter(|w| w.popup).count();
         s.popups.truncate(depth);
-        s.popups.push((id, self.io.mouse));
+        s.popups.push(Popup {
+            id,
+            origin: self.io.mouse,
+            opener: None,
+        });
     }
     pub fn close_current_popup(&self) {
         self.state.borrow_mut().popups.clear();
@@ -15,7 +26,7 @@ impl Ui {
             .borrow()
             .popups
             .iter()
-            .any(|(k, _)| *k == window_id(key.as_ref()))
+            .any(|p| p.id == window_id(key.as_ref()))
     }
     pub fn is_popup_open_with_flags(&self, key: impl AsRef<str>, flags: PopupQueryFlags) -> bool {
         if flags.contains(PopupQueryFlags::ANY_POPUP) {
@@ -33,7 +44,7 @@ impl Ui {
         if !self.is_popup_open(&key) {
             return None;
         }
-        if self.is_key_pressed(Key::Escape) {
+        if self.is_key_pressed(Key::Escape) && !self.state.borrow().menus.escape_handled {
             self.close_current_popup();
             return None;
         }

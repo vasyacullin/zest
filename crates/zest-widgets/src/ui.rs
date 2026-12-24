@@ -10,7 +10,7 @@ use zest_core::{
     semantics::{SemanticProperties, SemanticRole},
 };
 use zest_layout::LayoutSnapshot;
-use zest_paint::{PaintError, Painter, Shadow};
+use zest_paint::{Gradient, Layer, PaintError, Painter, Shadow};
 
 fn caption_strokes(
     p: &mut Painter<'_>,
@@ -191,6 +191,8 @@ impl Default for Panel {
     }
 }
 impl Panel {
+    /// A two-color vertical background. For more stops or other directions
+    /// use [Ui::gradient_panel].
     pub fn gradient(mut self, top: Color, bottom: Color) -> Self {
         self.gradient = Some((top, bottom));
         self
@@ -353,11 +355,16 @@ pub struct CanvasInfo {
 }
 
 type PaintFn = dyn Fn(&mut Painter<'_>, CanvasInfo) -> Result<(), PaintError>;
+pub(crate) enum PanelFill {
+    Solid(Color),
+    Vertical(Color, Color),
+    Gradient(Gradient),
+}
+
 pub(crate) enum Visual {
     Panel {
         blur: f32,
-        gradient: Option<(Color, Color)>,
-        background: Color,
+        fill: PanelFill,
         shadow: Option<Shadow>,
         border: Color,
         width: f32,
@@ -394,6 +401,7 @@ pub(crate) struct Previous<'a> {
     pub hovered_files: &'a [std::path::PathBuf],
     pub captured: Option<&'a WidgetId>,
     pub held_arrows: &'a HeldArrows,
+    pub pointer: Option<Point<Logical>>,
     pub popup: Option<&'a crate::popup::Popup>,
     pub wake: &'a std::sync::Arc<crate::background::Wake>,
     pub scene: &'a Scene,
@@ -430,6 +438,7 @@ pub(crate) struct Build {
     pub popup: Option<crate::popup::Popup>,
     pub tip: Option<crate::popup::Tip>,
     pub press: Option<Point<Logical>>,
+    pub menu_release: Option<Point<Logical>>,
     pub blurred: bool,
     pub images: HashMap<zest_paint::ImageId, Texture>,
     pub stats: FrameStats,
@@ -437,6 +446,7 @@ pub(crate) struct Build {
     pub close: bool,
     pub minimize: bool,
     pub nodes: HashMap<WidgetId, Node>,
+    pub layers: HashMap<WidgetId, Layer>,
     pub input: HashMap<WidgetId, Pending>,
     pub focus: Option<WidgetId>,
     pub repaint: Option<Duration>,
@@ -782,13 +792,60 @@ impl Ui<'_> {
     pub fn panel<R>(&mut self, panel: Panel, build: impl FnOnce(&mut Ui<'_>) -> R) -> R {
         self.panel_with(call_site(), panel, |ui, _| build(ui)).1
     }
+
+    /// Composite the panel, shadow, children and scrollbars as one [Layer].
+    /// Layout, focus, semantics and hit testing stay active at every opacity.
+    /// Use [Self::enabled] to disable input separately.
+    #[track_caller]
+    pub fn layer_panel<R>(
+        &mut self,
+        panel: Panel,
+        layer: Layer,
+        build: impl FnOnce(&mut Ui<'_>) -> R,
+    ) -> R {
+        let (id, result) = self.panel_with(call_site(), panel, |ui, _| build(ui));
+        self.set_layer(&id, layer);
+        result
+    }
+
+    /// Apply a visual effect to an existing widget and its subtree for this
+    /// frame. Use this with a keyed panel or a control's response ID. The
+    /// last call for the same ID wins. [Layer::IDENTITY] removes the effect.
+    pub fn set_layer(&mut self, id: &WidgetId, layer: Layer) {
+        if layer == Layer::IDENTITY {
+            self.build.layers.remove(id);
+        } else {
+            self.build.layers.insert(id.clone(), layer);
+        }
+    }
+
+    /// Use a multi-stop gradient in place of the panel's background.
+    /// The fill follows the panel's layout, corner radius and transform.
+    /// Border, shadow, backdrop blur and child clipping work as in [Self::panel].
+    #[track_caller]
+    pub fn gradient_panel<R>(
+        &mut self,
+        panel: Panel,
+        gradient: &Gradient,
+        build: impl FnOnce(&mut Ui<'_>) -> R,
+    ) -> R {
+        self.panel_node(
+            call_site(),
+            panel,
+            Some(gradient),
+            SemanticRole::Group,
+            |ui, _| build(ui),
+        )
+        .1
+    }
+
     pub fn panel_with<R>(
         &mut self,
         key: impl ToString,
         panel: Panel,
         build: impl FnOnce(&mut Ui<'_>, &WidgetId) -> R,
     ) -> (WidgetId, R) {
-        self.panel_node(key.to_string(), panel, SemanticRole::Group, build)
+        self.panel_node(key.to_string(), panel, None, SemanticRole::Group, build)
     }
 
     /// Let this focusable control receive move samples during its own pointer
@@ -811,7 +868,7 @@ impl Ui<'_> {
         properties: SemanticProperties,
         build: impl FnOnce(&mut Ui<'_>, &Response) -> R,
     ) -> (Response, R) {
-        self.panel_node(key.to_string(), panel, role, |ui, id| {
+        self.panel_node(key.to_string(), panel, None, role, |ui, id| {
             ui.semantics(id, properties);
             let response = ui.response(id.clone());
             let result = build(ui, &response);
@@ -824,6 +881,7 @@ impl Ui<'_> {
         &mut self,
         key: String,
         mut panel: Panel,
+        gradient: Option<&Gradient>,
         role: SemanticRole,
         build: impl FnOnce(&mut Ui<'_>, &WidgetId) -> R,
     ) -> (WidgetId, R) {
@@ -842,8 +900,11 @@ impl Ui<'_> {
                     text: None,
                     visual: Visual::Panel {
                         blur: panel.blur,
-                        gradient: panel.gradient,
-                        background: panel.background,
+                        fill: match (gradient, panel.gradient) {
+                            (Some(fill), _) => PanelFill::Gradient(fill.clone()),
+                            (None, Some((top, bottom))) => PanelFill::Vertical(top, bottom),
+                            (None, None) => PanelFill::Solid(panel.background),
+                        },
                         shadow: panel.shadow,
                         border: panel.border,
                         width: panel.border_width,

@@ -5,6 +5,7 @@ mod draw;
 mod fonts;
 mod input;
 mod layout;
+mod menu;
 mod popup;
 mod render;
 mod scroll;
@@ -25,6 +26,7 @@ pub use style::*;
 pub use text::*;
 pub use texture_registration::TextureRegistration;
 pub use windows::*;
+pub use zest_paint::{Layer, PaintError};
 
 use zest_core::geometry::{Logical, Point, Rect};
 type V = [f32; 2];

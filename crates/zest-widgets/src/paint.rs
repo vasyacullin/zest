@@ -2,13 +2,13 @@ use crate::{
     input::{Input, scrollbar},
     motion::Motion,
     text::Positioned,
-    ui::{Build, Node, Visual},
+    ui::{Build, Node, PanelFill, Visual},
     *,
 };
 use std::{collections::HashMap, time::Duration};
 use zest_core::{Scene, semantics::SemanticRole as Role};
 use zest_layout::{LayoutBox, LayoutSnapshot};
-use zest_paint::{DisplayList, Line, PaintError, Painter, Quad, RoundedRect};
+use zest_paint::{DisplayList, Line, PaintError, Painter, Quad, RoundedClip, RoundedRect};
 
 type Bounds = Rect<Logical>;
 type Result<T> = std::result::Result<T, PaintError>;
@@ -143,31 +143,39 @@ fn control(
     match &node.visual {
         Visual::Panel {
             blur,
-            gradient,
-            background,
+            fill: background,
             border,
             width,
             radius,
             ..
         } => {
-            let color =
-                if id.role() == Role::MenuItem && enabled && (state.focused() || state.hovered()) {
-                    c.selection
-                } else {
-                    *background
-                };
             if *blur != 0. {
                 p.backdrop_blur(b, *radius, *blur)?;
             }
-            if let Some((top, bottom)) = gradient {
-                p.gradient(
-                    zest_paint::LinearGradient::vertical(b, top.linear(), bottom.linear())
-                        .radius(*radius),
-                )?;
-                rect(p, b, Color::TRANSPARENT, *radius, *width, *border)?;
-            } else {
-                rect(p, b, color, *radius, *width, *border)?;
-            }
+            let color = match background {
+                PanelFill::Solid(color) => {
+                    if id.role() == Role::MenuItem
+                        && enabled
+                        && (state.focused() || state.hovered())
+                    {
+                        c.selection
+                    } else {
+                        *color
+                    }
+                }
+                PanelFill::Vertical(top, bottom) => {
+                    p.gradient(
+                        zest_paint::LinearGradient::vertical(b, top.linear(), bottom.linear())
+                            .radius(*radius),
+                    )?;
+                    Color::TRANSPARENT
+                }
+                PanelFill::Gradient(gradient) => {
+                    p.fill_gradient(b, *radius, gradient)?;
+                    Color::TRANSPARENT
+                }
+            };
+            rect(p, b, color, *radius, *width, *border)?;
             if enabled && id.role().focusable() && intensity > 0.0 {
                 fill(p, b, c.accent.alpha((255.0 * intensity) as u8), *radius)?;
             }
@@ -409,166 +417,33 @@ impl Paint<'_> {
     pub fn draw(
         self,
         build: &mut Build,
-        mut trace: Option<&mut devtools::PaintRanges>,
+        trace: Option<&mut devtools::PaintRanges>,
     ) -> Result<DisplayList> {
-        let mut animating = false;
         self.motion.retain(|id, _| build.nodes.contains_key(id));
+        let layout = self.layout;
+        let theme = self.theme;
+        let mut tree = PaintTree {
+            paint: self,
+            build,
+            trace,
+            animating: false,
+        };
         let list = DisplayList::build(|p| {
-            let size = self.layout.viewport();
+            let size = layout.viewport();
             fill(
                 p,
                 Bounds::from_xywh(0.0, 0.0, size.width, size.height),
-                self.theme.colors.background,
+                theme.colors.background,
                 0.0,
             )?;
-            // Paint thumbs over their children and underneath later overlays.
-            let mut scrolls: Vec<&LayoutBox> = Vec::new();
-            let finish = |p: &mut Painter<'_>,
-                          node: &LayoutBox,
-                          trace: Option<&mut devtools::PaintRanges>|
-             -> Result<()> {
-                let start = p.primitive_count();
-                let Some(clip) = node.local_visible_bounds() else {
-                    return Ok(());
-                };
-                p.set_transform(node.transform)?;
-                for axis in [Axis::Row, Axis::Column] {
-                    if let Some(bar) = scrollbar(node, axis) {
-                        p.with_screen_clips(clip, node.clip, &node.rounded_clips, |p| {
-                            draw_scrollbar(p, node, bar, self.input, build.nodes[&node.id].theme)
-                        })?;
-                    }
-                }
-                p.set_transform(Affine::IDENTITY)?;
-                if let Some(ranges) = trace
-                    && let Some(pair) = ranges.get_mut(&node.id)
-                {
-                    pair[1] = start..p.primitive_count();
-                }
-                Ok(())
-            };
-            for layout in self.layout.boxes() {
-                while let Some(&parent) = scrolls.last() {
-                    if layout.id.is_descendant_of(&parent.id) {
-                        break;
-                    }
-                    scrolls.pop();
-                    finish(p, parent, trace.as_deref_mut())?;
-                }
-                let start = p.primitive_count();
-                let id = &layout.id;
-                let node = &build.nodes[id];
-                let transformed = layout.transform != Affine::IDENTITY;
-                if transformed {
-                    p.set_transform(layout.transform)?;
-                }
-                // The shadow can still be visible after its panel scrolled
-                // out. Only ancestors clip it, never the panel's own border.
-                let shadow = match &node.visual {
-                    Visual::Panel {
-                        shadow: Some(s),
-                        radius,
-                        ..
-                    } => Some((*radius, *s)),
-                    Visual::Button(_, _, _, Some(s)) => Some((node.theme.radius, *s)),
-                    _ => None,
-                };
-                if let Some((radius, shadow)) = shadow
-                    && !layout.bounds.is_empty()
-                {
-                    p.with_screen_clips(
-                        layout.local_clip(),
-                        layout.clip,
-                        layout.ancestor_clips(),
-                        |p| p.shadow(layout.bounds, radius, shadow),
-                    )?;
-                }
-                let Some(clip) = layout.local_visible_bounds() else {
-                    if transformed {
-                        p.set_transform(Affine::IDENTITY)?;
-                    }
-                    continue;
-                };
-                if layout.scroll.max_offset.x > 0.0 || layout.scroll.max_offset.y > 0.0 {
-                    scrolls.push(layout);
-                }
-                let state = self.scene.state(id).expect("current scene");
-                let t = if id.role().focusable() {
-                    let target = match node.visual {
-                        Visual::Toggle(on) => on,
-                        _ => state.hovered(),
-                    };
-                    let target = if target { 1.0 } else { 0.0 };
-                    let (progress, pending) = self
-                        .motion
-                        .entry(id.clone())
-                        .or_insert_with(|| Motion::at(target))
-                        .update(
-                            self.frame.time,
-                            target,
-                            Transition::smooth(node.theme.transition),
-                        );
-                    animating |= pending;
-                    progress
-                } else {
-                    0.0
-                };
-                let info = CanvasInfo {
-                    bounds: layout.bounds,
-                    clip,
-                    state,
-                    theme: node.theme,
-                    scale: self.frame.scale,
-                };
-                p.with_screen_clips(clip, layout.clip, layout.ancestor_clips(), |p| {
-                    let color = control(p, info, id, node, t)?;
-                    if let Some(run) = self.paragraphs.get(id) {
-                        if let Visual::Editor(e) = &node.visual
-                            && let Some(syntax) = &e.syntax
-                        {
-                            syntax.gutter(p, run, layout.bounds, node.theme.colors.muted)?;
-                        }
-                        text(p, run, node, color, state.focused())?;
-                    }
-                    if self.input.keyboard_focus && state.focused() && id.role() != Role::TextField
-                    {
-                        let c = node.theme.colors;
-                        rect(
-                            p,
-                            inset(layout.bounds, 1.0),
-                            Color::TRANSPARENT,
-                            node.theme.radius,
-                            3.5,
-                            c.surface,
-                        )?;
-                        rect(
-                            p,
-                            inset(layout.bounds, 1.5),
-                            Color::TRANSPARENT,
-                            node.theme.radius,
-                            2.0,
-                            c.focus,
-                        )?;
-                    }
-                    Ok(())
-                })?;
-                if transformed {
-                    p.set_transform(Affine::IDENTITY)?;
-                }
-                if let Some(ranges) = trace.as_deref_mut() {
-                    ranges.insert(id.clone(), [start..p.primitive_count(), 0..0]);
-                }
-            }
-            for node in scrolls.into_iter().rev() {
-                finish(p, node, trace.as_deref_mut())?;
-            }
+            tree.nodes(p, layout.boxes(), &[])?;
             for &(b, color) in &build.highlights {
                 if !b.is_empty() {
                     rect(p, b, color.alpha(24), 0., 2., color)?;
                 }
             }
             if let Some(id) = &build.outline
-                && let Some(node) = self.layout.path_to_root(id).next()
+                && let Some(node) = layout.path_to_root(id).next()
                 && let Some(clip) = node.local_visible_bounds()
             {
                 let color = Color::rgb(0x00a1ff);
@@ -580,10 +455,235 @@ impl Paint<'_> {
             }
             Ok(())
         })?;
-        if animating {
+        if tree.animating {
             build.request(Duration::from_millis(8));
         }
         Ok(list)
+    }
+}
+
+// The layout is already in depth-first order. Ordinary widgets keep the flat
+// walk. Enter a painter scope only at a nonidentity layer, including the
+// subtree's closing scrollbar draws before the composite is resolved.
+struct PaintTree<'frame, 'run> {
+    paint: Paint<'frame>,
+    build: &'run Build,
+    trace: Option<&'run mut devtools::PaintRanges>,
+    animating: bool,
+}
+
+fn remaining<'a>(masks: &'a [RoundedClip], inherited: &[RoundedClip]) -> &'a [RoundedClip] {
+    masks.strip_prefix(inherited).unwrap_or(masks)
+}
+
+impl PaintTree<'_, '_> {
+    fn nodes(
+        &mut self,
+        p: &mut Painter<'_>,
+        mut boxes: &[LayoutBox],
+        inherited: &[RoundedClip],
+    ) -> Result<()> {
+        let mut scrolls: Vec<&LayoutBox> = Vec::new();
+        while let Some((layout, rest)) = boxes.split_first() {
+            while let Some(&parent) = scrolls.last() {
+                if layout.id.is_descendant_of(&parent.id) {
+                    break;
+                }
+                scrolls.pop();
+                self.finish(p, parent, inherited)?;
+            }
+            let start = p.primitive_count();
+            let all = layout.ancestor_clips();
+            let masks = remaining(all, inherited);
+            if let Some(&effect) = self.build.layers.get(&layout.id) {
+                let count = rest.partition_point(|child| child.id.is_descendant_of(&layout.id));
+                let (children, after) = rest.split_at(count);
+                let mut layer = |p: &mut Painter<'_>| {
+                    p.with_layer(effect, |p| {
+                        let scrolls = self.node(p, layout, &[], start)?;
+                        self.nodes(p, children, all)?;
+                        if scrolls {
+                            self.finish(p, layout, all)?;
+                        }
+                        Ok(())
+                    })
+                };
+                if masks.is_empty() {
+                    layer(p)?;
+                } else {
+                    p.with_screen_masks(masks, layer)?;
+                }
+                if start == p.primitive_count()
+                    && let Some(trace) = self.trace.as_deref_mut()
+                {
+                    // A transform-only layer was elided. Discard its provisional
+                    // indices before a later sibling reuses those slots.
+                    for node in &boxes[..=count] {
+                        trace.insert(node.id.clone(), [start..start, 0..0]);
+                    }
+                }
+                boxes = after;
+            } else {
+                if self.node(p, layout, masks, start)? {
+                    scrolls.push(layout);
+                }
+                boxes = rest;
+            }
+        }
+        for node in scrolls.into_iter().rev() {
+            self.finish(p, node, inherited)?;
+        }
+        Ok(())
+    }
+
+    fn remember(&mut self, id: &WidgetId, start: usize, p: &Painter<'_>) {
+        if let Some(ranges) = self.trace.as_deref_mut() {
+            ranges.insert(id.clone(), [start..p.primitive_count(), 0..0]);
+        }
+    }
+
+    fn node(
+        &mut self,
+        p: &mut Painter<'_>,
+        layout: &LayoutBox,
+        masks: &[RoundedClip],
+        start: usize,
+    ) -> Result<bool> {
+        let id = &layout.id;
+        let node = &self.build.nodes[id];
+        let transformed = layout.transform != Affine::IDENTITY;
+        if transformed {
+            p.set_transform(layout.transform)?;
+        }
+        // The shadow can still be visible after its panel scrolled
+        // out. Only ancestors clip it, never the panel's own border.
+        let shadow = match &node.visual {
+            Visual::Panel {
+                shadow: Some(s),
+                radius,
+                ..
+            } => Some((*radius, *s)),
+            Visual::Button(_, _, _, Some(s)) => Some((node.theme.radius, *s)),
+            _ => None,
+        };
+        if let Some((radius, shadow)) = shadow
+            && !layout.bounds.is_empty()
+        {
+            p.with_screen_clips(layout.local_clip(), layout.clip, masks, |p| {
+                p.shadow(layout.bounds, radius, shadow)
+            })?;
+        }
+        let Some(clip) = layout.local_visible_bounds() else {
+            if transformed {
+                p.set_transform(Affine::IDENTITY)?;
+            }
+            self.remember(id, start, p);
+            return Ok(false);
+        };
+        let state = self.paint.scene.state(id).expect("current scene");
+        let t = if id.role().focusable() {
+            let target = match node.visual {
+                Visual::Toggle(on) => on,
+                _ => state.hovered(),
+            };
+            let target = if target { 1.0 } else { 0.0 };
+            let (progress, pending) = self
+                .paint
+                .motion
+                .entry(id.clone())
+                .or_insert_with(|| Motion::at(target))
+                .update(
+                    self.paint.frame.time,
+                    target,
+                    Transition::smooth(node.theme.transition),
+                );
+            self.animating |= pending;
+            progress
+        } else {
+            0.0
+        };
+        let info = CanvasInfo {
+            bounds: layout.bounds,
+            clip,
+            state,
+            theme: node.theme,
+            scale: self.paint.frame.scale,
+        };
+        p.with_screen_clips(clip, layout.clip, masks, |p| {
+            let color = control(p, info, id, node, t)?;
+            if let Some(run) = self.paint.paragraphs.get(id) {
+                if let Visual::Editor(e) = &node.visual
+                    && let Some(syntax) = &e.syntax
+                {
+                    syntax.gutter(p, run, layout.bounds, node.theme.colors.muted)?;
+                }
+                text(p, run, node, color, state.focused())?;
+            }
+            if self.paint.input.keyboard_focus && state.focused() && id.role() != Role::TextField {
+                let c = node.theme.colors;
+                rect(
+                    p,
+                    inset(layout.bounds, 1.0),
+                    Color::TRANSPARENT,
+                    node.theme.radius,
+                    3.5,
+                    c.surface,
+                )?;
+                rect(
+                    p,
+                    inset(layout.bounds, 1.5),
+                    Color::TRANSPARENT,
+                    node.theme.radius,
+                    2.0,
+                    c.focus,
+                )?;
+            }
+            Ok(())
+        })?;
+        if transformed {
+            p.set_transform(Affine::IDENTITY)?;
+        }
+
+        self.remember(id, start, p);
+        Ok(layout.scroll.max_offset.x > 0. || layout.scroll.max_offset.y > 0.)
+    }
+
+    fn finish(
+        &mut self,
+        p: &mut Painter<'_>,
+        node: &LayoutBox,
+        inherited: &[RoundedClip],
+    ) -> Result<()> {
+        let start = p.primitive_count();
+        let Some(clip) = node.local_visible_bounds() else {
+            return Ok(());
+        };
+        p.set_transform(node.transform)?;
+        for axis in [Axis::Row, Axis::Column] {
+            if let Some(bar) = scrollbar(node, axis) {
+                p.with_screen_clips(
+                    clip,
+                    node.clip,
+                    remaining(&node.rounded_clips, inherited),
+                    |p| {
+                        draw_scrollbar(
+                            p,
+                            node,
+                            bar,
+                            self.paint.input,
+                            self.build.nodes[&node.id].theme,
+                        )
+                    },
+                )?;
+            }
+        }
+        p.set_transform(Affine::IDENTITY)?;
+        if let Some(ranges) = self.trace.as_deref_mut()
+            && let Some(pair) = ranges.get_mut(&node.id)
+        {
+            pair[1] = start..p.primitive_count();
+        }
+        Ok(())
     }
 }
 

@@ -24,6 +24,7 @@ pub enum SemanticRole {
     Radio,
     Selectable,
     ComboBox,
+    MenuBar,
     Menu,
     MenuItem,
     Disclosure,

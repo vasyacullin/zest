@@ -21,6 +21,9 @@ Use **Rust 1.95+** from the repository root.
 | Command | Try it |
 | --- | --- |
 | `cargo run -p zest-gallery --locked` | Explore the controls, change the [sunset palette](docs/colors.png) and open **Source** to see the Rust code. |
+| `cargo run -p zest-gallery --locked -- --page menus` | Try a [horizontal menu bar and vertical menus](docs/demos.md#nested-menus) with nested commands, keyboard navigation and touch. |
+| `cargo run -p zest-gallery --locked -- --page gradients` | [Edit a gradient](docs/demos.md#gradient-editor), preview linear, radial and conic fills and copy the Rust code. |
+| `cargo run -p zest-gallery --locked -- --page layers` | [Mix layers](docs/demos.md#layer-mixer) in a vector landscape. Fade overlapping shapes together and adjust their colors. |
 | `cargo run -p zest-gallery --example studio --features studio --locked` | Edit a grid, try code completion and preview a theme in [Studio](docs/demos.md#studio). |
 | `cargo run -p zest-gallery --example dock_windows --locked` | [Drag tabs between two windows](docs/demos.md#two-window-docking) and restore the saved layout. |
 | `cargo run -p zest-workbench --locked` | Dock panels, search 100,000 materials and edit a live 3D preview. |
@@ -36,7 +39,7 @@ Add [`zest-ui`](https://crates.io/crates/zest-ui) to your application's
 
 ```toml
 [dependencies]
-zest = { package = "zest-ui", version = "0.2.0", features = ["desktop"] }
+zest = { package = "zest-ui", version = "0.3.0", features = ["desktop"] }
 ```
 
 ```rust
@@ -62,7 +65,8 @@ The `desktop` feature includes `widgets` and re-exports
 [`#[derive(Inspect)]`](docs/extras.md#inspecting-data-and-editing-code)
 through the prelude. You can use it without adding a separate dependency.
 See the feature guide for [local builds](docs/reference.md#start-an-app)
-and [upgrading from 0.1](docs/reference.md#upgrading-from-01).
+and [upgrading from 0.2](docs/reference.md#upgrading-from-02) or
+[0.1](docs/reference.md#upgrading-from-01).
 
 ## Platform examples
 
@@ -72,6 +76,36 @@ and [upgrading from 0.1](docs/reference.md#upgrading-from-01).
 | [Android](docs/android.md#native-editor-and-talkback) | Build the field journal with native text selection and TalkBack. Add `-NativeTheme` to follow Android colors and font scale. |
 | [WebAssembly and WebGPU](demos/webgpu/README.md) | Mix colors in [Ink study](docs/webgpu.png), export CSS and use `?theme=system` to follow browser colors. |
 | [iOS (experimental)](docs/ios.md) | Build the journal for the simulator on macOS. Text selection and VoiceOver still need testing on a physical device. |
+
+## CPU frame benchmarks
+
+The first two scenes draw a grid on a canvas. The other three lay out 240
+clickable color swatches. Each cell shows **p50 / p95 in microseconds** to
+prepare one frame on the CPU. Lower is faster.
+
+| CPU frame, µs (p50 / p95) | Zest | GPUI | gpui-fast | dear-imgui-rs |
+| --- | ---: | ---: | ---: | ---: |
+| Canvas, 1,200 rectangles | 240.4 / 270.1 | 861.2 / 909.3 | 499.4 / 529.7 | 115.4 / 127.2 |
+| Canvas, 4,800 rectangles | 516.4 / 935.4 | 3752.5 / 3901.3 | 2034.2 / 2138.2 | 429.1 / 468.9 |
+| 240 buttons, new colors | 1662.2 / 1934.4 | 1755.3 / 1906.3 | 1584.6 / 1704.6 | 147.0 / 160.9 |
+| 240 buttons, changing widths | 2228.4 / 2553.8 | 2244.9 / 2400.7 | 2144.2 / 2276.2 | 146.2 / 159.8 |
+| 240 buttons, advancing one row | 1883.0 / 2201.1 | 1814.1 / 1923.8 | 1692.3 / 1813.6 | 147.6 / 159.5 |
+
+We ran release builds of Zest 0.3.0, GPUI 0.3.0, gpui-fast 0.1.24 and
+dear-imgui-rs 0.24.0 with Rust 1.100.1 (x64 MSVC) on an Intel Core i7-6950X
+running Windows 11 Pro (build 26220, High Performance). Each scene uses
+800 × 600 pixels at 100% scale. We report the median of each percentile
+across eight runs of 500 frames after 80 warmup frames per run.
+
+**Host load matters.** All four binaries ran sequentially on the same logical
+processor (CPU 10, Above Normal priority) while other builds were running.
+Average host CPU utilization was 100%. Treat small differences with caution.
+
+The adapters check the same rectangle positions, sizes and colors. They
+produce different CPU outputs, from display lists to triangle data. These
+times exclude text, GPU rendering and presentation. They do not predict FPS.
+
+[Methodology and commands](benchmarks/README.md) · [80,000 frame times](benchmarks/windows-x64.csv) · [Zest with text and input](docs/performance.md#widget-frames)
 
 ## Guides
 

@@ -10,7 +10,7 @@ Use the [published library](https://crates.io/crates/zest-ui) with Rust 1.95 or 
 
 ```toml
 [dependencies]
-zest = { package = "zest-ui", version = "0.2.0", features = ["desktop"] }
+zest = { package = "zest-ui", version = "0.3.0", features = ["desktop"] }
 ```
 
 To work against a local checkout, use this dependency instead.
@@ -49,9 +49,23 @@ See the [frame benchmarks and GPU checks](performance.md) to measure
 redraw, editing, animation, scrolling and the cost of text rendering.
 The [gallery sources](../demos/gallery/src) use the public API throughout.
 
+### Upgrading from 0.2
+
+The widget entry points `menu_button` and `context_menu` still accept flat
+menus. To add levels, pass [nested commands](widgets.md#nested-menus).
+Handle `SemanticRole::MenuBar` when matching roles exhaustively. A menu
+item can report `SemanticValue::Expanded` for a branch or
+`SemanticValue::Checked` for a check mark.
+
+Custom renderers need to handle three new [display list commands](#display-lists-and-clipping)
+for multi-stop gradients and isolated layers. That section also lists the
+new paint errors and frame statistics. For changing host textures inside
+a layer, [prepare the passes](paths.md#isolated-layers) before opening
+the application render pass.
+
 ### Upgrading from 0.1
 
-Update the dependency to `0.2.0` and keep the `zest` import. If you construct
+Update the dependency to `0.3.0` and keep the `zest` import. If you construct
 `WindowOptions` with a struct literal, use `..WindowOptions::new("My app")`
 to fill in the new `native_theme`, `decorations` and `caption_colors` fields.
 Call [`with_native_theme(true)`](themes.md#platform-appearance) to follow the
@@ -96,6 +110,50 @@ the `Inspect` trait and the matching derive macro.
 explicit-key scene builder used by `Scene::update`. The default build has no
 window, renderer, text or layout dependency. High-level API names may still
 change during development.
+
+### Choosing a menu API
+
+For widgets, build one tree with `MenuItem::submenu` and use
+[`ui.menu_bar` or `ui.vertical_menu`](widgets.md#nested-menus). The
+same tree can be passed to a button or attached as a context menu.
+
+For embedded windows, use nested callbacks. The local workspace crate is
+`zest_immediate`. In the combined package with feature `immediate`, import
+`zest::immediate::Ui`. The menu bar wraps to fit its window. Vertical
+groups and submenus open sideways. When another column would cover
+an earlier one, the submenu opens in place. Its back row stays visible
+as the commands scroll.
+
+```rust
+use zest_immediate::Ui;
+
+// Call inside the application's window on every frame.
+fn menus(ui: &Ui, grid: &mut bool) -> bool {
+    let mut export_png = false;
+    ui.menu_bar(|| {
+        ui.menu("File", || {
+            ui.menu("Export", || {
+                export_png = ui.menu_item("PNG");
+            });
+        });
+    });
+    ui.vertical_menu(|| {
+        ui.menu("View", || {
+            ui.menu_item_toggle_no_shortcut("Grid", grid, true);
+        });
+    });
+    export_png
+}
+```
+
+Press F10 to focus the first visible bar heading. Use the arrow keys to
+navigate and Enter or Space to select. Escape closes the deepest popup.
+Custom event loops can feed `Io::add_key_event`, `Io::add_mouse_pos_event`
+and `Io::add_mouse_button_event` before `Context::frame`. Hosts already using
+`WinitPlatform` should forward each event only once. A custom editor can
+call `Io::request_text_input` each frame while focused so menu navigation
+leaves its keys alone. `Io::has_keyboard_input` also reports repeats and
+committed text from an input method.
 
 ## More examples and checks
 
@@ -718,15 +776,29 @@ Author shaders in [src/shaders](../crates/zest-gpu/src/shaders).
 [build.rs](../crates/zest-gpu/build.rs) runs the [WESL linker](https://docs.rs/wesl/0.4.0/wesl/struct.Wesl.html#method.build_artifact)
 on the host and tracks imported files. Cargo places the linked WGSL in `OUT_DIR`.
 `wgpu` receives that artifact through `ShaderSource::Wgsl`. Naga tests parse
-and validate the result and check all three entry points. The application ships the
+and validate the result and check both vertex and fragment entry points. The application ships the
 compiled source without a runtime WESL dependency.
 
 `Renderer::new` binds a window. `Renderer::headless` selects a device for
 offscreen work. `Renderer::from_device` accepts an existing device, queue and
 target format, preserving the host's callbacks. `bundle_list` and
 `FrameRenderer::bundle` record reusable native `wgpu::RenderBundle` values.
+Use a viewport starting at the attachment's top-left with the recorded
+physical size. Masks and multi-stop gradients use the fragment's pixel
+position. To position a layer inside a larger target, record it at the
+target's size and translate the painter or composite a separate texture.
 The [embedding check](../demos/gallery/src/gpu_checks.rs) renders over a host
 background, samples a changing host texture and replays a saved bundle.
+
+For direct images the saved bundle reads the texture on replay. For blur
+prefixes and [isolated layers](paths.md#isolated-layers), `bundle_list` and
+`FrameRenderer::bundle` submit the offscreen work at recording time.
+`Renderer::prepare_bundle_list` and `FrameRenderer::prepare_bundle` return a
+`PreparedBundle` for host-controlled submission. Call `encode` after producing
+the live inputs on the host's encoder and before opening the output pass.
+Execute the returned bundle in that pass. The [host example](widgets.md#embed-in-a-wgpu-application)
+uses a single-sample attachment.
+
 `Renderer::from_device_with_samples` accepts the host pass's sample count
 (1 or 4). For standalone windows and captures configure
 `RendererOptions::sample_count`. Four samples enable MSAA with an internal
@@ -812,16 +884,33 @@ instance data (currently 88 bytes, including the off-axis displacement).
 The vertex shader expands a rectangle into two triangles and a triangle
 instance into one visible triangle. Solids, lines, gradients, path triangles
 and rounded rectangles can share a draw with images. A change of sampled
-texture or a backdrop operation starts a new run. An image between two solids takes one draw and
+texture, layer boundary or backdrop operation starts a new run. An image between two solids takes one draw and
 keeps painter order. Small text bitmaps share a bounded atlas. Two reusable buffer
 slots grow to a power-of-two capacity within device limits. An empty list
 clears the target without allocating an instance buffer. The CPU counters
 in `last_frame_stats()` cover primitive count, draw calls, uploaded instance
-bytes and selected buffer capacity. `clip_bytes` counts a separate mask table
-for rounded and transformed clips. The renderer uses a second pipeline
-on demand. It requires two bind groups and one read-only fragment storage
-buffer on a host device. The default pipeline needs neither the mask buffer
-nor a mask lookup.
+bytes and selected buffer capacity. Rounded clips, transformed clips and
+[multi-stop gradients](paths.md#multi-stop-gradients) share one optional
+fragment storage buffer. `clip_bytes` counts the per-instance clip indices
+and mask links. `gradient_bytes` counts one four-byte length and 20 bytes
+per stop for each distinct stop allocation. Clones share this upload even
+when their geometry differs. All triangles in a mesh evaluate the same
+gradient at physical pixel centers, including with multisampling enabled.
+The renderer creates this pipeline on demand.
+It requires two bind groups and one read-only fragment storage buffer on a
+host device. Plain shapes, images, `LinearGradient` and `SrgbGradient` can
+use the default pipeline without the table when no masks are needed.
+
+`layer_count` counts visible isolated groups. `layer_bytes` is the size of
+their resolved color pixels, excluding blur, alignment and multisampling.
+`layer_reuses` counts matching resolved texture slots retained from the
+previous frame. `trim_memory()` releases the renderer's retained slots.
+`draw_calls` includes offscreen draws and replayed backdrop prefixes.
+Each group renders into the enclosing rectangle of its transformed vertices,
+rounded out to physical pixels and restricted to the viewport. Groups of the
+same size share a multisample attachment. A 512 MiB budget covers resolved
+layers, backdrop prefixes and their multisample attachments, charging each
+texture in 64 KiB increments. Oversized plans fail before target allocation.
 
 `--smoke` presents 20 frames, requests a window resize, tests zero-size
 suspend/resume, then reads offscreen renders back from the GPU. Eighteen
@@ -928,15 +1017,30 @@ Invalid quad input is rejected even when clipped out. A returned clip-scope erro
 rolls back its commands, and a failed list builder exposes no partial snapshot.
 Child painters preserve the parent's clip without a mutable global clip stack.
 Clipping trims axis-aligned rectangles and adjusts image UVs on the CPU.
-`Painter::rounded_rect`, `gradient`, `shadow`, `line` and `circle` keep their original geometry when
-partly clipped. The shader computes antialiasing coverage in physical pixels.
-`Painter::triangle` clips both winding orders. The optional `paths` feature
-adds `PathMesh` and `Painter::mesh`. See [vector drawing](paths.md).
+`Painter::rounded_rect`, `gradient`, `fill_gradient`, `shadow`, `line` and
+`circle` keep their original geometry when partly clipped. The shader computes
+antialiasing coverage in physical pixels.
+`Painter::triangle`, `triangle_gradient`, `fill_triangles` and
+`fill_triangles_gradient` clip both winding orders. The
+optional `paths` feature adds `PathMesh`, `Painter::mesh` and
+`Painter::mesh_gradient`. See [vector drawing](paths.md).
 `Painter::with_rounded_clip` applies a shared antialiased mask to every
 primitive in a scope. Nested masks intersect without creating new draw calls.
 Custom renderers should pair `DisplayList::primitives()` with
 `DisplayList::rounded_clips()`. Each span indexes the original primitive
 order. Iterate spans in reverse to visit enclosing masks before their children.
+
+When updating a custom renderer from 0.2.0, handle `Primitive::GradientFill`
+and `Primitive::GradientTriangle` by looking up each command's gradient
+index in the same snapshot's `DisplayList::gradients()`. A
+`Primitive::Layer { layer, count }` at index `i` groups the next `count`
+commands, including any nested layer markers and transforms. Draw that
+range over transparent black and composite it at `i`, then continue at
+`i + 1 + count`. Apply masks indexed at the marker to the composite once.
+Exhaustive error matches also need `PaintError::InvalidGradient` and
+`PaintError::InvalidLayer`. Include `gradient_bytes`, `layer_count`,
+`layer_bytes` and `layer_reuses` when constructing `gpu::FrameStats`, or use
+`..Default::default()`.
 
 ## Image resources
 

@@ -6,7 +6,7 @@ use std::{
 use std::{ops::Range, sync::Arc};
 use zest_core::Scene;
 use zest_layout::LayoutSnapshot;
-use zest_paint::DisplayList;
+use zest_paint::{DisplayList, Primitive};
 
 // Keep indices into the immutable frame instead of cloning geometry. The
 // second interval belongs to scrollbars drawn after the widget's children.
@@ -16,19 +16,37 @@ pub(crate) struct PaintRecord {
     pub ranges: PaintRanges,
 }
 impl PaintRecord {
+    // Indices are local to a snapshot. Compare colors and geometry even when
+    // the same slot is reused, and ignore renumbering caused by other widgets.
+    fn commands(
+        &self,
+        range: &Range<usize>,
+    ) -> impl Iterator<Item = (Primitive, Option<&Gradient>)> {
+        self.list
+            .primitives()
+            .skip(range.start)
+            .take(range.len())
+            .map(|mut command| {
+                let fill = if let Primitive::GradientFill { gradient, .. }
+                | Primitive::GradientTriangle { gradient, .. } = &mut command
+                {
+                    let fill = &self.list.gradients()[*gradient];
+                    *gradient = 0;
+                    Some(fill)
+                } else {
+                    None
+                };
+                (command, fill)
+            })
+    }
+
     fn changed(&self, previous: &Self, id: &WidgetId) -> bool {
         let (Some(now), Some(old)) = (self.ranges.get(id), previous.ranges.get(id)) else {
             return false;
         };
-        now.iter().zip(old).any(|(a, b)| {
-            a.len() != b.len()
-                || !self
-                    .list
-                    .primitives()
-                    .skip(a.start)
-                    .take(a.len())
-                    .eq(previous.list.primitives().skip(b.start).take(b.len()))
-        })
+        now.iter()
+            .zip(old)
+            .any(|(a, b)| a.len() != b.len() || !self.commands(a).eq(previous.commands(b)))
     }
 }
 

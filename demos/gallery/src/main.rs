@@ -10,10 +10,13 @@ mod controls;
 mod demo;
 mod dialogs;
 mod gpu_checks;
+mod gradients;
 mod icons;
 mod images;
+mod layers;
 mod lists;
 mod map;
+mod menus;
 #[cfg(test)]
 mod tests;
 mod text;
@@ -29,6 +32,7 @@ fn main() -> Result {
     let mut gallery = Gallery::default();
     let mut options = Options::new(1100., 740.);
     let mut theme_path = None;
+    let mut menu_path = None;
     while let Some(arg) = args.next() {
         let mut value = || {
             args.next()
@@ -36,6 +40,7 @@ fn main() -> Result {
         };
         match arg.as_str() {
             "--commands" => gallery.show_commands = true,
+            "--open-menu" => menu_path = Some(value()?),
             "--theme-editor" => gallery.themes.requested = true,
             "--theme-file" => theme_path = Some(PathBuf::from(value()?)),
             "--tab" => {
@@ -64,19 +69,27 @@ fn main() -> Result {
                     "dialogs" => Page::Dialogs,
                     "map" => Page::Map,
                     "colors" => Page::Colors,
+                    "gradients" => Page::Gradients,
+                    "layers" => Page::Layers,
+                    "menus" => Page::Menus,
                     p => return Err(format!("unknown page {p}").into()),
                 }
             }
             "--help" | "-h" => {
                 println!(
                     "zest-gallery [--theme light|dark|contrast] [--theme-file path.json] [--theme-editor]
-  [--page controls|text|lists|canvas|images|dialogs|map|colors] [--tab preview|source|inspect]
-  [--commands] {}",zest_demo::USAGE
+  [--page controls|text|lists|canvas|images|dialogs|map|colors|gradients|layers|menus] [--tab preview|source|inspect]
+  [--commands] [--open-menu Design/Petals] {}",zest_demo::USAGE
                 );
                 return Ok(());
             }
             _ => options.parse(&arg, value)?,
         }
+    }
+    if menu_path.is_some()
+        && (!options.offscreen() || gallery.page != Page::Menus || gallery.tab != Tab::Preview)
+    {
+        return Err("--open-menu needs --page menus in an offscreen preview".into());
     }
     let mut ctx = gallery.context();
     if let Some(path) = theme_path {
@@ -91,6 +104,19 @@ fn main() -> Result {
         let (input, mut renderer) = options.headless()?;
         if gallery.tab == Tab::Inspect {
             ctx.frame(input, |ui| gallery.ui(ui))?;
+        }
+        if let Some(path) = menu_path {
+            for label in path.split('/') {
+                ctx.frame(input, |ui| gallery.ui(ui))?;
+                let query = zest::semantics::SemanticQuery::new()
+                    .role(SemanticRole::MenuItem)
+                    .named(label)
+                    .input_allowed(true);
+                let target = ctx.semantics().find_target(query)?;
+                if !ctx.activate(&target) {
+                    return Err(format!("cannot activate menu item {label}").into());
+                }
+            }
         }
         let frame = ctx.frame(input, |ui| gallery.ui(ui))?;
         options.capture(&mut renderer, &ctx, &frame)?;

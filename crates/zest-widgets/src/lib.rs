@@ -14,6 +14,7 @@ pub use code::CodeEditor;
 #[cfg(feature = "images")]
 mod decode;
 mod editor;
+mod gradient_editor;
 mod image;
 #[cfg(feature = "theme-files")]
 mod theme_editor;
@@ -42,6 +43,7 @@ pub use context::EditorSnapshot;
 pub use context::{Context, Frame, FrameInput, FrameStats, UiError};
 pub use controls::{Button, ButtonStyle, Icon, Label, ProgressBar, Slider, SliderInfo};
 pub use editor::TextEdit;
+pub use gradient_editor::GradientEditor;
 pub use image::{Image, ImageData, ImageFilter, ImageFit, InvalidImage, Texture};
 pub use input::{Cursor, Event, Key, Modifiers, TouchPhase};
 pub use list::{ListAnchor, ListLayout, ListRange};
@@ -65,10 +67,10 @@ pub mod prelude {
     pub use crate::{
         Affine, Align, Axis, Button, ButtonStyle, Canvas, CanvasInfo, CanvasProjection, CanvasText,
         CanvasTransform, CanvasView, Color, ColorPicker, Context, Edges, Event, Font, Frame,
-        FrameInput, Image, ImageData, ImageFilter, ImageFit, Justify, Key, Label, Length,
-        ListLayout, Logical, Modifiers, Panel, Point, ProgressBar, Rect, Response, ScaleFactor,
-        Size, Slider, SliderInfo, Style, TextEdit, Theme, TouchPhase, Transition, Ui, UiError,
-        Widget, WidgetId,
+        FrameInput, GradientEditor, Image, ImageData, ImageFilter, ImageFit, Justify, Key, Label,
+        Length, ListLayout, Logical, Modifiers, Panel, Point, ProgressBar, Rect, Response,
+        ScaleFactor, Size, Slider, SliderInfo, Style, TextEdit, Theme, TouchPhase, Transition, Ui,
+        UiError, Widget, WidgetId,
     };
     pub use crate::{
         AsyncResource, ComboBox, ListAnchor, ListRange, LoadState, MenuItem, RepaintSignal,
@@ -81,8 +83,8 @@ pub mod prelude {
     #[cfg(feature = "paths")]
     pub use zest_paint::path::PathMesh;
     pub use zest_paint::{
-        Line, LinearGradient, PaintError, Painter, Quad, RoundedClip, RoundedRect, Shadow,
-        SrgbGradient, Triangle,
+        Gradient, GradientKind, GradientSpread, GradientStop, Layer, Line, LinearGradient,
+        PaintError, Painter, Quad, RoundedClip, RoundedRect, Shadow, SrgbGradient, Triangle,
     };
     pub use zest_text::TextBuffer;
 }

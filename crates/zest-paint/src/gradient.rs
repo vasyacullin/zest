@@ -1,5 +1,200 @@
 use super::{PaintError, Painter, Primitive, validate_color};
+use std::sync::Arc;
 use zest_core::geometry::{Logical, Rect};
+
+/// A straight linear RGBA color at a position in the unit interval.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GradientStop {
+    pub offset: f32,
+    pub color: [f32; 4],
+}
+
+impl GradientStop {
+    pub const fn new(offset: f32, color: [f32; 4]) -> Self {
+        Self { offset, color }
+    }
+}
+
+impl<C: Into<[f32; 4]>> From<(f32, C)> for GradientStop {
+    fn from((offset, color): (f32, C)) -> Self {
+        Self::new(offset, color.into())
+    }
+}
+
+/// Coordinates and radii are fractions of the original width and height.
+/// Angles increase clockwise from the positive x axis, in radians.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum GradientKind {
+    /// Project onto the line segment, accounting for the box's aspect ratio.
+    Linear { start: [f32; 2], end: [f32; 2] },
+    /// Span the full box in the specified direction.
+    Angled { radians: f32 },
+    /// The ellipse through the two radii has gradient coordinate one.
+    Radial { center: [f32; 2], radii: [f32; 2] },
+    /// One clockwise turn, starting at the specified angle.
+    Conic { center: [f32; 2], radians: f32 },
+}
+
+/// How a gradient continues outside its unit interval.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum GradientSpread {
+    /// Extend the endpoint colors.
+    #[default]
+    Pad,
+    /// Restart at zero after every unit.
+    Repeat,
+    /// Reverse direction after every unit.
+    Reflect,
+}
+
+/// A reusable fill for panels and custom drawing. Cloning shares the stops.
+/// Supply at least two stops in nondecreasing order. Equal offsets create
+/// hard edges, with the last stop at that offset winning an exact tie.
+///
+/// ```
+/// use zest_core::geometry::Rect;
+/// use zest_paint::{DisplayList, Gradient, PaintError};
+///
+/// let glow = Gradient::radial([0.4, 0.5], [0.5, 0.8], [
+///     (0., [1., 0.8, 0.2, 1.]),
+///     (0.6, [1., 0.2, 0.1, 0.5]),
+///     (1., [0.; 4]),
+/// ]);
+/// let list = DisplayList::build(|p| {
+///     p.fill_gradient(Rect::from_xywh(0., 0., 160., 100.), 12., &glow)
+/// })?;
+/// assert_eq!(list.gradients(), &[glow]);
+/// # Ok::<(), PaintError>(())
+/// ```
+#[derive(Debug, Clone, PartialEq)]
+#[must_use]
+pub struct Gradient {
+    pub kind: GradientKind,
+    pub spread: GradientSpread,
+    stops: Arc<[GradientStop]>,
+}
+
+impl Gradient {
+    pub fn new(
+        kind: GradientKind,
+        stops: impl IntoIterator<Item = impl Into<GradientStop>>,
+    ) -> Self {
+        Self {
+            kind,
+            spread: GradientSpread::Pad,
+            stops: stops.into_iter().map(Into::into).collect(),
+        }
+    }
+
+    /// The endpoints may lie outside the box, but must be distinct.
+    pub fn linear(
+        start: [f32; 2],
+        end: [f32; 2],
+        stops: impl IntoIterator<Item = impl Into<GradientStop>>,
+    ) -> Self {
+        Self::new(GradientKind::Linear { start, end }, stops)
+    }
+
+    /// Zero runs left to right. A quarter turn runs top to bottom.
+    pub fn angled(radians: f32, stops: impl IntoIterator<Item = impl Into<GradientStop>>) -> Self {
+        Self::new(GradientKind::Angled { radians }, stops)
+    }
+
+    pub fn radial(
+        center: [f32; 2],
+        radii: [f32; 2],
+        stops: impl IntoIterator<Item = impl Into<GradientStop>>,
+    ) -> Self {
+        Self::new(GradientKind::Radial { center, radii }, stops)
+    }
+
+    pub fn conic(
+        center: [f32; 2],
+        radians: f32,
+        stops: impl IntoIterator<Item = impl Into<GradientStop>>,
+    ) -> Self {
+        Self::new(GradientKind::Conic { center, radians }, stops)
+    }
+
+    pub fn spread(mut self, spread: GradientSpread) -> Self {
+        self.spread = spread;
+        self
+    }
+
+    pub fn stops(&self) -> &[GradientStop] {
+        &self.stops
+    }
+
+    /// Edit a ramp in place. Copies are made only if another fill or an
+    /// earlier display list shares the colors. Keep offsets in sorted order.
+    pub fn stops_mut(&mut self) -> &mut [GradientStop] {
+        Arc::make_mut(&mut self.stops)
+    }
+
+    /// Paint validates the geometry, positions and colors even when clipped.
+    pub fn validate(&self) -> Result<(), PaintError> {
+        let finite = |v: [f32; 2]| v.into_iter().all(f32::is_finite);
+        let valid = match self.kind {
+            GradientKind::Linear { start, end } => finite(start) && finite(end) && start != end,
+            GradientKind::Angled { radians } => radians.is_finite(),
+            GradientKind::Radial { center, radii } => {
+                finite(center) && finite(radii) && radii.into_iter().all(|r| r > 0.)
+            }
+            GradientKind::Conic { center, radians } => finite(center) && radians.is_finite(),
+        };
+        if !valid || self.stops.len() < 2 {
+            return Err(PaintError::InvalidGradient);
+        }
+        let mut previous = 0.;
+        for stop in self.stops() {
+            if !(previous..=1.).contains(&stop.offset) {
+                return Err(PaintError::InvalidGradient);
+            }
+            validate_color(stop.color)?;
+            previous = stop.offset;
+        }
+        Ok(())
+    }
+
+    /// Sample the color ramp at a gradient coordinate. Interpolation uses
+    /// premultiplied linear light. The result is straight RGBA for painting.
+    pub fn sample(&self, t: f32) -> Result<[f32; 4], PaintError> {
+        self.validate()?;
+        if !t.is_finite() {
+            return Err(PaintError::InvalidGradient);
+        }
+        let t = match self.spread {
+            GradientSpread::Pad => t.clamp(0., 1.),
+            GradientSpread::Repeat => t - t.floor(),
+            GradientSpread::Reflect => {
+                // Leave coordinates in the first period unchanged. Subtracting
+                // from one twice can move an exact hard stop to its left.
+                let phase = t.abs() % 2.;
+                phase.min(2. - phase)
+            }
+        };
+        let i = self.stops.partition_point(|s| s.offset <= t);
+        if i == 0 || i == self.stops.len() {
+            return Ok(self.stops[i.saturating_sub(1)].color);
+        }
+        let a = self.stops[i - 1];
+        let b = self.stops[i];
+        if a.offset == t {
+            return Ok(a.color);
+        }
+        let f = (t - a.offset) / (b.offset - a.offset);
+        let wa = (1. - f) * a.color[3];
+        let wb = f * b.color[3];
+        let alpha = wa + wb;
+        let mut result = [0., 0., 0., alpha];
+        if alpha > 0. {
+            for (i, value) in result[..3].iter_mut().enumerate() {
+                *value = (a.color[i] * wa + b.color[i] * wb) / alpha;
+            }
+        }
+        Ok(result)
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GradientDirection {
@@ -39,7 +234,7 @@ impl SrgbGradient {
     }
 }
 
-fn validate_box(bounds: Rect<Logical>, radius: f32) -> Result<(), PaintError> {
+pub(super) fn validate_box(bounds: Rect<Logical>, radius: f32) -> Result<(), PaintError> {
     if bounds.is_empty() || !super::finite_rect(bounds) {
         return Err(PaintError::InvalidBounds);
     }
@@ -89,6 +284,31 @@ impl LinearGradient {
 }
 
 impl Painter<'_> {
+    /// Draw a reusable fill as one primitive. Cropping preserves the original
+    /// coordinate system, including the center and radii of a radial fill.
+    pub fn fill_gradient(
+        &mut self,
+        bounds: Rect<Logical>,
+        radius: f32,
+        gradient: &Gradient,
+    ) -> Result<(), PaintError> {
+        validate_box(bounds, radius)?;
+        gradient.validate()?;
+        if let Some(visible) = self.visible_bounds(bounds)
+            && gradient.stops.iter().any(|s| s.color[3] != 0.)
+        {
+            let index = self.list.gradients.len();
+            self.list.gradients.push(gradient.clone());
+            self.push_shape(Primitive::GradientFill {
+                bounds,
+                visible,
+                radius: radius.min((bounds.size.width.min(bounds.size.height) * 0.5) as f32),
+                gradient: index,
+            });
+        }
+        Ok(())
+    }
+
     pub fn srgb_gradient(&mut self, mut gradient: SrgbGradient) -> Result<(), PaintError> {
         gradient.validate()?;
         if gradient.corners.iter().any(|stop| stop[3] != 0) {
@@ -124,6 +344,117 @@ impl Painter<'_> {
 mod tests {
     use super::*;
     use crate::DisplayList;
+
+    const RED: [f32; 4] = [1., 0., 0., 1.];
+    const BLUE: [f32; 4] = [0., 0., 1., 1.];
+    const STOPS: [(f32, [f32; 4]); 2] = [(0., RED), (1., BLUE)];
+
+    #[test]
+    fn hard_stops_and_transparent_colors_use_the_same_ramp() {
+        let gradient = Gradient::angled(
+            0.,
+            [(0.2, RED), (0.5, RED), (0.5, BLUE), (0.9, [1., 0., 0., 0.])],
+        );
+        for t in [-2., 0., 0.2, 0.4999] {
+            assert_eq!(gradient.sample(t), Ok(RED));
+        }
+        assert_eq!(gradient.sample(0.5), Ok(BLUE));
+        assert_eq!(gradient.sample(0.7), Ok([0., 0., 1., 0.5]));
+        assert_eq!(gradient.sample(1.).unwrap()[3], 0.);
+        assert_eq!(gradient.sample(f32::NAN), Err(PaintError::InvalidGradient));
+    }
+
+    #[test]
+    fn spread_is_defined_before_zero_and_at_period_boundaries() {
+        let line = Gradient::linear([0., 0.], [0.25, 0.], STOPS);
+        let repeat = line.clone().spread(GradientSpread::Repeat);
+        let reflect = line.clone().spread(GradientSpread::Reflect);
+        for t in [-1.25, -0.25, 0.75, 1.75] {
+            assert_eq!(repeat.sample(t), line.sample(0.75));
+        }
+        for t in [-2.25, -0.25, 0.25, 1.75] {
+            assert_eq!(reflect.sample(t), line.sample(0.25));
+        }
+        assert_eq!(line.sample(1.25), Ok(BLUE));
+        assert_eq!(repeat.sample(1.), Ok(RED));
+        assert_eq!(reflect.sample(1.), Ok(BLUE));
+        assert_eq!(reflect.sample(2.), Ok(RED));
+        let edge = Gradient::angled(0., [(0.2, RED), (0.2, BLUE)]).spread(GradientSpread::Reflect);
+        for t in [0.2_f32, -0.2] {
+            assert_eq!(edge.sample(t), Ok(BLUE));
+            assert_eq!(edge.sample(t.abs().next_down()), Ok(RED));
+        }
+    }
+
+    #[test]
+    fn invalid_gradients_fail_inside_an_empty_clip() {
+        let bounds = Rect::from_xywh(10., 20., 60., 80.);
+        let paint = |fill| {
+            DisplayList::build(|p| {
+                p.with_clip(Rect::from_xywh(0., 0., 0., 0.), |p| {
+                    p.fill_gradient(bounds, 0., &fill)
+                })
+            })
+        };
+        for fill in [
+            Gradient::linear([0.; 2], [0.; 2], STOPS),
+            Gradient::linear([f32::NAN, 0.], [1.; 2], STOPS),
+            Gradient::angled(f32::INFINITY, STOPS),
+            Gradient::conic([0., f32::NAN], 0., STOPS),
+            Gradient::conic([0.; 2], f32::NAN, STOPS),
+            Gradient::radial([0.; 2], [0., 1.], STOPS),
+            Gradient::radial([0.; 2], [1., -1.], STOPS),
+            Gradient::angled(0., std::iter::empty::<GradientStop>()),
+            Gradient::angled(0., [(0., RED)]),
+            Gradient::angled(0., [(0.3, RED), (0.1, BLUE)]),
+            Gradient::angled(0., [(0., RED), (f32::NAN, BLUE)]),
+            Gradient::angled(0., [(-0.1, RED), (1., BLUE)]),
+            Gradient::angled(0., [(0., RED), (1.1, BLUE)]),
+        ] {
+            assert_eq!(paint(fill), Err(PaintError::InvalidGradient));
+        }
+        assert_eq!(
+            paint(Gradient::angled(0., [(0., RED), (1., [f32::NAN; 4])])),
+            Err(PaintError::InvalidColor)
+        );
+    }
+
+    #[test]
+    fn failed_scopes_and_culled_fills_leave_no_orphaned_stops() {
+        let bounds = Rect::from_xywh(8., 10., 100., 50.);
+        let crop = Rect::from_xywh(32., 15., 48., 30.);
+        let first = Gradient::conic([0.3, 0.4], -1., STOPS);
+        let last = Gradient::radial([0.5; 2], [0.5; 2], STOPS);
+        let list = DisplayList::build(|p| {
+            p.fill_gradient(bounds, 0., &first)?;
+            let result = p.with_rounded_clip(crop, 8., |p| {
+                p.fill_gradient(bounds, 2., &first)?;
+                p.fill_gradient(bounds, -1., &last)
+            });
+            assert_eq!(result, Err(PaintError::InvalidStroke));
+            p.with_clip(Rect::from_xywh(500., 0., 200., 100.), |p| {
+                p.fill_gradient(bounds, 2., &first)
+            })?;
+            let clear = Gradient::angled(0., [(0., [0.; 4]), (1., [0.; 4])]);
+            p.fill_gradient(bounds, 0., &clear)?;
+            p.with_rounded_clip(crop, 4., |p| p.fill_gradient(bounds, 100., &last))
+        })
+        .unwrap();
+        assert_eq!(list.gradients(), &[first, last]);
+        assert_eq!(list.len(), 2);
+        assert_eq!(list.rounded_clips().len(), 1);
+        assert_eq!(list.rounded_clips()[0].range, 1..2);
+        assert_eq!(
+            list.primitives().next_back(),
+            Some(Primitive::GradientFill {
+                bounds,
+                visible: crop,
+                radius: 25.,
+                gradient: 1,
+            })
+        );
+    }
+
     #[test]
     fn srgb_gradient_keeps_translucent_corners_and_culls_empty_fields() {
         let bounds = Rect::from_xywh(8., 12., 70., 40.);

@@ -130,7 +130,9 @@ fn replay_layer(host: &mut FrameRenderer, samples: u32) -> Result {
     let source = texture(
         1,
         1,
-        wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        wgpu::TextureUsages::TEXTURE_BINDING
+            | wgpu::TextureUsages::COPY_DST
+            | wgpu::TextureUsages::RENDER_ATTACHMENT,
         1,
     );
     let msaa = (samples > 1).then(|| {
@@ -143,6 +145,14 @@ fn replay_layer(host: &mut FrameRenderer, samples: u32) -> Result {
             .is_err()
     );
     let handle = layer.register_texture(&source)?;
+    // The direct draw stays live. A draw inside an isolated group is sampled
+    // at bundle creation, before the host updates its source for each replay.
+    queue.write_texture(
+        source.as_image_copy(),
+        &[255, 255, 255, 255],
+        wgpu::TexelCopyBufferLayout::default(),
+        source.size(),
+    );
     assert!(!host.remove_image(handle)?);
     let mut ctx = Context::new();
     ctx.theme.colors.background = Color::TRANSPARENT;
@@ -160,6 +170,25 @@ fn replay_layer(host: &mut FrameRenderer, samples: u32) -> Result {
             move |p, _| {
                 let b = Rect::from_xywh(0., 0., 32., 32.);
                 p.with_rounded_clip(b, 16., |p| p.image(Image::new(handle, b)))?;
+                p.with_opacity(0.5, |p| {
+                    let bounds = Rect::from_xywh(36., 4., 20., 24.);
+                    p.quad(Quad {
+                        bounds,
+                        color: [1., 0., 0., 1.],
+                    })?;
+                    p.image(Image::new(handle, bounds))
+                })?;
+                let stops = [
+                    (0., Color::WHITE),
+                    (0.5, Color::WHITE),
+                    (0.5, Color::BLACK),
+                    (1., Color::BLACK),
+                ];
+                p.fill_gradient(
+                    Rect::from_xywh(100., 0., 24., 32.),
+                    4.,
+                    &Gradient::angled(0., stops),
+                )?;
                 p.triangle(Triangle::new(
                     [
                         Point::new(64., 0.),
@@ -173,6 +202,8 @@ fn replay_layer(host: &mut FrameRenderer, samples: u32) -> Result {
         ui.add(Label::new("Overlay").color(Color::WHITE));
     })?;
     let bundle = layer.bundle(&frame)?;
+    let live = layer.prepare_bundle(&frame)?;
+    assert_eq!(live.prepass_count(), 1);
     let uploads = layer.renderer().upload_stats();
     assert_eq!(uploads.queue_uploads, 1);
     let _ = layer.bundle(&frame)?;
@@ -182,9 +213,11 @@ fn replay_layer(host: &mut FrameRenderer, samples: u32) -> Result {
     assert_eq!(layer.renderer().image_stats().live, 1);
     let _ = layer.bundle(&frame)?;
     assert_eq!(layer.renderer().upload_stats().queue_uploads, 2);
-    // A later bundle evicts the first one's text from the automatic cache.
+    // A later bundle evicts the first one's text and has its own gradient data.
     let next = ctx.frame(size, |ui| {
         ui.label("Another layer");
+        let fill = Gradient::angled(0., [(0., Color::BLACK), (1., Color::WHITE)]);
+        ui.gradient_panel(Panel::row().height(20.), &fill, |_| {});
     })?;
     let _ = layer.bundle(&next)?;
     assert!(layer.remove_image(handle)?);
@@ -204,14 +237,41 @@ fn replay_layer(host: &mut FrameRenderer, samples: u32) -> Result {
             move |p, info| p.image(Image::new(id, info.bounds)),
         );
     })?;
-    for rgba in [[255, 0, 0, 255], [0, 255, 0, 255]] {
-        queue.write_texture(
-            source.as_image_copy(),
-            &rgba,
-            wgpu::TexelCopyBufferLayout::default(),
-            source.size(),
-        );
+    for (refresh, red) in [(false, true), (true, false), (false, false), (true, true)] {
+        let rgba = if red {
+            [255, 0, 0, 255]
+        } else {
+            [0, 255, 0, 255]
+        };
         let mut encoder = device.create_command_encoder(&Default::default());
+        // The host produces the source in this very encoder. Submitting a
+        // separate command buffer from Zest here would read the old color.
+        {
+            let input = source.create_view(&Default::default());
+            let color = if red {
+                wgpu::Color::RED
+            } else {
+                wgpu::Color::GREEN
+            };
+            let _pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("Host live source"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &input,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(color),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                ..Default::default()
+            });
+        }
+        let output = if refresh {
+            live.encode(&mut encoder)
+        } else {
+            &bundle
+        };
         let view = target.create_view(&Default::default());
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -227,14 +287,31 @@ fn replay_layer(host: &mut FrameRenderer, samples: u32) -> Result {
                 })],
                 ..Default::default()
             });
-            pass.execute_bundles([&bundle]);
+            pass.execute_bundles([output]);
         }
         queue.submit([encoder.finish()]);
         let pixels = host.capture(&copy)?;
         let sample = |x: usize, y: usize| &pixels.rgba8[(y * 160 + x) * 4..][..4];
         assert_eq!(sample(16, 16), rgba, "sampled live GPU image");
+        let expected = if !refresh {
+            [188, 188, 255, 255]
+        } else if red {
+            [188, 0, 188, 255]
+        } else {
+            [0, 188, 188, 255]
+        };
+        assert!(
+            sample(46, 16)
+                .iter()
+                .zip(expected)
+                .all(|(a, b)| a.abs_diff(b) <= 1),
+            "layer replay refresh={refresh}, red={red}, got {:?}",
+            sample(46, 16)
+        );
         assert_eq!(sample(0, 0), [0, 0, 255, 255], "clipped image corner");
         assert_eq!(sample(128, 10), [0, 0, 255, 255], "transparent background");
+        assert_eq!(sample(106, 16), [255; 4], "gradient kept by bundle");
+        assert_eq!(sample(118, 16), [0, 0, 0, 255], "gradient after hard stop");
         assert_eq!(sample(76, 16), [255; 4]);
         assert_eq!(sample(81, 16), [0, 0, 255, 255]);
         let edge = sample(79, 16)[0];

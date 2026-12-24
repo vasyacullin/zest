@@ -1,0 +1,13 @@
+[package]
+name = "bench-zest"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "bench-zest"
+path = "../src/zest.rs"
+
+[dependencies]
+frame-bench = { path = ".." }
+zest = { path = "../..", features = ["widgets"] }

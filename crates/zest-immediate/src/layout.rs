@@ -21,6 +21,7 @@ pub(crate) enum ScopeKind {
     Width,
     Wrap,
     Group(V, V),
+    Menu,
     TabRow,
     Tab(V),
     Window,
@@ -47,6 +48,7 @@ impl Drop for Scope<'_> {
                 s.last.a = a;
                 s.last.b = b;
             }
+            Menu => ui.end_menu_group(),
             Window => ui.end_window(),
             TabRow => ui.end_tabs(),
             Tab(pos) => ui.end_tab(pos),
@@ -238,7 +240,7 @@ impl Ui {
     }
     pub fn is_item_focused(&self) -> bool {
         let s = self.state.borrow();
-        s.focus != 0 && s.focus == s.last.id
+        s.last.id != 0 && (s.focus == s.last.id || s.menus.focus == Some(s.last.id))
     }
     pub fn is_item_deactivated(&self) -> bool {
         let s = self.state.borrow();

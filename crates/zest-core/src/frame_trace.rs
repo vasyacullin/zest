@@ -91,6 +91,20 @@ mod native {
 #[cfg(not(target_arch = "wasm32"))]
 pub use native::{finish, span};
 #[cfg(target_arch = "wasm32")]
-pub fn span(_: Phase) {}
+mod wasm {
+    use super::{Duration, Phase};
+
+    // Callers end phases explicitly with drop() on every target. A zero-sized
+    // guard keeps that contract without reading a clock in the browser.
+    pub struct Span;
+    impl Drop for Span {
+        fn drop(&mut self) {}
+    }
+
+    pub fn span(_: Phase) -> Span {
+        Span
+    }
+    pub fn finish(_: Duration, _: [u32; 2], _: &str) {}
+}
 #[cfg(target_arch = "wasm32")]
-pub fn finish(_: Duration, _: [u32; 2], _: &str) {}
+pub use wasm::{finish, span};

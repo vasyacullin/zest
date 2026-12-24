@@ -203,6 +203,65 @@ shortcut keys. Use `.shift()` for Shift or `Shortcut::function(6)` for F6.
 The active scope consumes a matching shortcut once. Editors keep their own
 clipboard, selection and undo shortcuts. IME composition suppresses app chords.
 
+### Nested menus
+
+Pass a tree of `MenuItem` values to `ui.menu_bar` for a horizontal bar,
+`ui.vertical_menu` for a persistent vertical list, or to `ui.menu_button`
+or `ui.context_menu` for a popup. Only leaf items carry actions. A menu
+returns `Some(action)` once, at its declaration site. Actions can borrow
+application data and need no `Clone` implementation.
+
+```rust
+use zest::{prelude::*, widgets::testing::{Harness, Query}};
+
+fn commands() -> [MenuItem<&'static str>; 2] {
+    [
+        MenuItem::submenu("File", [
+            MenuItem::submenu("Export", [
+                MenuItem::new("PNG", "png"),
+                MenuItem::new("SVG", "svg"),
+            ]),
+            MenuItem::separator(),
+            MenuItem::new("Save", "save").enabled(false),
+        ]),
+        MenuItem::new("Guides", "guides").checked(true),
+    ]
+}
+
+let mut app = Harness::new(Context::new(), FrameInput::new(860., 480.), None, |chosen, ui| {
+    let top = ui.menu_bar(commands());
+    let side = ui.panel(Panel::column().width(180.), |ui| ui.vertical_menu(commands()));
+    if let Some(action) = top.or(side) {
+        *chosen = Some(action);
+    }
+})?;
+let bar = app.find(Query::new().role(SemanticRole::MenuBar))?.target().id().clone();
+app.find(Query::new().within(&bar).named("File"))?.focus()?;
+for key in [Key::Down, Key::Right, Key::Down, Key::Enter] {
+    app.key(key)?;
+}
+assert_eq!(app.state, Some("svg"));
+# Ok::<(), zest::widgets::testing::TestError>(())
+```
+
+| Input | Result |
+| --- | --- |
+| F10 | Focus the first available heading on the bar. |
+| Left / Right on the bar | Focus the previous or next heading. |
+| Down / Up on a heading | Open the first or last available child. |
+| Up / Down in a vertical list | Wrap through available commands. |
+| Right on a branch | Open it and focus its first available command. |
+| Enter, Space, click or tap | Open a branch or invoke a leaf and close the menu. |
+| Left / Escape in a submenu | Return one level and restore focus on the parent. |
+| Move the pointer across an open bar | Switch branches without clicking. |
+
+Submenus open beside their parent and flip inward near the edge. When
+space is tight, one panel shows the current level and a back row.
+Long panels scroll independently. Empty branches, separators and disabled
+rows are skipped during keyboard navigation. The application owns the
+value shown by `.checked(bool)`. Use `.key(...)` for dynamic targets,
+including nested commands. See the [interactive example](demos.md#nested-menus).
+
 ### Pointer and touch
 
 Hosts send logical pixel positions in `Event`. For a touchscreen use
@@ -394,6 +453,80 @@ also accepts input without `#`. `SrgbGradient::new(bounds, corners)` takes
 four colors in sRGB bytes, ordered top left, top right, bottom left, bottom
 right. Paint it with `p.srgb_gradient(...)` for a gradient that matches the
 color field. `p.gradient(...)` interpolates two stops in linear light.
+
+### Editing gradients
+
+In a local checkout, `ui.gradient_panel` applies a [multi-stop
+gradient](paths.md#multi-stop-gradients) to a panel. It replaces the background
+and follows the existing corner radius, border, shadow and transform. Use
+`p.fill_gradient(bounds, radius, &fill)` on a canvas.
+
+```rust
+use zest::prelude::*;
+
+let fill = Gradient::angled(35_f32.to_radians(), [
+    (0., Color::rgb(0x283782)),
+    (0.4, Color::rgb(0x11d6d1)),
+    (1., Color::rgb(0xffec99)),
+]);
+let mut editor = GradientEditor::new("Sky", fill)?;
+let mut picker = ColorPicker::new("Stop", editor.selected_color());
+let mut ctx = Context::new();
+ctx.frame(FrameInput::new(440., 580.), |ui| {
+    let selection = (editor.selected(), editor.gradient().stops().len());
+    ui.add(&mut editor);
+    if selection != (editor.selected(), editor.gradient().stops().len())
+        || picker.color() != editor.selected_color()
+    {
+        picker.set_color(editor.selected_color());
+    }
+    if ui.add(&mut picker).changed() {
+        editor.set_selected_color(picker.color());
+    }
+    let panel = Panel::column().height(120.).radius(14.);
+    ui.gradient_panel(panel, editor.gradient(), |_| {});
+})?;
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+Keep both editors in application state. The ramp shows the stops from left to
+right for every fill type. Tap a marker to select it. Drag it or tap empty
+space to move it. Shift-click adds a sampled color. Page Up and Page Down
+select a neighbor. Arrows move the stop by 1%, or 10% with Shift. Home and
+End move it to the edges. Enter inserts in the widest gap. Delete removes a
+stop when more than two remain. The slider's semantic range is 0 to 100.
+
+`Response::changed()` reports edits to the ramp, including changes in stop
+order. Read `selected()` to track selection separately. The [Gallery
+example](../demos/gallery/src/gradients.rs) adds touch buttons for cycling,
+inserting and removing stops, and exports a Rust expression for the fill.
+
+### Layer effects
+
+`Ui::layer_panel` composites a panel's shadow, background, children, focus
+rings and scrollbars together. The entire panel can fade without changing
+the contrast between its text and its own background before compositing.
+
+```rust
+use zest::prelude::*;
+
+fn preview(ui: &mut Ui<'_>, opacity: f32) {
+    let effect = Layer::opacity(opacity).saturation(0.4);
+    let panel = Panel::column().background(Color::WHITE).padding(12.);
+    ui.layer_panel(panel, effect, |ui| {
+        ui.label("Preview");
+        ui.button("Open");
+    });
+}
+```
+
+Call `ui.set_layer(&id, effect)` on a keyed panel or a control's response ID
+to apply an effect to an existing subtree. The last setting for an ID wins
+within the frame. Changing only these settings preserves layout, semantics
+and input, including at zero opacity. Use `ui.enabled(false, …)` if input
+should be disabled or omit the subtree to remove it from the view.
+See [compositing order and ranges](paths.md#isolated-layers) and the
+[interactive example](demos.md#layer-mixer).
 
 ### Navigating a document
 
@@ -710,6 +843,41 @@ a bundle resets pass bindings. Set them again before subsequent host draws.
 An unchanged bundle can be replayed. Register live same-device textures via
 `renderer.register_texture` and `Image::from_texture`. See the
 [GPU composition test](../demos/gallery/src/gpu_checks.rs).
+
+Direct image draws sample textures on every replay. `bundle` resolves layers
+and backdrop blur when recording, submitting those extra passes immediately.
+For a live camera, video frame or other host texture inside a layer, use
+`prepare_bundle` once and call `encode` before opening the host pass each
+frame. The host can generate the input in the very same command encoder.
+
+```rust
+use zest::gpu::{PreparedBundle, wgpu};
+
+fn draw(
+    ui: &PreparedBundle,
+    encoder: &mut wgpu::CommandEncoder,
+    target: &wgpu::TextureView,
+) {
+    let bundle = ui.encode(encoder);
+    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view: target,
+            depth_slice: None,
+            resolve_target: None,
+            ops: wgpu::Operations {
+                load: wgpu::LoadOp::Load,
+                store: wgpu::StoreOp::Store,
+            },
+        })],
+        ..Default::default()
+    });
+    pass.execute_bundles([bundle]);
+}
+```
+
+This example uses a single-sample target. Reuse the prepared bundle while
+its layout, drawing commands and texture identities stay the same. Finish
+encoding a frame's output before refreshing that bundle's intermediates.
 
 A host supplies logical pointer coordinates and an increasing clock in
 `FrameInput`. Route `Event` values through `ctx.handle_event`. Rebuild when it

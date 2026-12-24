@@ -5316,7 +5316,7 @@ dependencies = [
 
 [[package]]
 name = "zest"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "zest-core",
  "zest-extras",
@@ -5330,7 +5330,7 @@ dependencies = [
 
 [[package]]
 name = "zest-adaptive"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "zest",
  "zest-demo",
@@ -5338,7 +5338,7 @@ dependencies = [
 
 [[package]]
 name = "zest-android"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "zest",
  "zest-adaptive",
@@ -5346,7 +5346,7 @@ dependencies = [
 
 [[package]]
 name = "zest-browser"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "wasm-bindgen",
  "wasm-bindgen-futures",
@@ -5357,14 +5357,14 @@ dependencies = [
 
 [[package]]
 name = "zest-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "bevy_ecs",
 ]
 
 [[package]]
 name = "zest-demo"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "png",
  "zest",
@@ -5372,7 +5372,7 @@ dependencies = [
 
 [[package]]
 name = "zest-derive"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "proc-macro-crate",
  "proc-macro2",
@@ -5383,7 +5383,7 @@ dependencies = [
 
 [[package]]
 name = "zest-extras"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "chrono",
  "rfd",
@@ -5396,7 +5396,7 @@ dependencies = [
 
 [[package]]
 name = "zest-gallery"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "zest",
  "zest-demo",
@@ -5404,7 +5404,7 @@ dependencies = [
 
 [[package]]
 name = "zest-gpu"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "naga",
  "pollster",
@@ -5418,14 +5418,14 @@ dependencies = [
 
 [[package]]
 name = "zest-headless"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "zest",
 ]
 
 [[package]]
 name = "zest-immediate"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "ab_glyph",
  "arabic",
@@ -5444,7 +5444,7 @@ dependencies = [
 
 [[package]]
 name = "zest-layout"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "taffy",
  "zest-core",
@@ -5453,21 +5453,21 @@ dependencies = [
 
 [[package]]
 name = "zest-layout-demo"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "zest",
 ]
 
 [[package]]
 name = "zest-layout-text-demo"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "zest",
 ]
 
 [[package]]
 name = "zest-paint"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "lyon_tessellation",
  "zest-core",
@@ -5475,7 +5475,7 @@ dependencies = [
 
 [[package]]
 name = "zest-platform"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "accesskit",
  "accesskit_consumer",
@@ -5501,7 +5501,7 @@ dependencies = [
 
 [[package]]
 name = "zest-quad"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "arboard",
  "log",
@@ -5511,7 +5511,7 @@ dependencies = [
 
 [[package]]
 name = "zest-text"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "parley",
  "swash",
@@ -5520,14 +5520,14 @@ dependencies = [
 
 [[package]]
 name = "zest-text-demo"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "zest",
 ]
 
 [[package]]
 name = "zest-web"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "wasm-bindgen",
  "web-sys",
@@ -5536,7 +5536,7 @@ dependencies = [
 
 [[package]]
 name = "zest-widgets"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "image",
  "resvg",
@@ -5554,7 +5554,7 @@ dependencies = [
 
 [[package]]
 name = "zest-workbench"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "naga",
  "wesl",

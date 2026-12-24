@@ -391,6 +391,16 @@ impl TextCache {
         Ok(shape)
     }
 
+    pub(crate) fn line_width(
+        &mut self,
+        text: &str,
+        font: Font,
+        stats: &mut FrameStats,
+    ) -> Result<f64, RasterError> {
+        let run = Run::new(text.into(), font);
+        Ok(f64::from(self.shape(&run, stats)?.natural.width.ceil()))
+    }
+
     pub fn measure(&mut self, node: &mut Node, stats: &mut FrameStats) -> Result<(), RasterError> {
         let Some(run) = &mut node.text else {
             return Ok(());

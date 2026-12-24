@@ -11,9 +11,11 @@ use std::sync::{
     atomic::{AtomicU64, Ordering},
 };
 use zest_core::{geometry::ScaleFactor, resource::ResourceArena};
-use zest_paint::{ImageId, ImageResource, Primitive, RoundedClipSpan};
+use zest_paint::{DisplayList, ImageId, ImageResource, Primitive, RoundedClipSpan};
 
 mod images;
+mod layers;
+pub use layers::PreparedBundle;
 mod masks;
 mod pipeline;
 pub(crate) mod profiler;
@@ -59,6 +61,8 @@ pub(crate) struct NativeRenderer {
     multisampled: Option<wgpu::TextureView>,
     pipeline: wgpu::RenderPipeline,
     clipped: OnceLock<masks::Pipeline>,
+    cropped: [OnceLock<wgpu::RenderPipeline>; 2],
+    surfaces: Vec<layers::Surface>,
     image_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     linear_sampler: OnceLock<wgpu::Sampler>,
@@ -210,7 +214,7 @@ impl NativeRenderer {
         }
         let uploads = upload::UploadRing::new(capacity, &device)?;
         let image_layout = pipeline::image_layout(&device);
-        let pipeline = pipeline::create(&device, format, samples, &image_layout, None);
+        let pipeline = pipeline::create(&device, format, samples, &image_layout, None, false);
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor::default());
         let white = images::white(&device, &queue, &image_layout, &sampler);
         let gpu = Self {
@@ -228,6 +232,8 @@ impl NativeRenderer {
             multisampled: None,
             pipeline,
             clipped: OnceLock::new(),
+            cropped: Default::default(),
+            surfaces: Vec::new(),
             image_layout,
             sampler,
             linear_sampler: OnceLock::new(),
@@ -323,6 +329,7 @@ impl NativeRenderer {
         self.multisampled = None;
         self.instances = [None, None];
         self.mask_slots = [None, None];
+        self.surfaces.clear();
         self.uploads.trim_memory();
         Ok(())
     }
@@ -358,50 +365,54 @@ impl NativeRenderer {
     fn prepare(
         &self,
         primitives: impl ExactSizeIterator<Item = Primitive>,
-        masks: &[RoundedClipSpan],
+        list: &DisplayList,
         scale: ScaleFactor,
         width: u32,
         height: u32,
     ) -> Result<Batch, RenderError> {
         self.check()?;
-        let mut batch = batch::prepare(
+        let limits = self.device.limits();
+        let needs_table = !list.rounded_clips().is_empty() || !list.gradients().is_empty();
+        let table = if needs_table {
+            if limits.max_storage_buffers_per_shader_stage == 0 || limits.max_bind_groups < 2 {
+                return Err(error(
+                    "clips and gradients",
+                    "requires two bind groups and one fragment storage buffer",
+                ));
+            }
+            let limit = masks::limit(&limits);
+            let bytes = masks::encode(primitives.len(), list.rounded_clips(), scale, limit)?;
+            batch::PaintTable::new(list.gradients(), bytes, limit)
+        } else {
+            batch::PaintTable::default()
+        };
+        let batch = batch::prepare(
             primitives,
             scale,
             width,
             height,
-            self.device.limits().max_buffer_size,
+            limits.max_buffer_size,
+            table,
         )?;
-        for draw in &batch.draws {
-            if let Some(id) = draw.image
+        for draw in batch.plan.passes.iter().flat_map(|pass| &pass.draws) {
+            if let batch::Source::Texture(Some(id)) = draw.source
                 && self.images.get(&id).is_none()
             {
                 return Err(error("image", "stale or foreign image handle"));
             }
         }
-        if !masks.is_empty() {
-            let limits = self.device.limits();
-            if limits.max_storage_buffers_per_shader_stage == 0 || limits.max_bind_groups < 2 {
-                return Err(error(
-                    "rounded clips",
-                    "requires two bind groups and one fragment storage buffer",
-                ));
-            }
-            batch.masks = masks::encode(
-                batch.bytes.len() / INSTANCE_BYTES,
-                masks,
-                scale,
-                masks::limit(&limits),
-            )?;
+        if needs_table {
             self.clipped.get_or_init(|| masks::Pipeline::new(self));
             self.check()?;
         }
+        self.prepare_targets(&batch.plan, needs_table)?;
         Ok(batch)
     }
 
     pub(crate) fn render(
         &mut self,
         primitives: impl ExactSizeIterator<Item = Primitive>,
-        masks: &[RoundedClipSpan],
+        list: &DisplayList,
         scale: ScaleFactor,
     ) -> Result<RenderStatus, RenderError> {
         let p = self
@@ -412,7 +423,7 @@ impl NativeRenderer {
         if width == 0 || height == 0 {
             return Ok(RenderStatus::Suspended);
         }
-        let batch = self.prepare(primitives, masks, scale, width, height)?;
+        let batch = self.prepare(primitives, list, scale, width, height)?;
         use wgpu::CurrentSurfaceTexture as Current;
         use zest_core::frame_trace::{self, Phase};
         let acquired = {
@@ -478,14 +489,14 @@ impl NativeRenderer {
             );
         }
         let capacity = slot.as_ref().map_or(0, wgpu::Buffer::size);
-        let masks = if batch.masks.is_empty() {
+        let masks = if batch.table.is_empty() {
             None
         } else {
             Some(self.clipped.get().unwrap().write(
                 &self.device,
                 &self.queue,
                 &mut self.mask_slots[self.slot],
-                &batch.masks,
+                &batch.table,
             ))
         };
         let mut encoder = self.device.create_command_encoder(&Default::default());
@@ -495,24 +506,27 @@ impl NativeRenderer {
             self.instances[self.slot].as_ref(),
             &batch.bytes,
         );
-        let backdrops = if let Some(buffer) = self.instances[self.slot].as_ref() {
+        let slots = std::mem::take(&mut self.surfaces);
+        let (targets, layer_reuses) = self.update_surfaces(&batch.plan, slots, CLEAR);
+        self.surfaces = targets;
+        if let Some(buffer) = self.instances[self.slot].as_ref() {
             if bytes > 0 && timing.as_ref().is_none_or(|s| !s.copy) {
                 self.queue.write_buffer(buffer, 0, &batch.bytes);
             }
-            self.backdrops(
+            self.prepasses(
                 &mut encoder,
                 buffer,
-                &batch,
+                &batch.plan,
                 masks.as_ref(),
-                view.texture().size(),
-            )?
-        } else {
-            Vec::new()
-        };
+                timing.as_ref(),
+            );
+        }
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("Zest UI"),
-                timestamp_writes: timing.as_ref().map(profiler::Sample::writes),
+                timestamp_writes: timing
+                    .as_ref()
+                    .map(|s| s.writes(batch.plan.targets.is_empty(), true)),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: self.multisampled.as_ref().unwrap_or(view),
                     depth_slice: None,
@@ -530,7 +544,15 @@ impl NativeRenderer {
             });
             if bytes > 0 {
                 let buffer = self.instances[self.slot].as_ref().unwrap();
-                self.record(&mut pass, buffer, &batch, masks.as_ref(), &backdrops);
+                let root = &batch.plan.passes[0];
+                self.record(
+                    &mut pass,
+                    buffer,
+                    root,
+                    root.draws.len(),
+                    masks.as_ref(),
+                    &self.surfaces,
+                );
             }
         }
         if let Some(sample) = timing {
@@ -544,130 +566,30 @@ impl NativeRenderer {
         }
         let stats = FrameStats {
             quads: batch.bytes.len() / INSTANCE_BYTES,
-            draw_calls: batch.draws.len() as u32,
+            draw_calls: batch.plan.draw_calls(),
+            layer_count: batch.plan.targets.iter().filter(|t| !t.backdrop).count(),
+            layer_reuses,
+            layer_bytes: batch.plan.layer_pixels() * self.target_pixel_bytes(),
             uploaded_bytes: bytes,
-            clip_bytes: batch.masks.len() as u64,
+            clip_bytes: batch.clip_bytes as u64,
+            gradient_bytes: (batch.table.len() - batch.clip_bytes) as u64,
             vertex_capacity: capacity,
         };
         self.check()?;
         Ok((encoder, stats))
     }
 
-    // Render each prefix into a sampleable texture so surfaces and host bundles
-    // do not need COPY_SRC usage. Previously blurred layers remain in order.
-    fn backdrops(
-        &self,
-        encoder: &mut wgpu::CommandEncoder,
-        buffer: &wgpu::Buffer,
-        batch: &Batch,
-        masks: Option<&wgpu::BindGroup>,
-        size: wgpu::Extent3d,
-    ) -> Result<Vec<wgpu::BindGroup>, RenderError> {
-        let count = batch.draws.iter().filter(|d| d.backdrop).count();
-        if count == 0 {
-            return Ok(Vec::new());
-        }
-        let budget = u64::from(size.width) * u64::from(size.height) * 8;
-        if budget.saturating_mul(count as u64) > 512 * 1024 * 1024 {
-            return Err(error("blur", "backdrop memory budget exceeded"));
-        }
-        let sampler = self.linear_sampler.get_or_init(|| {
-            self.device.create_sampler(&wgpu::SamplerDescriptor {
-                mag_filter: wgpu::FilterMode::Linear,
-                min_filter: wgpu::FilterMode::Linear,
-                ..Default::default()
-            })
-        });
-        let mut layers = Vec::with_capacity(count);
-        let texture = |samples, usage| {
-            self.device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("Zest backdrop"),
-                size,
-                mip_level_count: 1,
-                sample_count: samples,
-                dimension: wgpu::TextureDimension::D2,
-                format: self.format,
-                usage,
-                view_formats: &[],
-            })
-        };
-        let msaa = (self.samples > 1).then(|| {
-            texture(self.samples, wgpu::TextureUsages::RENDER_ATTACHMENT)
-                .create_view(&Default::default())
-        });
-        for _ in 0..count {
-            let target = texture(
-                1,
-                wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-            );
-            let view = target.create_view(&Default::default());
-            {
-                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("Zest backdrop prefix"),
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: msaa.as_ref().unwrap_or(&view),
-                        depth_slice: None,
-                        resolve_target: msaa.as_ref().map(|_| &view),
-                        ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Clear(CLEAR),
-                            store: wgpu::StoreOp::Store,
-                        },
-                    })],
-                    ..Default::default()
-                });
-                self.record(&mut pass, buffer, batch, masks, &layers);
-            }
-            layers.push(images::bind(
-                &self.device,
-                &target,
-                &self.image_layout,
-                sampler,
-            ));
-        }
-        Ok(layers)
-    }
-
-    fn record<'a>(
-        &'a self,
-        pass: &mut impl wgpu::util::RenderEncoder<'a>,
-        buffer: &'a wgpu::Buffer,
-        batch: &Batch,
-        masks: Option<&'a wgpu::BindGroup>,
-        backdrops: &'a [wgpu::BindGroup],
-    ) {
-        if let Some(group) = masks {
-            pass.set_pipeline(&self.clipped.get().unwrap().pipeline);
-            pass.set_bind_group(1, Some(group), &[]);
-        } else {
-            pass.set_pipeline(&self.pipeline);
-        }
-        pass.set_vertex_buffer(0, Some(buffer.slice(..batch.bytes.len() as u64)));
-        let mut layers = backdrops.iter();
-        for draw in &batch.draws {
-            let group = if draw.backdrop {
-                let Some(layer) = layers.next() else { break };
-                layer
-            } else {
-                draw.image
-                    .as_ref()
-                    .map_or(&self.white, |id| self.images.get(id).unwrap())
-            };
-            pass.set_bind_group(0, Some(group), &[]);
-            pass.draw(0..6, draw.first..draw.first + draw.count);
-        }
-    }
-
-    pub(crate) fn bundle(
+    pub(crate) fn prepare_bundle(
         &self,
         primitives: impl ExactSizeIterator<Item = Primitive>,
-        masks: &[RoundedClipSpan],
+        list: &DisplayList,
         scale: ScaleFactor,
         width: u32,
         height: u32,
-    ) -> Result<wgpu::RenderBundle, RenderError> {
+    ) -> Result<PreparedBundle, RenderError> {
         use wgpu::util::DeviceExt;
         self.validate_extent(width, height)?;
-        let batch = self.prepare(primitives, masks, scale, width, height)?;
+        let batch = self.prepare(primitives, list, scale, width, height)?;
         // A bundle can be replayed in any order. Never point it at a mutable
         // frame slot that another render could overwrite before submission.
         let instances = (!batch.bytes.is_empty()).then(|| {
@@ -678,48 +600,16 @@ impl NativeRenderer {
                     usage: wgpu::BufferUsages::VERTEX,
                 })
         });
-        let masks = (!batch.masks.is_empty()).then(|| {
+        let masks = (!batch.table.is_empty()).then(|| {
             let buffer = self
                 .device
                 .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: Some("Zest bundle masks"),
-                    contents: &batch.masks,
+                    label: Some("Zest bundle clips and gradients"),
+                    contents: &batch.table,
                     usage: wgpu::BufferUsages::STORAGE,
                 });
             self.clipped.get().unwrap().bind(&self.device, &buffer)
         });
-        let mut encoder =
-            self.device
-                .create_render_bundle_encoder(&wgpu::RenderBundleEncoderDescriptor {
-                    label: Some("Zest UI bundle"),
-                    color_formats: &[Some(self.format)],
-                    depth_stencil: None,
-                    sample_count: self.samples,
-                    multiview: None,
-                });
-        let mut layers = Vec::new();
-        if let Some(buffer) = instances.as_ref() {
-            if batch.draws.iter().any(|d| d.backdrop) {
-                let mut prep = self.device.create_command_encoder(&Default::default());
-                layers = self.backdrops(
-                    &mut prep,
-                    buffer,
-                    &batch,
-                    masks.as_ref(),
-                    wgpu::Extent3d {
-                        width,
-                        height,
-                        depth_or_array_layers: 1,
-                    },
-                )?;
-                self.queue.submit([prep.finish()]);
-            }
-            self.record(&mut encoder, buffer, &batch, masks.as_ref(), &layers);
-        }
-        let bundle = encoder.finish(&wgpu::RenderBundleDescriptor {
-            label: Some("Zest UI"),
-        });
-        self.check()?;
-        Ok(bundle)
+        self.record_bundle(&batch.plan, instances.as_ref(), masks.as_ref())
     }
 }
