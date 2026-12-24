@@ -6,6 +6,7 @@ use std::fmt;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Key {
     Command(char),
+    Canvas(char),
     Function(u8),
 }
 
@@ -27,6 +28,21 @@ impl Shortcut {
         }
     }
 
+    /// A bare physical key delivered only to a focused, opted-in custom canvas.
+    pub const fn canvas(key: char) -> Self {
+        Self {
+            key: Key::Canvas(key.to_ascii_uppercase()),
+            shift: false,
+        }
+    }
+
+    pub(crate) const fn canvas_letter(self) -> Option<char> {
+        match self.key {
+            Key::Canvas(ch) => Some(ch),
+            _ => None,
+        }
+    }
+
     pub const fn function(n: u8) -> Self {
         Self {
             key: Key::Function(n),
@@ -43,6 +59,7 @@ impl Shortcut {
     pub const fn is_supported(self) -> bool {
         match self.key {
             Key::Command(ch) => ch.is_ascii_alphanumeric(),
+            Key::Canvas(ch) => !self.shift && ch.is_ascii_alphabetic(),
             Key::Function(n) => n >= 1 && n <= 12,
         }
     }
@@ -65,7 +82,7 @@ impl fmt::Display for Shortcut {
             f.write_str("Shift+")?;
         }
         match self.key {
-            Key::Command(ch) => write!(f, "{ch}"),
+            Key::Command(ch) | Key::Canvas(ch) => write!(f, "{ch}"),
             Key::Function(n) => write!(f, "F{n}"),
         }
     }

@@ -14,6 +14,7 @@ pub struct ListLayout {
     heights: Heights,
     overscan: usize,
     scroll_to: Option<Scroll>,
+    pins: Vec<usize>,
 }
 
 #[derive(Clone, Debug)]
@@ -32,9 +33,9 @@ pub struct ListAnchor<K> {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct ListRange {
-    /// Rows to declare, including overscan.
+    /// Rows in the viewport, including overscan. Explicit pins can add offscreen rows.
     pub rows: Range<usize>,
-    /// Height of undeclared rows on either side.
+    /// Height on either side of the viewport and overscan range.
     pub before: f64,
     pub after: f64,
     /// Clamped absolute scroll offset.
@@ -53,6 +54,7 @@ impl ListLayout {
             },
             overscan: 2,
             scroll_to: None,
+            pins: Vec::new(),
         })
     }
 
@@ -71,6 +73,7 @@ impl ListLayout {
             heights: Heights::Variable(prefix),
             overscan: 2,
             scroll_to: None,
+            pins: Vec::new(),
         })
     }
 
@@ -88,6 +91,14 @@ impl ListLayout {
     pub fn reveal(&mut self, row: usize) {
         if row < self.len() {
             self.scroll_to = Some(Scroll::Reveal(row));
+        }
+    }
+
+    /// Keep a row declared on the next [Self::show], even if it is scrolled
+    /// outside the viewport. Use sparingly for focused or captured controls.
+    pub fn pin(&mut self, row: usize) {
+        if row < self.len() {
+            self.pins.push(row);
         }
     }
 
@@ -211,33 +222,57 @@ impl ListLayout {
             let offset = self.requested_offset(style.scroll_offset.y, f64::from(height));
             let range = self.range(offset, f64::from(height));
             style.scroll_offset.y = range.offset;
-            ui.panel_with(
-                "before",
-                Panel::column().height(range.before as f32),
-                |_, _| {},
-            );
-            for index in range.rows.clone() {
-                let row_height = (self.position(index + 1) - self.position(index)) as f32;
-                let row = Panel::column()
-                    .height(row_height)
-                    .justify(Justify::Center)
-                    .edges(Edges {
-                        right: 14.0,
-                        ..Default::default()
-                    });
-                ui.panel_with(
-                    format!("row:{}", row_key(index).to_string()),
-                    row,
-                    |ui, _| build(ui, index),
-                );
+            let mut indices = std::mem::take(&mut self.pins);
+            if indices.is_empty() {
+                self.show_rows(ui, range.rows.clone(), &mut row_key, &mut build);
+            } else {
+                indices.extend(range.rows.clone());
+                indices.sort_unstable();
+                indices.dedup();
+                self.show_rows(ui, indices, &mut row_key, &mut build);
             }
-            ui.panel_with(
-                "after",
-                Panel::column().height(range.after as f32),
-                |_, _| {},
-            );
             range
         })
         .1
     }
+    fn show_rows<K: ToString>(
+        &self,
+        ui: &mut Ui<'_>,
+        indices: impl IntoIterator<Item = usize>,
+        row_key: &mut impl FnMut(usize) -> K,
+        build: &mut impl FnMut(&mut Ui<'_>, usize),
+    ) {
+        let mut indices = indices.into_iter().peekable();
+        let first = indices.peek().copied().unwrap_or(0);
+        spacer(ui, "before", self.position(first));
+        let mut next = first;
+        for index in indices {
+            if next < index {
+                spacer(
+                    ui,
+                    format!("gap:{index}"),
+                    self.position(index) - self.position(next),
+                );
+            }
+            let row_height = (self.position(index + 1) - self.position(index)) as f32;
+            let row = Panel::column()
+                .height(row_height)
+                .justify(Justify::Center)
+                .edges(Edges {
+                    right: 14.0,
+                    ..Default::default()
+                });
+            ui.panel_with(
+                format!("row:{}", row_key(index).to_string()),
+                row,
+                |ui, _| build(ui, index),
+            );
+            next = index + 1;
+        }
+        spacer(ui, "after", self.position(self.len()) - self.position(next));
+    }
+}
+
+fn spacer(ui: &mut Ui<'_>, name: impl ToString, height: f64) {
+    ui.panel_with(name, Panel::column().height(height as f32), |_, _| {});
 }

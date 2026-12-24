@@ -230,6 +230,54 @@ impl CanvasProjection {
 }
 
 impl Ui<'_> {
+    /// Opt this interactive canvas into focus-scoped held arrow input for each
+    /// frame it is declared. Read keys as [Left, Right, Up, Down]. Unmodified
+    /// presses begin a hold, releases end it, and repeats are not separate
+    /// presses. The canvas still needs ordinary click or keyboard focus.
+    ///
+    /// Held arrows replace discrete arrow actions only for this canvas. Other
+    /// shortcuts and text editing keep their existing routing.
+    pub fn held_arrows_for(&mut self, id: &WidgetId) -> [bool; 4] {
+        if id.role() != SemanticRole::InteractiveCanvas
+            || !self.build.nodes.get(id).is_some_and(|node| node.enabled)
+        {
+            return [false; 4];
+        }
+        self.build.held_arrow_canvases.push(id.clone());
+        self.read_held_arrows(id)
+    }
+
+    /// Sample the previous frame's opted-in canvas before declaring the current
+    /// view, for example before stepping a simulation. Sampling does not opt in
+    /// the current frame and returns no input while a dialog or popup is active.
+    /// Use only while the application is keeping the canvas in its active mode.
+    pub fn sample_held_arrows(&self, id: &WidgetId) -> [bool; 4] {
+        if self.modal_open() {
+            return [false; 4];
+        }
+        self.read_held_arrows(id)
+    }
+
+    fn read_held_arrows(&self, id: &WidgetId) -> [bool; 4] {
+        if !self.enabled
+            || self.build.blurred
+            || self.build.focus.as_ref().is_some_and(|focus| focus != id)
+        {
+            return [false; 4];
+        }
+        self.previous.held_arrows.read(self.previous.scene, id)
+    }
+
+    /// Opt a raw interactive canvas into pointer-centered wheel/pinch zoom,
+    /// horizontal trackpad pan and focused physical letter shortcuts. Ordinary
+    /// canvases and ancestor scroll areas keep their previous input behavior.
+    pub fn enable_canvas_navigation(&mut self, response: &Response) {
+        if response.enabled() && response.id.role() == SemanticRole::InteractiveCanvas {
+            self.build.views.push(response.id.clone());
+            self.build.navigation.push(response.id.clone());
+        }
+    }
+
     /// Pan by dragging or with the arrow keys. Page Up/Down zoom around the
     /// center. A pinch or [Event::Zoom] zooms around the gesture position.
     /// Like [Ui::canvas], drawing is deferred to the current frame's paint pass.
@@ -259,5 +307,38 @@ impl Ui<'_> {
         }));
         self.install(&response.id, style, visual, None);
         response
+    }
+}
+
+impl Response {
+    /// Modifier state at the beginning of the most recent press.
+    pub fn press_modifiers(&self) -> Option<Modifiers> {
+        self.input
+            .actions
+            .iter()
+            .rev()
+            .find_map(|action| match action {
+                Action::Press(_, modifiers, _) => Some(*modifiers),
+                _ => None,
+            })
+    }
+
+    /// True on a physical letter press routed to this specific canvas.
+    pub fn canvas_key(&self, key: char) -> bool {
+        self.input
+            .actions
+            .iter()
+            .any(|action| matches!(action, Action::CanvasKey(c) if *c == key.to_ascii_uppercase()))
+    }
+
+    /// Gesture anchors in untransformed layout coordinates, followed by the
+    /// multiplicative scale. Subtract response.rect.origin for local pixels.
+    pub fn canvas_transforms(
+        &self,
+    ) -> impl Iterator<Item = (Point<Logical>, Point<Logical>, f64)> + '_ {
+        self.input.actions.iter().filter_map(|action| match action {
+            Action::Transform { from, to, factor } => Some((*from, *to, *factor)),
+            _ => None,
+        })
     }
 }

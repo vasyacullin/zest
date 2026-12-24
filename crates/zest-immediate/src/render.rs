@@ -61,6 +61,7 @@ pub struct WgpuRenderer {
     atlas: wgpu::Texture,
     textures: HashMap<TextureId, External>,
     serial: u64,
+    retired: super::texture_registration::RetiredTextures,
 }
 impl WgpuRenderer {
     pub fn new(
@@ -94,6 +95,7 @@ impl WgpuRenderer {
             atlas,
             textures: HashMap::from([(TextureId(0), font)]),
             serial: 0,
+            retired: Default::default(),
         })
     }
     pub fn register(
@@ -124,6 +126,28 @@ impl WgpuRenderer {
         );
         Ok(id)
     }
+    /// Возвращает привязку, которая освобождается при удалении владельца.
+    pub fn register_owned(
+        &mut self,
+        texture: &wgpu::Texture,
+        premultiplied: bool,
+    ) -> Result<TextureRegistration, RenderError> {
+        let id = self.register(texture, premultiplied)?;
+        Ok(TextureRegistration::new(id, &self.retired))
+    }
+
+    pub fn owns_texture(&self, registration: &TextureRegistration) -> bool {
+        registration.belongs_to(&self.retired) && self.textures.contains_key(&registration.id())
+    }
+
+    /// Освобождает обе привязки до сборки следующего пакета команд.
+    pub fn collect_retired_textures(&mut self) {
+        let ids = std::mem::take(&mut *self.retired.lock().unwrap_or_else(|e| e.into_inner()));
+        for id in ids {
+            self.unregister_texture(id);
+        }
+    }
+
     pub fn unregister_texture(&mut self, id: TextureId) {
         if id.0 != 0
             && let Some(t) = self.textures.remove(&id)
@@ -198,6 +222,7 @@ impl WgpuRenderer {
         data: &mut DrawData,
         pass: &mut wgpu::RenderPass<'_>,
     ) -> Result<(), Box<dyn std::error::Error>> {
+        self.collect_retired_textures();
         let [w, h] = data.display.map(|v| (v * data.scale).round() as u32);
         if w == 0 || h == 0 {
             return Ok(());

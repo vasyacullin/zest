@@ -314,6 +314,7 @@ impl Context {
         nodes: &HashMap<WidgetId, Node>,
         stats: &mut FrameStats,
     ) -> Result<LayoutSnapshot, UiError> {
+        let _layout = zest_core::frame_trace::span(zest_core::frame_trace::Phase::Layout);
         let sync = self.layout.sync_with_text(&self.scene, |id| {
             let node = &nodes[id];
             (
@@ -396,6 +397,7 @@ impl Context {
             animations: &self.animations,
             hovered_files: &self.input.hovered_files,
             captured: self.input.captured(),
+            held_arrows: &self.input.held_arrows,
             popup: self.popup.as_ref(),
             wake: &self.wake,
             scene: &self.scene,
@@ -419,7 +421,11 @@ impl Context {
         } else {
             self.root.in_content(content).scroll()
         };
-        ui.panel_with("window", root, |ui, _| build_ui(ui));
+        use zest_core::frame_trace::{self, Phase};
+        {
+            let _view = frame_trace::span(Phase::View);
+            ui.panel_with("window", root, |ui, _| build_ui(ui));
+        }
         if ui.build.modal.is_none() {
             ui.finish_overlays(None);
         }
@@ -429,6 +435,7 @@ impl Context {
         }
 
         let mut stats = build.stats;
+        let model = frame_trace::span(Phase::Model);
         for (id, node) in &mut build.nodes {
             self.cache
                 .measure(node, &mut stats)
@@ -466,6 +473,7 @@ impl Context {
         if self.input.blurred {
             self.scene.clear_focus();
         }
+        drop(model);
         let mut layout = self.layout_nodes(frame.viewport, &build.nodes, &mut stats)?;
         if let Some(popup) = &self.popup
             && let Some(anchor) = layout.bounds(&popup.owner)
@@ -494,9 +502,16 @@ impl Context {
             layout = self.layout_nodes(frame.viewport, &build.nodes, &mut stats)?;
         }
         self.input.views = std::mem::take(&mut build.views);
+        self.input.navigation = std::mem::take(&mut build.navigation);
+        self.input.held_arrows.canvases = std::mem::take(&mut build.held_arrow_canvases);
+        if self.input.held_arrows.reconcile(&self.scene, &layout) {
+            build.request(Duration::ZERO);
+        }
+        self.input.drag_sources = std::mem::take(&mut build.drag_sources);
         self.input.context_menus = std::mem::take(&mut build.context_menus);
         self.input.reconcile(&mut self.scene, &layout);
 
+        let text_trace = frame_trace::span(Phase::Text);
         let focus = self.scene.focused();
         let mut textures = HashMap::new();
         let mut paragraphs = HashMap::new();
@@ -542,6 +557,8 @@ impl Context {
             }
         }
         self.cache.finish();
+        drop(text_trace);
+        let paint_trace = frame_trace::span(Phase::Paint);
         let mut ranges =
             (self.inspector.open && self.inspector.damage).then(devtools::PaintRanges::default);
         let list = Paint {
@@ -555,6 +572,7 @@ impl Context {
         }
         .draw(&mut build, ranges.as_mut())
         .map_err(UiError::Paint)?;
+        drop(paint_trace);
         let list = Arc::new(list);
         let wants_text_input = focus.is_some_and(|id| id.role() == SemanticRole::TextField);
         self.paragraphs = paragraphs;

@@ -19,6 +19,7 @@ use winit::{
     dpi::{LogicalPosition, LogicalSize},
     window::CursorIcon,
 };
+use zest_core::frame_trace::{self, Phase};
 use zest_gpu::{RenderError, RenderStatus, Renderer, RendererOptions};
 use zest_text::Selection;
 use zest_widgets::prelude::*;
@@ -109,6 +110,7 @@ pub struct DesktopWindow<'a> {
     options: WindowOptions,
     context: Context,
     view: Box<WindowView<'a>>,
+    close_handler: Option<Box<dyn FnMut() -> bool + 'a>>,
     #[cfg(feature = "accessibility")]
     access: Option<WindowAdapter>,
     window: Option<Arc<Window>>,
@@ -117,6 +119,8 @@ pub struct DesktopWindow<'a> {
     last: Option<Frame>,
     keyboard: Keyboard,
     pointer: Option<Point<Logical>>,
+    batch_motion: bool,
+    pending_motion: bool,
     click: Option<(Instant, Point<Logical>, u8)>,
     start: Instant,
     repaint: Option<Instant>,
@@ -153,6 +157,7 @@ impl<'a> DesktopWindow<'a> {
             options,
             context,
             view: Box::new(view),
+            close_handler: None,
             #[cfg(feature = "accessibility")]
             access: None,
             window: None,
@@ -161,6 +166,8 @@ impl<'a> DesktopWindow<'a> {
             last: None,
             keyboard: Keyboard::default(),
             pointer: None,
+            batch_motion: false,
+            pending_motion: false,
             click: None,
             start: Instant::now(),
             repaint: None,
@@ -169,6 +176,20 @@ impl<'a> DesktopWindow<'a> {
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             metrics: None,
         }
+    }
+
+    /// Coalesce repeated hover and opted-in canvas moves into one UI build.
+    /// Discrete input always sees the effects of preceding moves.
+    pub fn coalesce_pointer_moves(mut self, enable: bool) -> Self {
+        self.batch_motion = enable;
+        self
+    }
+
+    /// Allow native close requests immediately by returning true, or defer a
+    /// request by returning false and use Ui::close after confirmation.
+    pub fn on_close_requested(mut self, handler: impl FnMut() -> bool + 'a) -> Self {
+        self.close_handler = Some(Box::new(handler));
+        self
     }
 
     fn initialize(
@@ -287,6 +308,7 @@ impl<'a> DesktopWindow<'a> {
     }
 
     fn rebuild(&mut self, window: &Window) -> Result {
+        self.pending_motion = false;
         self.replace_lost_renderer()?;
         match self.build_frame(window) {
             Err(error) if error.is::<RenderError>() && self.replace_lost_renderer()? => {
@@ -299,6 +321,7 @@ impl<'a> DesktopWindow<'a> {
     }
 
     fn build_frame(&mut self, window: &Window) -> Result {
+        let _build = frame_trace::span(Phase::Build);
         let scale = ScaleFactor::new(window.scale_factor())?;
         #[cfg(target_os = "android")]
         if let Some(platform) = &self.keyboard.android {
@@ -449,19 +472,43 @@ impl<'a> DesktopWindow<'a> {
         });
     }
 
+    fn flush_motion(&mut self, window: &Window) -> Result {
+        if self.pending_motion {
+            self.rebuild(window)?;
+        }
+        Ok(())
+    }
+
     fn redraw(&mut self, window: &Window) -> Result {
         let size = surface_size(window);
         if size.width == 0 || size.height == 0 || self.occluded {
             return Ok(());
         }
-        if self.repaint.is_some_and(|at| at <= Instant::now()) || self.last.is_none() {
+        if self.pending_motion
+            || self.repaint.is_some_and(|at| at <= Instant::now())
+            || self.last.is_none()
+        {
             self.rebuild(window)?;
         }
-        let result = self
-            .renderer
-            .as_mut()
-            .unwrap()
-            .render(self.last.as_ref().unwrap());
+        let gpu = self.renderer.as_mut().unwrap();
+        let result = {
+            let _render = frame_trace::span(Phase::Render);
+            gpu.render(self.last.as_ref().unwrap())
+        };
+        let status = match &result {
+            Ok(RenderStatus::Presented) => "Presented",
+            Ok(RenderStatus::Skipped) => "Skipped",
+            Ok(RenderStatus::NeedsResize) => "NeedsResize",
+            Ok(RenderStatus::Suspended) => "Suspended",
+            Err(_) => "Error",
+        };
+        let elapsed = self.start.elapsed();
+        if matches!(&result, Ok(RenderStatus::Presented)) {
+            gpu.record_presentation(elapsed);
+        } else {
+            gpu.reset_presentation_fps();
+        }
+        frame_trace::finish(elapsed, [size.width, size.height], status);
         match result {
             Err(_) if self.replace_lost_renderer()? => {
                 self.rebuild(window)?;
@@ -499,6 +546,11 @@ impl<'a> DesktopWindow<'a> {
     }
 
     fn process(&mut self, window: &Window, event: WindowEvent) -> Result {
+        let is_move = matches!(&event, WindowEvent::CursorMoved { .. });
+        let batch = is_move && self.batch_motion && self.context.can_batch_pointer_motion();
+        if !batch && !matches!(&event, WindowEvent::RedrawRequested) {
+            self.flush_motion(window)?;
+        }
         let dpi = window.scale_factor();
         #[cfg(target_os = "android")]
         let touch_end = match &event {
@@ -534,7 +586,11 @@ impl<'a> DesktopWindow<'a> {
             }
             WindowEvent::Occluded(occluded) => {
                 self.occluded = occluded;
-                if !occluded {
+                if occluded {
+                    if let Some(gpu) = self.renderer.as_mut() {
+                        gpu.reset_presentation_fps();
+                    }
+                } else {
                     window.request_redraw();
                 }
                 None
@@ -648,6 +704,10 @@ impl<'a> DesktopWindow<'a> {
             }
             WindowEvent::ModifiersChanged(modifiers) => {
                 self.keyboard.modifiers = modifiers.state();
+                if !self.keyboard.modifiers.is_empty() && self.context.release_held_arrows() {
+                    self.rebuild(window)?;
+                    window.request_redraw();
+                }
                 None
             }
             WindowEvent::HoveredFile(path) => Some(Event::HoveredFile(path)),
@@ -675,11 +735,18 @@ impl<'a> DesktopWindow<'a> {
             _ => None,
         };
         if let Some(event) = input
-            && self.context.handle_event(event)
+            && {
+                let _input = frame_trace::span(Phase::Input);
+                self.context.handle_event(event)
+            }
         {
-            // Publish geometry before the next input event. The native redraw
-            // queue can coalesce presentation without losing individual actions.
-            self.rebuild(window)?;
+            if batch {
+                // Input actions are still routed in order. Only the expensive
+                // build can wait for redraw or the next discrete input.
+                self.pending_motion = true;
+            } else {
+                self.rebuild(window)?;
+            }
             window.request_redraw();
             #[cfg(target_os = "android")]
             if let Some(point) = touch_end
@@ -704,6 +771,7 @@ impl<'a> DesktopWindow<'a> {
     }
 
     fn suspend(&mut self) {
+        self.pending_motion = false;
         self.context.handle_event(Event::Cancel);
         #[cfg(feature = "accessibility")]
         {
@@ -883,7 +951,21 @@ impl ApplicationHandler<Wake> for App<'_> {
                 access.adapter.process_event(&window, &event);
             }
             if matches!(event, WindowEvent::CloseRequested) {
-                *slot = None;
+                if let Err(error) = view.flush_motion(&window) {
+                    self.failure = Some(error);
+                    events.exit();
+                    return;
+                }
+                if view
+                    .close_handler
+                    .as_mut()
+                    .is_some_and(|on_close| !on_close())
+                {
+                    view.repaint = Some(Instant::now());
+                    window.request_redraw();
+                } else {
+                    *slot = None;
+                }
             } else if let Err(error) = view.process(&window, event) {
                 self.failure = Some(error);
                 events.exit();

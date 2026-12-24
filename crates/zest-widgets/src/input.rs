@@ -7,7 +7,9 @@ use zest_core::{
 };
 use zest_layout::{LayoutBox, LayoutSnapshot, ScrollAdjustment, ScrollMetrics, ScrollbarGeometry};
 use zest_text::Selection;
+mod held_arrows;
 mod touch;
+pub(crate) use held_arrows::HeldArrows;
 pub use touch::TouchPhase;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -133,6 +135,7 @@ pub(crate) enum Action {
     ContextMenu(Point<Logical>),
     Key(Key, Modifiers),
     SetValue(f64),
+    CanvasKey(char),
     Text(String),
     ReplaceAll(String),
     SelectText(String, Selection),
@@ -222,6 +225,9 @@ fn hit(layout: &LayoutSnapshot, scene: &Scene, point: Point<Logical>) -> Option<
 #[derive(Default)]
 pub(crate) struct Input {
     pub views: Vec<WidgetId>,
+    pub navigation: Vec<WidgetId>,
+    pub held_arrows: HeldArrows,
+    pub drag_sources: std::collections::HashSet<WidgetId>,
     pub context_menus: std::collections::HashSet<WidgetId>,
     pub hovered_files: Vec<PathBuf>,
     pub dropped_files: Vec<PathBuf>,
@@ -360,10 +366,11 @@ impl Input {
                 changed = true;
             }
         } else if let Some(id) = self.activation.captured().cloned()
-            && matches!(
-                id.role(),
-                Role::Slider | Role::TextField | Role::InteractiveCanvas | Role::Tab
-            )
+            && (self.drag_sources.contains(&id)
+                || matches!(
+                    id.role(),
+                    Role::Slider | Role::TextField | Role::InteractiveCanvas | Role::Tab
+                ))
         {
             self.action(&id, Action::Drag(layout.local_point(&id, p)));
             changed = true;
@@ -380,7 +387,13 @@ impl Input {
         repeat: bool,
         modifiers: Modifiers,
     ) -> bool {
+        let plain = modifiers == Modifiers::default();
+        let cancelled = !plain && self.held_arrows.clear();
+        if let Some(changed) = self.held_arrows.key(scene, key, pressed, repeat, plain) {
+            return changed || cancelled;
+        }
         if !modifiers.command && !modifiers.alt && key == Key::Tab && pressed {
+            self.held_arrows.clear();
             let direction = if modifiers.shift {
                 FocusDirection::Backward
             } else {
@@ -393,6 +406,7 @@ impl Input {
             return true;
         }
         if key == Key::Escape && pressed && !repeat {
+            self.held_arrows.clear();
             self.escape = true;
             self.activation.cancel(scene);
             self.bar_drag = None;
@@ -415,7 +429,7 @@ impl Input {
             let result = self
                 .activation
                 .key(scene, trigger, pressed, repeat, false, eligible);
-            let changed = self.activation(result);
+            let changed = self.activation(result) || cancelled;
             if pressed
                 && !repeat
                 && let Some(id) = eligible
@@ -429,14 +443,14 @@ impl Input {
             }
         }
         if !pressed {
-            return false;
+            return cancelled;
         }
         if let Some(id) = focused {
             self.action(&id, Action::Key(key, modifiers));
             self.reveal = true;
             return true;
         }
-        self.escape
+        self.escape || cancelled
     }
 
     fn scroll(
@@ -470,7 +484,14 @@ impl Input {
             self.adjust(&plan.adjustments);
             moved = true;
         }
-        if moved {
+        // Only explicitly enabled drag sources can be held while scrolling
+        // to a destination. Ordinary click/text/canvas captures still cancel.
+        if moved
+            && !self
+                .activation
+                .captured()
+                .is_some_and(|id| self.drag_sources.contains(id))
+        {
             self.activation.cancel(scene);
         }
         moved
@@ -533,6 +554,11 @@ impl Input {
     }
 
     fn handle(&mut self, scene: &mut Scene, layout: &LayoutSnapshot, event: Event) -> bool {
+        let changed = self.route(scene, layout, event);
+        changed | self.held_arrows.reconcile(scene, layout)
+    }
+
+    fn route(&mut self, scene: &mut Scene, layout: &LayoutSnapshot, event: Event) -> bool {
         let valid = |p: Point<Logical>| p.x.is_finite() && p.y.is_finite();
         // File drops can come from another application while the window
         // is inactive. They never transfer keyboard focus.
@@ -593,6 +619,7 @@ impl Input {
                         target.focus(scene);
                     }
                 } else {
+                    self.held_arrows.clear();
                     self.resume_focus = scene.focused().and_then(|id| scene.semantic_target(id));
                     self.hovered_files.clear();
                     self.touch = None;
@@ -662,6 +689,7 @@ impl Input {
                 self.activation(result) || changed || captured.is_some()
             }
             Event::Cancel => {
+                self.held_arrows.clear();
                 self.hovered_files.clear();
                 self.touch = None;
                 self.press = None;
@@ -721,6 +749,16 @@ impl Input {
                 let Some(target) = layout.hit_test(position, |id| scene.input_allowed(id)) else {
                     return false;
                 };
+                if self.navigation.contains(target)
+                    && self.captured().is_none()
+                    && bar_at(layout, scene, position).is_none()
+                {
+                    let from = layout.local_point(target, position);
+                    let to = Point::new(from.x - delta.x, from.y);
+                    let factor = (-delta.y / 144.).clamp(-8., 8.).exp2();
+                    self.action(target, Action::Transform { from, to, factor });
+                    return true;
+                }
                 self.scroll(scene, layout, target, delta)
             }
             Event::Key {
@@ -737,6 +775,16 @@ impl Input {
                             .is_some_and(|id| id.role() == Role::TextField))
                 {
                     return false;
+                }
+                if let Some(key) = shortcut.canvas_letter() {
+                    let Some(id) = scene
+                        .focused()
+                        .filter(|id| self.navigation.contains(id) && scene.input_allowed(id))
+                    else {
+                        return false;
+                    };
+                    self.action(id, Action::CanvasKey(key));
+                    return true;
                 }
                 self.shortcuts.push(shortcut);
                 true
@@ -762,14 +810,41 @@ impl Input {
 }
 
 impl Context {
+    /// True only when a custom canvas has opted into physical letter bindings.
+    pub fn accepts_canvas_keys(&self) -> bool {
+        !self.input.blurred
+            && self.scene.focused().is_some_and(|id| {
+                self.input.navigation.contains(id) && self.scene.input_allowed(id)
+            })
+    }
+
+    /// Native hosts may defer a rebuild across consecutive mouse moves when
+    /// nothing is captured or the captured canvas opted in to navigation.
+    /// Tab drags, text selection, sliders, scrollbars and devtools still build
+    /// immediately because the layout can change the next motion's meaning.
+    pub fn can_batch_pointer_motion(&self) -> bool {
+        !self.inspector.open
+            && self.input.bar_drag.is_none()
+            && self.input.captured().is_none_or(|id| {
+                id.role() == Role::InteractiveCanvas && self.input.navigation.contains(id)
+            })
+    }
+
     /// Route one event against the last completed layout. If true, build the next
     /// frame before the next geometry-dependent event. Plain moves over an idle
     /// widget and ignored events do not require a redraw.
     pub fn handle_event(&mut self, event: Event) -> bool {
         if self.inspector.event(&event, self.layout.snapshot()) {
+            self.input.held_arrows.clear();
             return true;
         }
         self.dispatch_input(event)
+    }
+
+    /// Cancel opt-in canvas held arrows without changing focus or other input.
+    /// Native hosts can call this on modifier transitions and rebuild if true.
+    pub fn release_held_arrows(&mut self) -> bool {
+        self.input.held_arrows.clear()
     }
 
     pub(crate) fn dispatch_input(&mut self, event: Event) -> bool {
@@ -805,6 +880,9 @@ impl Context {
         self.input.reveal = true;
         self.input.keyboard_focus = true;
         self.input.activation.cancel(&mut self.scene);
+        if let Some(layout) = self.layout.snapshot() {
+            self.input.held_arrows.reconcile(&self.scene, layout);
+        }
         true
     }
 
@@ -851,8 +929,13 @@ impl Context {
         let Some(layout) = self.layout.snapshot() else {
             return false;
         };
-        self.input
-            .open_context_menu(&mut self.scene, layout, target.id(), None)
+        let opened = self
+            .input
+            .open_context_menu(&mut self.scene, layout, target.id(), None);
+        if opened {
+            self.input.held_arrows.reconcile(&self.scene, layout);
+        }
+        opened
     }
 
     /// Activate a button-like control once without synthesizing key presses.

@@ -3,7 +3,20 @@ use crate::{
     *,
 };
 use std::collections::{HashMap, hash_map::Entry};
+use std::time::Duration;
 use zest_widgets::Frame;
+
+mod cadence;
+pub use cadence::PresentationInterval;
+
+/// Counters captured exactly when the native host records a presentation.
+/// Upload counts and atlas usage refer to Zest's UI, not embedded renderers.
+#[derive(Clone, Copy, Debug)]
+pub struct PresentedFrame {
+    pub at: Duration,
+    pub stats: FrameStats,
+    pub text_atlas: TextAtlasStats,
+}
 
 /// Upload visible UI textures on demand, retain them across frames, and retire
 /// absent textures through the renderer. No winit dependency. Create a fresh
@@ -12,8 +25,48 @@ pub struct FrameRenderer {
     gpu: Renderer,
     textures: HashMap<ImageId, Binding>,
     atlas: TextAtlas,
+    cadence: cadence::Cadence,
+    presented: Option<PresentedFrame>,
 }
 impl FrameRenderer {
+    /// Frames successfully presented by the host per second. The time basis
+    /// must match [Self::record_presentation]; native windows use `Ui::time()`.
+    /// Returns None until three recent presentations or when idle. This
+    /// measures submissions to the window, not display scanout or GPU time.
+    pub fn presentation_fps(&self, time: Duration) -> Option<f64> {
+        self.cadence.fps(time)
+    }
+
+    /// Recent completed native presentation intervals in chronological order.
+    /// Uses the same clock as [Self::presentation_fps] and yields no data when idle.
+    pub fn presentation_intervals(
+        &self,
+        time: Duration,
+    ) -> impl Iterator<Item = PresentationInterval> + '_ {
+        self.cadence.intervals(time)
+    }
+
+    /// Last successful native UI frame. Headless capture never updates it.
+    pub fn last_presented_frame(&self) -> Option<PresentedFrame> {
+        self.presented
+    }
+
+    /// A host calls this only after receiving [RenderStatus::Presented].
+    /// Offscreen capture and retained-frame construction are not sampled.
+    pub fn record_presentation(&mut self, time: Duration) {
+        self.cadence.present(time);
+        self.presented = Some(PresentedFrame {
+            at: time,
+            stats: self.gpu.last_frame_stats(),
+            text_atlas: self.atlas.stats(),
+        });
+    }
+
+    /// Stop measuring the previous surface or editor mode.
+    pub fn reset_presentation_fps(&mut self) {
+        self.cadence.clear();
+    }
+
     pub fn profile_gpu(&mut self, enable: bool) -> bool {
         self.gpu.profile_gpu(enable)
     }
@@ -26,6 +79,8 @@ impl FrameRenderer {
         Self {
             gpu,
             atlas: TextAtlas::new(bytes),
+            cadence: cadence::Cadence::default(),
+            presented: None,
             textures: HashMap::new(),
         }
     }
@@ -134,7 +189,10 @@ impl FrameRenderer {
     }
 
     pub fn render(&mut self, frame: &Frame) -> Result<RenderStatus, RenderError> {
-        self.sync(frame)?;
+        {
+            let _sync = zest_core::frame_trace::span(zest_core::frame_trace::Phase::TextureSync);
+            self.sync(frame)?;
+        }
         let commands = mapped(frame, &self.textures);
         self.gpu
             .inner

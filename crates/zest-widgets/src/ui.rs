@@ -1,5 +1,5 @@
 use crate::{
-    input::{Action, Pending},
+    input::{Action, HeldArrows, Pending},
     text::{Positioned, Run},
     *,
 };
@@ -78,6 +78,14 @@ impl Response {
     pub fn clicked(&self) -> bool {
         !self.input.activations.is_empty()
     }
+
+    /// This control received a native or semantic context-menu request.
+    pub fn context_menu_requested(&self) -> bool {
+        self.input
+            .actions
+            .iter()
+            .any(|action| matches!(action, Action::ContextMenu(_)))
+    }
     pub fn activations(&self) -> &[ActivationSource] {
         &self.input.activations
     }
@@ -130,10 +138,19 @@ impl Response {
     }
 
     pub fn key_pressed(&self, key: Key) -> bool {
+        self.key_modifiers(key).is_some()
+    }
+
+    /// Modifier state for the newest key press delivered to this widget.
+    pub fn key_modifiers(&self, key: Key) -> Option<crate::Modifiers> {
         self.input
             .actions
             .iter()
-            .any(|a| matches!(a, Action::Key(k, _) if *k == key))
+            .rev()
+            .find_map(|action| match action {
+                Action::Key(pressed, mods) if *pressed == key => Some(*mods),
+                _ => None,
+            })
     }
 }
 
@@ -376,6 +393,7 @@ pub(crate) struct Previous<'a> {
     pub animations: &'a HashMap<zest_core::ScopedKey, crate::motion::Motion>,
     pub hovered_files: &'a [std::path::PathBuf],
     pub captured: Option<&'a WidgetId>,
+    pub held_arrows: &'a HeldArrows,
     pub popup: Option<&'a crate::popup::Popup>,
     pub wake: &'a std::sync::Arc<crate::background::Wake>,
     pub scene: &'a Scene,
@@ -399,6 +417,9 @@ pub(crate) struct Build {
     pub outline: Option<WidgetId>,
     pub highlights: Vec<(Rect<Logical>, Color)>,
     pub views: Vec<WidgetId>,
+    pub navigation: Vec<WidgetId>,
+    pub held_arrow_canvases: Vec<WidgetId>,
+    pub drag_sources: std::collections::HashSet<WidgetId>,
     pub context_menus: std::collections::HashSet<WidgetId>,
     pub animations: HashMap<zest_core::ScopedKey, crate::motion::Motion>,
     pub edited_strings: crate::inspect::EditedStrings,
@@ -768,6 +789,15 @@ impl Ui<'_> {
         build: impl FnOnce(&mut Ui<'_>, &WidgetId) -> R,
     ) -> (WidgetId, R) {
         self.panel_node(key.to_string(), panel, SemanticRole::Group, build)
+    }
+
+    /// Let this focusable control receive move samples during its own pointer
+    /// capture. Ordinary click handlers and nested controls still keep focus
+    /// and activation semantics; the caller decides when a drag starts.
+    pub fn enable_pointer_drag(&mut self, response: &Response) {
+        if response.enabled() && response.id.role().focusable() {
+            self.build.drag_sources.insert(response.id.clone());
+        }
     }
 
     /// A compound widget with real child controls, one semantic identity and

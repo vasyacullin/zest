@@ -11,6 +11,7 @@ mod scroll;
 mod slider;
 mod style;
 mod text;
+mod texture_registration;
 mod windows;
 pub use context::*;
 pub use controls::*;
@@ -22,6 +23,7 @@ pub use render::*;
 pub use slider::*;
 pub use style::*;
 pub use text::*;
+pub use texture_registration::TextureRegistration;
 pub use windows::*;
 
 use zest_core::geometry::{Logical, Point, Rect};

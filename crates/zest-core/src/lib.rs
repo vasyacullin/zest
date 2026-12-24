@@ -3,6 +3,8 @@
 pub mod commands;
 pub mod event;
 mod focus;
+#[doc(hidden)]
+pub mod frame_trace;
 pub mod geometry;
 pub mod input;
 mod modal;

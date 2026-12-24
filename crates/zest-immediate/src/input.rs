@@ -238,6 +238,13 @@ impl Io {
     pub fn display_size(&self) -> V {
         self.display
     }
+    /// Сохраняет координаты указателя при снижении разрешения большой поверхности.
+    pub fn fit_framebuffer(&mut self, width: u32, height: u32) {
+        let [w, h] = self.display;
+        if (w * self.scale).round() > width as f32 || (h * self.scale).round() > height as f32 {
+            self.scale = (width as f32 / w.max(1.)).min(height as f32 / h.max(1.));
+        }
+    }
     pub fn display_framebuffer_scale(&self) -> V {
         [self.scale; 2]
     }

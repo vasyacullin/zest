@@ -414,7 +414,12 @@ impl NativeRenderer {
         }
         let batch = self.prepare(primitives, masks, scale, width, height)?;
         use wgpu::CurrentSurfaceTexture as Current;
-        let (frame, suboptimal) = match p.surface.get_current_texture() {
+        use zest_core::frame_trace::{self, Phase};
+        let acquired = {
+            let _acquire = frame_trace::span(Phase::Wsi);
+            p.surface.get_current_texture()
+        };
+        let (frame, suboptimal) = match acquired {
             Current::Success(frame) => (frame, false),
             Current::Suboptimal(frame) => (frame, true),
             Current::Timeout | Current::Occluded => return Ok(RenderStatus::Skipped),
@@ -435,9 +440,15 @@ impl NativeRenderer {
         };
         let view = frame.texture.create_view(&Default::default());
         let (encoder, stats) = self.encode(&view, batch)?;
-        self.submit(encoder)?;
-        self.queue.present(frame);
-        self.poll(wgpu::PollType::Poll)?;
+        {
+            let _submit = frame_trace::span(Phase::Submit);
+            self.submit(encoder)?;
+        }
+        {
+            let _present = frame_trace::span(Phase::Present);
+            self.queue.present(frame);
+            self.poll(wgpu::PollType::Poll)?;
+        }
         self.stats = stats;
         self.slot ^= 1;
         if suboptimal {

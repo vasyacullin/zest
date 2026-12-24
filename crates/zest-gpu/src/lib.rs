@@ -23,7 +23,7 @@ mod frame;
 #[cfg(feature = "widgets")]
 pub use atlas::TextAtlasStats;
 #[cfg(feature = "widgets")]
-pub use frame::FrameRenderer;
+pub use frame::{FrameRenderer, PresentationInterval, PresentedFrame};
 pub use wgpu;
 mod selection;
 pub use selection::{Backend, BackendFailure};

@@ -384,3 +384,73 @@ fn invalid_styles_and_duplicate_ids_preserve_the_previous_scene() {
     assert!(live.is_live(ctx.scene()));
     assert!(ctx.layout().unwrap().same_snapshot(&first.layout));
 }
+
+#[test]
+fn offscreen_pin_preserves_capture_only_for_opted_in_wheel_drag() {
+    for mode in 0..3 {
+        let mut ctx = Context::new();
+        let mut list = ListLayout::fixed(100_000, 40.).unwrap();
+        let mut released = false;
+        let mut draw = |ctx: &mut Context, list: &mut ListLayout| {
+            show(ctx, |ui| {
+                let mut count = 0;
+                list.show(
+                    ui,
+                    "pin-demo",
+                    200.,
+                    |i| i,
+                    |ui, i| {
+                        count += 1;
+                        let name = format!("Entry {i}");
+                        let response = if mode == 2 {
+                            ui.canvas(
+                                name,
+                                Style {
+                                    height: Length::Px(40.),
+                                    ..Style::default()
+                                },
+                                true,
+                                |_, _| Ok(()),
+                            )
+                        } else {
+                            ui.add(Button::new(name))
+                        };
+                        if mode == 1 {
+                            ui.enable_pointer_drag(&response);
+                        }
+                        if i == 2 {
+                            released |= response.drag_stopped();
+                        }
+                    },
+                );
+                assert!(count <= 10, "mode {mode} declared {count} rows");
+            })
+        };
+        draw(&mut ctx, &mut list);
+        let source = target(&ctx, "Entry 2");
+        let start = center(&ctx, "Entry 2");
+        assert!(ctx.handle_event(Event::press(start)));
+        draw(&mut ctx, &mut list);
+        assert!(ctx.pointer_captured());
+        assert!(ctx.handle_event(Event::Scroll {
+            position: start,
+            delta: Point::new(0., 16_800.),
+        }));
+        list.pin(2);
+        let after = draw(&mut ctx, &mut list);
+        assert!(source.is_live(ctx.scene()));
+        assert!(after.layout.visible_bounds(source.id()).is_none());
+        assert!(
+            after
+                .layout
+                .visible_bounds(target(&ctx, "Entry 422").id())
+                .is_some()
+        );
+        assert_eq!(ctx.pointer_captured(), mode == 1);
+
+        ctx.handle_event(Event::Release(start));
+        list.pin(2);
+        draw(&mut ctx, &mut list);
+        assert_eq!(released, mode == 1);
+    }
+}

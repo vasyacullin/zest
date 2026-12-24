@@ -132,6 +132,15 @@ impl Keyboard {
         {
             return Some(Event::Shortcut(key));
         }
+        if pressed
+            && !event.repeat
+            && self.modifiers.is_empty()
+            && ctx.accepts_canvas_keys()
+            && let PhysicalKey::Code(code) = event.physical_key
+            && let Some(letter) = physical_letter(code)
+        {
+            return Some(Event::Shortcut(Shortcut::canvas(letter)));
+        }
         // UIKit's UIKeyInput reports Return as a string via insertText:.
         #[cfg(target_os = "ios")]
         if let NativeKey::Character(text) = &event.logical_key
@@ -201,6 +210,38 @@ fn valid_paste(text: &str) -> bool {
             .chars()
             .all(|c| !c.is_control() || matches!(c, '\n' | '\r' | '\t'))
 }
+fn physical_letter(code: KeyCode) -> Option<char> {
+    Some(match code {
+        KeyCode::KeyA => 'A',
+        KeyCode::KeyB => 'B',
+        KeyCode::KeyC => 'C',
+        KeyCode::KeyD => 'D',
+        KeyCode::KeyE => 'E',
+        KeyCode::KeyF => 'F',
+        KeyCode::KeyG => 'G',
+        KeyCode::KeyH => 'H',
+        KeyCode::KeyI => 'I',
+        KeyCode::KeyJ => 'J',
+        KeyCode::KeyK => 'K',
+        KeyCode::KeyL => 'L',
+        KeyCode::KeyM => 'M',
+        KeyCode::KeyN => 'N',
+        KeyCode::KeyO => 'O',
+        KeyCode::KeyP => 'P',
+        KeyCode::KeyQ => 'Q',
+        KeyCode::KeyR => 'R',
+        KeyCode::KeyS => 'S',
+        KeyCode::KeyT => 'T',
+        KeyCode::KeyU => 'U',
+        KeyCode::KeyV => 'V',
+        KeyCode::KeyW => 'W',
+        KeyCode::KeyX => 'X',
+        KeyCode::KeyY => 'Y',
+        KeyCode::KeyZ => 'Z',
+        _ => return None,
+    })
+}
+
 fn shortcut(code: KeyCode, m: ModifiersState) -> Option<Shortcut> {
     // Leave AltGr, option-key text and system chords to the platform.
     let primary = if cfg!(any(target_os = "macos", target_os = "ios")) {
@@ -211,32 +252,6 @@ fn shortcut(code: KeyCode, m: ModifiersState) -> Option<Shortcut> {
     let base = m - ModifiersState::SHIFT;
     let key = if base == primary {
         Shortcut::command(match code {
-            KeyCode::KeyA => 'A',
-            KeyCode::KeyB => 'B',
-            KeyCode::KeyC => 'C',
-            KeyCode::KeyD => 'D',
-            KeyCode::KeyE => 'E',
-            KeyCode::KeyF => 'F',
-            KeyCode::KeyG => 'G',
-            KeyCode::KeyH => 'H',
-            KeyCode::KeyI => 'I',
-            KeyCode::KeyJ => 'J',
-            KeyCode::KeyK => 'K',
-            KeyCode::KeyL => 'L',
-            KeyCode::KeyM => 'M',
-            KeyCode::KeyN => 'N',
-            KeyCode::KeyO => 'O',
-            KeyCode::KeyP => 'P',
-            KeyCode::KeyQ => 'Q',
-            KeyCode::KeyR => 'R',
-            KeyCode::KeyS => 'S',
-            KeyCode::KeyT => 'T',
-            KeyCode::KeyU => 'U',
-            KeyCode::KeyV => 'V',
-            KeyCode::KeyW => 'W',
-            KeyCode::KeyX => 'X',
-            KeyCode::KeyY => 'Y',
-            KeyCode::KeyZ => 'Z',
             KeyCode::Digit0 => '0',
             KeyCode::Digit1 => '1',
             KeyCode::Digit2 => '2',
@@ -247,7 +262,7 @@ fn shortcut(code: KeyCode, m: ModifiersState) -> Option<Shortcut> {
             KeyCode::Digit7 => '7',
             KeyCode::Digit8 => '8',
             KeyCode::Digit9 => '9',
-            _ => return None,
+            code => physical_letter(code)?,
         })
     } else if base.is_empty() {
         Shortcut::function(match code {
