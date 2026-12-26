@@ -13,6 +13,7 @@ enum Case {
     Labels,
     BorrowedLabels,
     DistinctLabels,
+    Images,
     Buttons,
     BorrowedButtons,
     ClippedBorrowedButtons,
@@ -156,7 +157,7 @@ fn commands(samples: usize) -> Result<(), zest_paint::PaintError> {
     Ok(())
 }
 
-fn frames(case: Case, keys: &[String], samples: usize) -> Result<(), UiError> {
+fn frames(case: Case, keys: &[String], samples: usize) -> Result<(), Box<dyn std::error::Error>> {
     let mut ctx = Context::new();
     ctx.root = Panel::column().fill().gap(0.);
     let input = if matches!(case, Case::ClippedButtons | Case::ClippedBorrowedButtons) {
@@ -165,13 +166,20 @@ fn frames(case: Case, keys: &[String], samples: usize) -> Result<(), UiError> {
     } else {
         FrameInput::new(430., 16_384.)
     };
+    let images = if matches!(case, Case::Images) {
+        (0..keys.len())
+            .map(|i| ImageData::from_rgba8(1, 1, [i as u8, 50, 70, 255]))
+            .collect::<Result<Vec<_>, _>>()?
+    } else {
+        Vec::new()
+    };
     let mut total = Stats::default();
     let mut previous = None;
     const WARMUP: usize = 8;
     for pass in 0..WARMUP + samples {
         let region = Region::new(ALLOCATOR);
         let frame = ctx.frame(input, |ui| {
-            for key in keys {
+            for (i, key) in keys.iter().enumerate() {
                 match case {
                     Case::Labels => {
                         ui.add_keyed_ref(key, Label::new("Filtered records"));
@@ -181,6 +189,9 @@ fn frames(case: Case, keys: &[String], samples: usize) -> Result<(), UiError> {
                     }
                     Case::BorrowedLabels => {
                         ui.add_keyed_ref(key, Label::borrowed("Filtered records"));
+                    }
+                    Case::Images => {
+                        ui.add_keyed_ref(key, Image::new(&images[i]).size(16., 16.));
                     }
                     Case::DistinctLabels => {
                         ui.add_keyed_ref(key, Label::borrowed(key));
@@ -210,7 +221,7 @@ fn frames(case: Case, keys: &[String], samples: usize) -> Result<(), UiError> {
             assert_eq!(frame.stats.scene, UpdateStats::default());
             assert!(!frame.stats.layout.performed);
             assert_eq!((frame.stats.shaped, frame.stats.rasterized), (0, 0));
-            if matches!(case, Case::DistinctLabels) {
+            if matches!(case, Case::DistinctLabels | Case::Images) {
                 assert_eq!(frame.stats.textures, keys.len());
             }
             if matches!(case, Case::ClippedButtons | Case::ClippedBorrowedButtons) {
@@ -219,18 +230,21 @@ fn frames(case: Case, keys: &[String], samples: usize) -> Result<(), UiError> {
         }
         // A renderer can still be presenting the previous frame while this
         // one is declared. Destroy the old frame outside the measured region.
-        black_box(previous.replace(frame));
+        let release = Region::new(ALLOCATOR);
+        drop(black_box(previous.replace(frame)));
+        let released = release.change();
+        assert_eq!((released.allocations, released.reallocations), (0, 0));
     }
     report(&format!("{case:?}"), total, samples);
     if matches!(
         case,
-        Case::BorrowedLabels | Case::BorrowedButtons | Case::ClippedBorrowedButtons
-    ) {
-        // One map for the owned frame's shared text texture.
-        assert!(total.allocations + total.reallocations <= samples);
-    }
-    if matches!(case, Case::Panels)
-        || (matches!(case, Case::AutoPanels) && file!().len() + 22 <= 128)
+        Case::BorrowedLabels
+            | Case::DistinctLabels
+            | Case::Images
+            | Case::BorrowedButtons
+            | Case::ClippedBorrowedButtons
+            | Case::Panels
+    ) || (matches!(case, Case::AutoPanels) && file!().len() + 22 <= 128)
     {
         assert_eq!((total.allocations, total.reallocations), (0, 0));
     }
@@ -250,6 +264,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Case::Labels,
         Case::BorrowedLabels,
         Case::DistinctLabels,
+        Case::Images,
         Case::Buttons,
         Case::BorrowedButtons,
         Case::ClippedBorrowedButtons,

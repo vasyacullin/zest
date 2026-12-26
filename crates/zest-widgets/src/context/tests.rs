@@ -62,6 +62,89 @@ fn recycled_frame_maps_are_empty_and_do_not_extend_callbacks_or_mutate_frames() 
 }
 
 #[test]
+fn texture_storage_releases_pixels_and_outlives_neither_trim_nor_its_context() {
+    let mut ctx = Context::new();
+    let input = FrameInput::new(440., 160.);
+    let bytes: Arc<[u8]> = Arc::from([5, 10, 120, 255]);
+    let pixels = Arc::downgrade(&bytes);
+    let image = ImageData::from_rgba8(1, 1, bytes).unwrap();
+    let first = ctx
+        .frame(input, |ui| {
+            ui.image(&image);
+            ui.label_ref("Archived");
+        })
+        .unwrap();
+    drop(image);
+    assert_eq!(first.stats.textures, 2);
+    let id = first
+        .textures()
+        .find(|(_, t)| matches!(t, Texture::Image(_)))
+        .unwrap()
+        .0;
+    let copy = first.clone();
+    let slot = first.textures.spare.clone();
+    let capacity = first.textures.entries.capacity();
+    assert!(capacity > 0);
+    std::thread::spawn(move || drop(first)).join().unwrap();
+    assert_eq!(copy.texture(id).unwrap().rgba8(), [5, 10, 120, 255]);
+    assert!(pixels.upgrade().is_some());
+    drop(copy);
+    assert!(pixels.upgrade().is_none());
+
+    let spare = slot.upgrade().unwrap();
+    let empty = ctx.frame(input, |_| {}).unwrap();
+    assert_eq!(empty.textures().count(), 0);
+    assert!(empty.textures.spare.upgrade().is_none());
+    {
+        let map = spare.try_lock().unwrap();
+        assert!(map.is_empty());
+        assert_eq!(map.capacity(), capacity);
+    }
+    let next = ctx
+        .frame(input, |ui| {
+            ui.label_ref("Current");
+        })
+        .unwrap();
+    assert_eq!(spare.try_lock().unwrap().capacity(), 0);
+    assert_eq!(next.textures().count(), 1);
+    assert!(next.texture(id).is_none());
+    drop(spare);
+    ctx.trim_memory();
+    assert!(slot.upgrade().is_none());
+    assert!(next.texture(next.display_list.images()[0].id).is_some());
+
+    let retained = ctx
+        .frame(input, |ui| {
+            ui.label_ref("Retained");
+        })
+        .unwrap();
+    let pool = retained.textures.spare.clone();
+    assert!(pool.upgrade().is_some());
+    drop(ctx);
+    assert!(pool.upgrade().is_none());
+    assert!(
+        retained
+            .texture(retained.display_list.images()[0].id)
+            .is_some()
+    );
+}
+
+#[test]
+fn busy_texture_pool_skips_reuse_on_acquire_and_release() {
+    let mut pool = TexturePool::default();
+    let mut frame = pool.acquire();
+    frame.entries.reserve(80);
+    let spare = frame.spare.upgrade().unwrap();
+    let lock = spare.try_lock().unwrap();
+    let fresh = pool.acquire();
+    assert!(fresh.entries.is_empty());
+    drop(frame);
+    assert_eq!(lock.capacity(), 0);
+    drop(lock);
+    drop(fresh);
+}
+
+#[test]
 fn command_slots_reuse_unique_storage_and_preserve_shared_and_weak_snapshots() {
     let mut ctx = Context::new();
     let draw = |ctx: &mut Context, label| render(ctx, label, Rc::new(Cell::new(0)), false).unwrap();

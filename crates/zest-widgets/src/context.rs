@@ -6,7 +6,12 @@ use crate::{
     ui::{Build, Node, Previous},
     *,
 };
-use std::{collections::HashMap, fmt, sync::Arc, time::Duration};
+use std::{
+    collections::HashMap,
+    fmt,
+    sync::{Arc, Mutex, Weak},
+    time::Duration,
+};
 use zest_core::{
     ReconcileError, Scene, UpdateStats,
     semantics::{SemanticRole, SemanticSnapshot},
@@ -110,6 +115,50 @@ pub struct FrameStats {
     pub texture_bytes: usize,
 }
 
+type TextureMap = HashMap<ImageId, Texture>;
+
+// A frame may be dropped on the presentation thread, long after a resize
+// or trim. Only the context owns the spare slot. Neither thread waits for
+// the other and no lock is held while accessing pixels.
+#[derive(Default)]
+struct TexturePool(Option<Arc<Mutex<TextureMap>>>);
+
+impl TexturePool {
+    fn acquire(&mut self) -> FrameTextures {
+        let spare = self.0.get_or_insert_with(Arc::default);
+        let entries = spare
+            .try_lock()
+            .map(|mut slot| std::mem::take(&mut *slot))
+            .unwrap_or_default();
+        FrameTextures {
+            entries,
+            spare: Arc::downgrade(spare),
+        }
+    }
+}
+
+#[derive(Clone, Default)]
+struct FrameTextures {
+    entries: TextureMap,
+    spare: Weak<Mutex<TextureMap>>,
+}
+
+impl Drop for FrameTextures {
+    fn drop(&mut self) {
+        let Some(spare) = self.spare.upgrade() else {
+            return;
+        };
+        // Release image storage before taking the lock. Keep at most one
+        // empty table, even if several retained frames go away together.
+        self.entries.clear();
+        if let Ok(mut slot) = spare.try_lock()
+            && self.entries.capacity() > slot.capacity()
+        {
+            std::mem::swap(&mut *slot, &mut self.entries);
+        }
+    }
+}
+
 /// An owned frame. Textures referenced by its display list live at least as long
 /// as this snapshot, even if controls are removed or the context changes DPI.
 #[derive(Clone)]
@@ -128,16 +177,17 @@ pub struct Frame {
     pub cursor: Cursor,
     pub wants_text_input: bool,
     pub ime_cursor: Option<Rect<Logical>>,
-    textures: HashMap<ImageId, Texture>,
+    textures: FrameTextures,
 }
 impl Frame {
     /// Resolve a CPU-side image. Upload its straight-alpha sRGB bytes once per
     /// image identity. Unresolved handles can be host-supplied canvas images.
     pub fn texture(&self, id: ImageId) -> Option<&Texture> {
-        self.textures.get(&id)
+        self.textures.entries.get(&id)
     }
+    /// Iterate the CPU textures registered for this frame, once per image ID.
     pub fn textures(&self) -> impl Iterator<Item = (ImageId, &Texture)> {
-        self.textures.iter().map(|(id, p)| (*id, p))
+        self.textures.entries.iter().map(|(id, p)| (*id, p))
     }
 }
 
@@ -148,6 +198,7 @@ impl Frame {
 #[derive(Default)]
 struct FrameBuffers {
     lists: DisplayLists,
+    textures: TexturePool,
     nodes: HashMap<WidgetId, Node>,
     paragraphs: HashMap<WidgetId, Positioned>,
     layers: HashMap<WidgetId, zest_paint::Layer>,
@@ -540,7 +591,8 @@ impl Context {
 
         let text_trace = frame_trace::span(Phase::Text);
         let focus = self.scene.focused();
-        let mut textures = HashMap::new();
+        // A frame without CPU textures must leave the spare table available.
+        let mut textures = None;
         let mut paragraphs = buffers.paragraphs;
         let mut ime_cursor = None;
         self.input.editors.clear();
@@ -577,6 +629,8 @@ impl Context {
                 }
                 for tile in &text.tiles {
                     textures
+                        .get_or_insert_with(|| buffers.textures.acquire())
+                        .entries
                         .entry(tile.id)
                         .or_insert_with(|| Texture::Text(tile.bitmap.clone()));
                 }
@@ -605,13 +659,17 @@ impl Context {
         if !build.images.is_empty() {
             for image in list.images() {
                 if let Some(data) = build.images.remove(&image.id) {
-                    textures.insert(image.id, data);
+                    textures
+                        .get_or_insert_with(|| buffers.textures.acquire())
+                        .entries
+                        .insert(image.id, data);
                 }
             }
         }
         stats.primitives = list.len();
-        stats.textures = textures.len();
-        stats.texture_bytes = textures.values().map(|p| p.rgba8().len()).sum();
+        let textures = textures.unwrap_or_default();
+        stats.textures = textures.entries.len();
+        stats.texture_bytes = textures.entries.values().map(|p| p.rgba8().len()).sum();
         self.stats = stats;
         self.last_area = area;
         let painted = ranges.map(|ranges| devtools::PaintRecord {
@@ -644,6 +702,7 @@ impl Context {
         paragraphs.clear();
         self.buffers = Some(FrameBuffers {
             lists: buffers.lists,
+            textures: buffers.textures,
             nodes: build.nodes,
             layers: build.layers,
             images: build.images,

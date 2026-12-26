@@ -173,6 +173,14 @@ storage never owns a canvas callback between frames. Call
 `Context::trim_memory()` to discard these buffers under memory pressure.
 Previously returned frames still own their display lists and textures.
 
+When a frame is dropped it releases its texture references, then offers
+its empty lookup table back to the context. The context keeps at most one
+table and takes it on the first CPU texture in a new frame. Frames with
+no CPU textures leave the spare untouched. Both operations use a
+nonblocking lock. If the slot is busy, a new frame can allocate its own
+table and an old frame can free its storage. Trimming or dropping the
+context detaches previously returned frames from the pool.
+
 Run `cargo bench -p zest-widgets --bench allocations --locked` for mean
 heap allocation counts, reallocations and requested bytes per pass. The
 [allocation benchmark](../crates/zest-widgets/benches/allocations.rs) uses
@@ -196,7 +204,10 @@ the automatic-key allocation assertion. Use `-- --smoke` to reduce the
 measured frames from 72 to four.
 
 The text cases compare owned and borrowed captions and include 256
-distinct borrowed strings. Borrowed captions share a reusable UTF-8
+distinct borrowed strings. The borrowed label and button cases and a
+frame with 256 distinct CPU images must allocate zero times after warmup.
+The benchmark also checks that dropping the previous frame allocates
+nothing. Borrowed captions share a reusable UTF-8
 buffer for measurement and positioning. Owned strings move into the frame.
 When `single_line()` or `ellipsize()` replaces a hard break, normalization
 creates a new string. The low-level scene stores accessible names
