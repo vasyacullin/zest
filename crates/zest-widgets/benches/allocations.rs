@@ -143,6 +143,46 @@ fn projection(keys: &[String], samples: usize) -> Result<(), Box<dyn std::error:
     Ok(())
 }
 
+fn pointer_motion(samples: usize) -> Result<(), Box<dyn std::error::Error>> {
+    let mut ctx = Context::new();
+    ctx.root = Panel::column().fill();
+    let frame = ctx.frame(FrameInput::new(380., 200.), |ui| {
+        for i in 0..64 {
+            ui.push_id(i, |ui| {
+                let port = Panel::column()
+                    .width(240.)
+                    .height(140.)
+                    .absolute(i as f64, 0.)
+                    .scroll();
+                ui.panel(port, |ui| {
+                    ui.panel(Panel::column().width(500.).height(300.), |_| {});
+                });
+            });
+        }
+    })?;
+    assert_eq!(frame.layout.scrollable_boxes().count(), 64);
+    let mut motion = || {
+        for p in [
+            Point::new(160., 64.),
+            Point::new(230., 64.),
+            Point::new(300., 64.),
+            Point::new(128., 131.),
+            Point::new(370., 158.),
+        ] {
+            black_box(ctx.handle_event(Event::Move(p)));
+        }
+    };
+    motion();
+    let region = Region::new(ALLOCATOR);
+    for _ in 0..samples {
+        motion();
+    }
+    let total = region.change();
+    report("Pointer over 64 overlapping scroll areas", total, samples);
+    assert_eq!((total.allocations, total.reallocations), (0, 0));
+    Ok(())
+}
+
 fn virtual_rows(labels: &[String], samples: usize) -> Result<(), Box<dyn std::error::Error>> {
     let mut list =
         ListLayout::dynamic(std::iter::repeat_n(28., 100_000)).ok_or("invalid row heights")?;
@@ -368,6 +408,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     declarations(&keys, samples)?;
     commands(samples)?;
     projection(&keys, samples)?;
+    pointer_motion(samples)?;
     text_measurements(samples)?;
     row_heights(samples)?;
     virtual_rows(&keys, samples)?;

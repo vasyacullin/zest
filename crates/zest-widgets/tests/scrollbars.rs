@@ -43,6 +43,41 @@ fn chart_frame(ctx: &mut Context, leading: usize, content: (f32, f32)) -> Frame 
     .unwrap()
 }
 
+#[test]
+fn tiny_scroll_tracks_keep_their_half_open_edges_and_leave_the_corner_free() {
+    let mut ctx = support::context();
+    ctx.root = Panel::column().fill();
+    for side in [3., 4., 12., 14., 14.25, 20., 60.] {
+        let frame = ctx
+            .frame(FrameInput::new(80., 80.), |ui| {
+                ui.panel(Panel::column().width(side).height(side).scroll(), |ui| {
+                    ui.canvas(
+                        "large",
+                        Style {
+                            width: Length::Px(200.),
+                            height: Length::Px(200.),
+                            shrink: 0.,
+                            ..Style::default()
+                        },
+                        true,
+                        |_, _| Ok(()),
+                    );
+                });
+            })
+            .unwrap();
+        let actual = frame.layout.boxes()[1].bounds.size.width;
+        let content = |x, y| ctx.press_target(Point::new(x, y)).is_some();
+        let far = actual - 1.;
+        assert!(content(far, far));
+        assert_eq!(content(far, 2.), actual <= 14.);
+        assert_eq!(content(2., far), actual <= 14.);
+        if actual > 14. {
+            assert!(content(far, actual - 12.));
+            assert!(content(actual - 12., far));
+        }
+    }
+}
+
 fn nested(ctx: &mut Context) -> Frame {
     let port = Panel::column().width(240.).height(140.).scroll();
     ctx.frame(FrameInput::new(300., 200.), |ui| {

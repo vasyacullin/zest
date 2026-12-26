@@ -218,38 +218,34 @@ pub(crate) struct Pending {
     pub actions: Vec<Action>,
 }
 
-pub(crate) fn scrollbar(node: &LayoutBox, axis: Axis) -> Option<ScrollbarGeometry> {
+// Hit tests only need the track. Defer thumb sizing and positioning
+// until a press, a drag or a paint actually needs it.
+fn scroll_track(node: &LayoutBox, axis: Axis) -> Option<Rect<Logical>> {
     let b = node.bounds;
     let (w, h) = (b.size.width, b.size.height);
     let (x, y) = (b.origin.x, b.origin.y);
-    let (track, extent) = match axis {
-        Axis::Column if node.scroll.max_offset.y > 0.0 => {
+    let max = node.scroll.max_offset;
+    match axis {
+        Axis::Column if max.y > 0.0 => {
             let side = 12.0_f64.min(w);
-            let end = if node.scroll.max_offset.x > 0.0 {
-                12.0
-            } else {
-                2.0
-            };
-            (
-                Rect::from_xywh(x + w - side, y + 2.0, side, h - end - 2.0),
-                h,
-            )
+            let end = if max.x > 0.0 { 12.0 } else { 2.0 };
+            Some(Rect::from_xywh(x + w - side, y + 2.0, side, h - end - 2.0))
         }
-        Axis::Row if node.scroll.max_offset.x > 0.0 => {
+        Axis::Row if max.x > 0.0 => {
             let side = 12.0_f64.min(h);
-            let end = if node.scroll.max_offset.y > 0.0 {
-                12.0
-            } else {
-                2.0
-            };
-            (
-                Rect::from_xywh(x + 2.0, y + h - side, w - end - 2.0, side),
-                w,
-            )
+            let end = if max.y > 0.0 { 12.0 } else { 2.0 };
+            Some(Rect::from_xywh(x + 2.0, y + h - side, w - end - 2.0, side))
         }
-        _ => return None,
+        _ => None,
+    }
+}
+
+pub(crate) fn scrollbar(node: &LayoutBox, axis: Axis) -> Option<ScrollbarGeometry> {
+    let extent = match axis {
+        Axis::Column => node.bounds.size.height,
+        Axis::Row => node.bounds.size.width,
     };
-    ScrollbarGeometry::new(track, axis, extent, node.scroll, 24.0)
+    ScrollbarGeometry::new(scroll_track(node, axis)?, axis, extent, node.scroll, 24.0)
 }
 
 fn with_axis(node: &LayoutBox, axis: Axis, value: f64) -> Point<Logical> {
@@ -305,18 +301,17 @@ fn bar_at<'a>(
     layout: &'a LayoutSnapshot,
     scene: &Scene,
     point: Point<Logical>,
-) -> Option<(&'a LayoutBox, ScrollbarGeometry)> {
+) -> Option<(&'a LayoutBox, Axis)> {
     let track = |node: &'a LayoutBox| {
         if !node.contains(point) {
             return None;
         }
+        let local = node.local_point(point);
         [Axis::Column, Axis::Row]
             .into_iter()
-            .filter_map(|axis| scrollbar(node, axis))
-            .find(|bar| {
-                bar.track().contains(node.local_point(point)) && scene.input_allowed(&node.id)
-            })
-            .map(|bar| (node, bar))
+            .find(|&axis| scroll_track(node, axis).is_some_and(|rect| rect.contains(local)))
+            .filter(|_| scene.input_allowed(&node.id))
+            .map(|axis| (node, axis))
     };
     // PaintTree draws each scrollbar after its descendants. Once we
     // find a track, only its ancestors can paint another one above it.
@@ -332,7 +327,7 @@ fn bar_at<'a>(
             }
         }
     }
-    let (owner, bar) = top;
+    let (owner, _) = top;
     // A track in the last subtree has no controls above it. Otherwise,
     // stop at the first hit inside that subtree or at an enabled control.
     if !layout.boxes().last()?.id.is_within(&owner.id) {
@@ -343,7 +338,7 @@ fn bar_at<'a>(
             return None;
         }
     }
-    Some((owner, bar))
+    Some(top)
 }
 
 fn hit(layout: &LayoutSnapshot, scene: &Scene, point: Point<Logical>) -> Option<WidgetId> {
@@ -435,9 +430,9 @@ impl Input {
     }
 
     fn hover(&mut self, scene: &mut Scene, layout: &LayoutSnapshot) -> bool {
-        let bar = self.pointer.and_then(|p| {
-            bar_at(layout, scene, p).map(|(node, bar)| (node.id.clone(), bar.axis()))
-        });
+        let bar = self
+            .pointer
+            .and_then(|p| bar_at(layout, scene, p).map(|(node, axis)| (node.id.clone(), axis)));
         let next = self
             .pointer
             .filter(|_| self.bar_drag.is_none() && bar.is_none())
@@ -859,8 +854,10 @@ impl Input {
                 }
                 self.pointer = Some(position);
                 self.press = Some(position);
-                if let Some((node, bar)) = bar_at(layout, scene, position) {
-                    self.apply_hover(scene, Some((node.id.clone(), bar.axis())), None);
+                if let Some((node, axis)) = bar_at(layout, scene, position)
+                    && let Some(bar) = scrollbar(node, axis)
+                {
+                    self.apply_hover(scene, Some((node.id.clone(), axis)), None);
                     self.activation.cancel(scene);
                     let position = node.local_point(position);
                     if let Some(drag) = ThumbDrag::start(&node.id, bar, position) {
