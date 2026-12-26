@@ -22,6 +22,7 @@ enum Kind {
 pub struct Transition(Kind);
 
 impl Transition {
+    /// Apply the target value immediately.
     pub const INSTANT: Self = Self(Kind::Instant);
     /// A gently underdamped spring at 2.5 Hz.
     pub const SPRING: Self = Self(Kind::Spring {
@@ -29,6 +30,7 @@ impl Transition {
         damping: 0.72,
     });
 
+    /// Interpolate at a constant rate over the duration. Zero selects [Self::INSTANT].
     pub const fn linear(duration: Duration) -> Self {
         Self::tween(duration, Easing::Linear)
     }

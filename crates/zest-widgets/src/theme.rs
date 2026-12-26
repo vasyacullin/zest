@@ -1,6 +1,7 @@
 //! Theme colors are authored in sRGB and converted to linear RGBA for paint.
 use std::time::Duration;
 
+/// Straight-alpha sRGB color with red, green, blue and alpha bytes in that order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(
     feature = "theme-files",
@@ -30,8 +31,11 @@ impl From<Color> for String {
 }
 
 impl Color {
+    /// Fully transparent black.
     pub const TRANSPARENT: Self = Self([0; 4]);
+    /// Opaque white.
     pub const WHITE: Self = Self::rgb(0xffffff);
+    /// Opaque black.
     pub const BLACK: Self = Self::rgb(0x000000);
 
     /// Packed 0xRRGGBB.
@@ -63,6 +67,7 @@ impl Color {
         }
     }
 
+    /// Replace the alpha byte, preserving the three sRGB channels.
     #[must_use]
     pub const fn alpha(mut self, alpha: u8) -> Self {
         self.0[3] = alpha;
@@ -94,6 +99,7 @@ impl Color {
         Some(Self([r, g, b, (a * 255.).round() as u8]))
     }
 
+    /// Decode RGB into linear light and return straight RGBA channels from zero to one.
     pub fn linear(self) -> [f32; 4] {
         static TABLE: std::sync::OnceLock<[f32; 256]> = std::sync::OnceLock::new();
         let table = TABLE.get_or_init(|| {
@@ -116,6 +122,7 @@ impl Color {
     }
 }
 
+/// Logical font size and weight used when shaping widget text.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(
     feature = "theme-files",
@@ -123,31 +130,48 @@ impl Color {
     serde(deny_unknown_fields)
 )]
 pub struct Font {
+    /// Font size in logical pixels before applying the display scale.
     pub size: f32,
+    /// Font weight on the 1 to 1000 scale, with 400 for regular text.
     pub weight: u16,
 }
 impl Font {
+    /// Pair a logical size with a font weight for shaping.
     pub const fn new(size: f32, weight: u16) -> Self {
         Self { size, weight }
     }
 }
 
+/// Shared color roles used by built-in controls and custom painters.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Palette {
+    /// Window background behind the root panel.
     pub background: Color,
+    /// Base fill for panels and editor surfaces.
     pub surface: Color,
+    /// Fill for raised content and hover feedback.
     pub raised: Color,
+    /// Primary foreground for labels and controls.
     pub text: Color,
+    /// Secondary text, hints and disabled foregrounds.
     pub muted: Color,
+    /// Outline and separator color.
     pub border: Color,
+    /// Neutral fill or outline for controls.
     pub control: Color,
+    /// Emphasis color for primary actions and active indicators.
     pub accent: Color,
+    /// Foreground meant to be read on [Self::accent].
     pub on_accent: Color,
+    /// Highlight behind selected content.
     pub selection: Color,
+    /// Outline for keyboard focus.
     pub focus: Color,
+    /// Color for destructive actions and error indications.
     pub danger: Color,
 }
 
+/// Optional control overrides. Leave a field at `None` to inherit the theme default.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(
     feature = "theme-files",
@@ -155,15 +179,23 @@ pub struct Palette {
     serde(default, deny_unknown_fields)
 )]
 pub struct Components {
+    /// Button fill when the control supplies no explicit background.
     pub button_background: Option<Color>,
+    /// Foreground override for button captions and icons.
     pub button_text: Option<Color>,
+    /// Default button corner radius in logical pixels.
     pub button_radius: Option<f32>,
+    /// Default button content padding in logical pixels.
     pub button_padding: Option<f32>,
+    /// Foreground override for ordinary labels.
     pub label_text: Option<Color>,
+    /// Foreground override for headings.
     pub heading_text: Option<Color>,
+    /// Default height of single-line editors in logical pixels.
     pub editor_height: Option<f32>,
 }
 impl Components {
+    /// No component overrides. All fields inherit their usual values.
     pub const INHERIT: Self = Self {
         button_background: None,
         button_text: None,
@@ -180,15 +212,33 @@ impl Default for Components {
     }
 }
 
+/// Shared colors, typography, spacing and transition timing for a widget subtree.
+///
+/// ```
+/// use zest_widgets::{Color, Theme};
+///
+/// let mut theme = Theme::dark();
+/// theme.colors.accent = Color::rgb(0x8ed6ff);
+/// theme.components.button_radius = Some(6.);
+/// assert_eq!(theme.colors.accent.to_hex(), "#8ed6ff");
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Theme {
+    /// Optional style overrides for specific controls.
     pub components: Components,
+    /// Semantic color roles for this theme.
     pub colors: Palette,
+    /// Default font for controls and body text.
     pub body: Font,
+    /// Font for headings.
     pub heading: Font,
+    /// Font for captions and secondary labels.
     pub caption: Font,
+    /// Default spacing between siblings in themed rows and columns.
     pub gap: f32,
+    /// Default height of controls in logical pixels.
     pub control_height: f32,
+    /// Default corner radius in logical pixels.
     pub radius: f32,
     /// Zero disables widget transitions.
     pub transition: Duration,
@@ -199,6 +249,7 @@ impl Default for Theme {
     }
 }
 impl Theme {
+    /// Default light palette and metrics.
     pub const fn light() -> Self {
         Self {
             colors: Palette {
@@ -226,6 +277,7 @@ impl Theme {
         }
     }
 
+    /// Dark palette with the default typography and spacing.
     pub const fn dark() -> Self {
         Self {
             colors: Palette {
@@ -246,6 +298,7 @@ impl Theme {
         }
     }
 
+    /// High-contrast palette with automatic widget transitions disabled.
     pub const fn high_contrast() -> Self {
         Self {
             colors: Palette {

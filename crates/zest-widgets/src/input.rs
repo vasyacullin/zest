@@ -12,63 +12,103 @@ mod touch;
 pub(crate) use held_arrows::HeldArrows;
 pub use touch::TouchPhase;
 
+/// Host modifier state sampled with a key or pointer press.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Modifiers {
+    /// Shift extends text selections and reverses Tab navigation.
     pub shift: bool,
     /// Ctrl on Windows/Linux, Option on macOS for word movement.
     pub word: bool,
     /// The platform's primary shortcut modifier (Ctrl or Command).
     pub command: bool,
+    /// Alt or the platform's equivalent alternate modifier.
     pub alt: bool,
 }
+/// Logical navigation, activation and editing commands. Send entered
+/// characters separately with [Event::Text] or [Event::Commit].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Key {
+    /// Move focus forward, or backward with Shift, within the active scope.
     Tab,
+    /// Activate a control, submit a single line or insert a multiline break.
     Enter,
+    /// Activate the focused button-like control.
     Space,
+    /// Cancel an active interaction or dismiss an overlay.
     Escape,
+    /// Move left or decrease the focused slider.
     Left,
+    /// Move right or increase the focused slider.
     Right,
+    /// Move up or increase the focused slider.
     Up,
+    /// Move down or decrease the focused slider.
     Down,
+    /// Move to the start of a line, document or control range.
     Home,
+    /// Move to the end of a line, document or control range.
     End,
+    /// Navigate one page up or increase a slider by ten steps.
     PageUp,
+    /// Navigate one page down or decrease a slider by ten steps.
     PageDown,
+    /// Delete the selection or the preceding grapheme or word.
     Backspace,
+    /// Delete the selection or the following grapheme or word.
     Delete,
+    /// Select all committed text in the focused editor.
     SelectAll,
+    /// Restore the previous editor state from its undo history.
     Undo,
+    /// Reapply the most recently undone edit.
     Redo,
+    /// Delete selected text after the host copies [Context::selected_text] successfully.
     Cut,
 }
+/// Pointer icon for the host window.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Cursor {
+    /// Standard system cursor.
     #[default]
     Default,
+    /// Pointing hand over an actionable control.
     Pointer,
+    /// Text insertion and selection cursor.
     Text,
+    /// Horizontal adjustment, such as a divider between columns.
     ResizeHorizontal,
+    /// Vertical adjustment, such as a divider between rows.
     ResizeVertical,
+    /// Open hand over content that can be grabbed.
     Grab,
+    /// Closed hand while moving captured content.
     Grabbing,
+    /// Precision pointer for picking a position on a canvas.
     Crosshair,
 }
 /// Window-independent input in logical pixels. Positive scroll deltas increase
 /// content offsets. Send text separately from navigation and shortcut keys.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
+    /// Move the pointer to a logical window position.
     Move(Point<Logical>),
+    /// Press the primary pointer button, starting hit testing and capture.
     Press {
+        /// Logical window position at the press.
         position: Point<Logical>,
+        /// Modifiers held at the start of the press.
         modifiers: Modifiers,
+        /// Consecutive click count. Editors use two for words and three or more for lines.
         clicks: u8,
     },
+    /// Release the primary button at the given logical window position.
     Release(Point<Logical>),
     /// Request a context menu under the pointer or, with `None`, on the
     /// focused widget. Only registered owners take part in this hit test.
     ContextMenu(Option<Point<Logical>>),
+    /// Clear the hover position when the pointer leaves the window.
     Leave,
+    /// Cancel pointer capture, touch gestures and held activation keys.
     Cancel,
     /// Window activation. Losing focus cancels gestures and composition.
     /// Returning restores the last visible, enabled widget if the same
@@ -77,39 +117,59 @@ pub enum Event {
     /// A file is being dragged over the window. Paths are never opened by
     /// the input system. Multiple paths can arrive during the same drag.
     HoveredFile(PathBuf),
+    /// Clear all paths from the current file hover.
     HoveredFileCancelled,
+    /// Deliver one file path for [Ui::take_dropped_files].
     DroppedFile(PathBuf),
+    /// Scroll the content under the pointer, propagating unused motion to ancestors.
     Scroll {
+        /// Logical window position used to choose a scroll target.
         position: Point<Logical>,
+        /// Signed change in logical content offsets on both axes.
         delta: Point<Logical>,
     },
     /// Scale an interactive [CanvasView] around a logical pointer position.
     /// A factor of two doubles the scale. Plain scroll is independent.
     Zoom {
+        /// Logical window position to keep fixed while scaling.
         position: Point<Logical>,
+        /// Positive, finite scale multiplier. One leaves the view unchanged.
         factor: f64,
     },
     /// Send the original touch stream once. The context distinguishes taps,
     /// drags and scrolling. Only a [CanvasView] accepts a second contact.
     Touch {
+        /// Host contact identifier shared by all events for this finger.
         id: u64,
+        /// Stage of the contact's lifetime.
         phase: TouchPhase,
+        /// Logical window position of the contact.
         position: Point<Logical>,
     },
+    /// Deliver a navigation, activation or editor command with modifier state.
     Key {
+        /// Logical key or editing action selected by the host.
         key: Key,
+        /// True for key down, false for key up.
         pressed: bool,
+        /// True for automatic repeats of a held key.
         repeat: bool,
+        /// Modifiers active at the time of this event.
         modifiers: Modifiers,
     },
+    /// Insert typed or pasted text into the focused editor.
     Text(String),
     /// One physical key press. Omit repeats and key releases.
     Shortcut(Shortcut),
+    /// Update the IME composition and optional selection in its UTF-8 bytes.
+    /// An empty string cancels the preedit.
     Preedit(String, Option<Selection>),
+    /// Commit the IME result to the focused editor as one edit.
     Commit(String),
 }
 
 impl Event {
+    /// Create a single primary press with no modifiers.
     pub fn press(position: Point<Logical>) -> Self {
         Self::Press {
             position,
@@ -117,6 +177,7 @@ impl Event {
             clicks: 1,
         }
     }
+    /// Create a key press or release with no modifiers or repeat.
     pub fn key(key: Key, pressed: bool) -> Self {
         Self::Key {
             key,
@@ -960,6 +1021,8 @@ impl Context {
             .push(ActivationSource::Semantic);
         true
     }
+    /// Focus a slider and queue a finite value. The slider clamps and applies
+    /// its step during the next frame. Returns whether the action was queued.
     pub fn set_value(&mut self, target: &SemanticTarget, value: f64) -> bool {
         if !value.is_finite() || target.id().role() != Role::Slider || !self.focus(target) {
             return false;
@@ -967,6 +1030,26 @@ impl Context {
         self.input.action(target.id(), Action::SetValue(value));
         true
     }
+    /// Focus a text field and queue insertion at its selection. Returns whether
+    /// the action was queued. The editor applies its byte limit on the next frame.
+    ///
+    /// ```
+    /// use zest_widgets::{prelude::*, testing::Query};
+    /// # #[cfg(feature = "default-fonts")] {
+    /// let mut ctx = Context::new();
+    /// let mut name = TextBuffer::default();
+    /// let viewport = FrameInput::new(360., 160.);
+    /// let mut view = |ui: &mut Ui<'_>| {
+    ///     ui.text_edit(&mut name, "Name");
+    /// };
+    /// ctx.frame(viewport, &mut view)?;
+    /// let field = ctx.semantics().find_target(Query::new().named("Name"))?;
+    /// assert!(ctx.type_text(&field, "Zoë"));
+    /// ctx.frame(viewport, view)?;
+    /// assert_eq!(name.text(), "Zoë");
+    /// # }
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
     pub fn type_text(&mut self, target: &SemanticTarget, text: impl Into<String>) -> bool {
         if target.id().role() != Role::TextField || !self.focus(target) {
             return false;
@@ -1103,6 +1186,8 @@ impl Context {
         self.input
             .scroll(&mut self.scene, layout, target.id(), delta)
     }
+    /// Read the cursor inferred from input. A [Ui::set_cursor] override is
+    /// reported separately through [Frame::cursor].
     pub fn cursor(&self) -> Cursor {
         self.input.cursor()
     }

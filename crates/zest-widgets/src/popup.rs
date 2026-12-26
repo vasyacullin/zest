@@ -23,6 +23,7 @@ enum Command<A> {
 }
 
 impl<A> MenuItem<A> {
+    /// Create a menu command that returns its action when chosen.
     pub fn new(label: impl Into<String>, action: A) -> Self {
         Self {
             entry: Entry::new(label.into()),
@@ -62,6 +63,7 @@ impl<A> MenuItem<A> {
             }
     }
 
+    /// Control whether this command or branch can be selected.
     pub fn enabled(mut self, enabled: bool) -> Self {
         self.entry.enabled = enabled;
         self
@@ -196,6 +198,7 @@ pub struct ComboBox<'a> {
 }
 
 impl<'a> ComboBox<'a> {
+    /// Bind the zero-based selection index and copy option labels in display order.
     pub fn new(
         name: impl Into<String>,
         index: &'a mut usize,
@@ -209,10 +212,12 @@ impl<'a> ComboBox<'a> {
             placeholder: "Choose…".into(),
         }
     }
+    /// Set the closed control's width in logical pixels.
     pub fn width(mut self, width: f32) -> Self {
         self.width = Some(width);
         self
     }
+    /// Show this text when the selected index is outside the available options.
     pub fn placeholder(mut self, text: impl Into<String>) -> Self {
         self.placeholder = text.into();
         self
@@ -272,6 +277,7 @@ impl Widget for ComboBox<'_> {
 }
 
 impl Ui<'_> {
+    /// Add a [ComboBox] that writes the chosen option index back to `index`.
     #[track_caller]
     pub fn combo_box(
         &mut self,

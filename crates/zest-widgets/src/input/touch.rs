@@ -1,10 +1,15 @@
 use super::*;
 
+/// Stage of a finger contact delivered by [Event::Touch].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TouchPhase {
+    /// The finger made contact and received its identifier.
     Start,
+    /// The contact moved while remaining on the surface.
     Move,
+    /// The finger lifted normally. A pending tap may activate its target.
     End,
+    /// The host interrupted the gesture. Discard any pending tap.
     Cancel,
 }
 

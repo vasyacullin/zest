@@ -5,9 +5,11 @@ pub(crate) type EditedStrings =
 
 /// Return true when at least one field changed during this frame.
 pub trait Inspect {
+    /// Declare controls for one labeled field. Return whether the edit changed its value.
     fn inspect_field(&mut self, ui: &mut Ui<'_>, label: &str) -> bool;
 }
 impl Ui<'_> {
+    /// Inspect an application value and report whether any field changed.
     #[track_caller]
     pub fn inspect(&mut self, value: &mut impl Inspect) -> bool {
         self.push_id_ref(&crate::ui::call_site(), |ui| value.inspect_field(ui, ""))

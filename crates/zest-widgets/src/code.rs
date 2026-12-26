@@ -9,6 +9,7 @@ pub struct CodeEditor<'a> {
     name: String,
 }
 impl<'a> CodeEditor<'a> {
+    /// Bind a Rust editor to an existing buffer, preserving selection and edit history.
     pub fn new(buffer: &'a mut TextBuffer) -> Self {
         Self {
             buffer,
@@ -17,14 +18,17 @@ impl<'a> CodeEditor<'a> {
             name: "Source".to_owned(),
         }
     }
+    /// Set the editor height in logical pixels. The default is 260.
     pub fn height(mut self, height: f32) -> Self {
         self.height = height;
         self
     }
+    /// Replace the default accessible name, `Source`.
     pub fn named(mut self, name: impl Into<String>) -> Self {
         self.name = name.into();
         self
     }
+    /// Add candidate identifiers to the suggestions collected from the source.
     pub fn completions(mut self, items: impl IntoIterator<Item = impl Into<String>>) -> Self {
         self.symbols.extend(items.into_iter().map(Into::into));
         self

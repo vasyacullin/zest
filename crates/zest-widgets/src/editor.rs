@@ -83,6 +83,7 @@ impl<'a> TextEdit<'a> {
 }
 
 impl Ui<'_> {
+    /// Edit a single line with the supplied accessible name. Use [TextEdit::multiline] for paragraphs.
     #[track_caller]
     pub fn text_edit(&mut self, buffer: &mut TextBuffer, name: impl Into<String>) -> Response {
         self.add(TextEdit::new(buffer).named(name))

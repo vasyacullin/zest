@@ -43,6 +43,7 @@ impl Shortcut {
         }
     }
 
+    /// Create a function key binding. Supported indices are 1 through 12.
     pub const fn function(n: u8) -> Self {
         Self {
             key: Key::Function(n),
@@ -50,12 +51,15 @@ impl Shortcut {
         }
     }
 
+    /// Require Shift in addition to the shortcut's other modifiers.
     #[must_use]
     pub const fn shift(mut self) -> Self {
         self.shift = true;
         self
     }
 
+    /// Check the supported key ranges. Canvas shortcuts require an unmodified
+    /// ASCII letter and primary shortcuts accept ASCII letters and digits.
     pub const fn is_supported(self) -> bool {
         match self.key {
             Key::Command(ch) => ch.is_ascii_alphanumeric(),

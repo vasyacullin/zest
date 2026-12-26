@@ -373,8 +373,11 @@ impl<'a, T: Into<Cow<'a, str>>> Widget for Button<T> {
 /// The same track and value used for input are available to a custom painter.
 #[derive(Clone, Copy, Debug)]
 pub struct SliderInfo {
+    /// Canvas bounds, clip, input state and style for this slider.
     pub canvas: CanvasInfo,
+    /// Current value in the slider's application units.
     pub value: f32,
+    /// Normalized position between zero and one, or zero for a constant range.
     pub fraction: f32,
 }
 
@@ -390,6 +393,7 @@ impl SliderInfo {
             height,
         )
     }
+    /// Center of the thumb in logical coordinates along the input track.
     pub fn thumb(&self) -> Point<Logical> {
         let axis = self.track(0.);
         Point::new(
@@ -413,6 +417,8 @@ pub struct Slider<'a> {
     paint: Option<Box<SliderPaint>>,
 }
 impl<'a> Slider<'a> {
+    /// Bind a finite value to an inclusive range with finite, ordered endpoints.
+    /// Equal endpoints produce a constant slider.
     pub fn new(value: &'a mut f32, range: RangeInclusive<f32>) -> Self {
         Self {
             value,
@@ -432,14 +438,18 @@ impl<'a> Slider<'a> {
         self.paint = Some(Box::new(draw));
         self
     }
+    /// Set a finite positive increment for dragging and keyboard navigation.
+    /// Interior values snap to steps measured from the lower endpoint.
     pub fn step(mut self, step: f32) -> Self {
         self.step = Some(step);
         self
     }
+    /// Set the accessible name independently of the numeric value.
     pub fn named(mut self, name: impl Into<String>) -> Self {
         self.name = name.into();
         self
     }
+    /// Set the control width in logical pixels.
     pub fn width(mut self, width: f32) -> Self {
         self.width = Some(width);
         self
@@ -536,6 +546,7 @@ impl Widget for Slider<'_> {
     }
 }
 
+/// Read-only progress indicator exposing its fraction to accessibility tools.
 #[derive(Clone, Debug)]
 #[must_use]
 pub struct ProgressBar {
@@ -544,6 +555,7 @@ pub struct ProgressBar {
     name: String,
 }
 impl ProgressBar {
+    /// Display a finite fraction clamped to the interval from zero to one.
     pub fn new(fraction: f32) -> Self {
         Self {
             fraction,
@@ -551,10 +563,12 @@ impl ProgressBar {
             name: String::new(),
         }
     }
+    /// Set the bar height in logical pixels. The default is eight.
     pub fn height(mut self, height: f32) -> Self {
         self.height = height;
         self
     }
+    /// Set an accessible name describing the operation being tracked.
     pub fn named(mut self, name: impl Into<String>) -> Self {
         self.name = name.into();
         self
@@ -596,10 +610,12 @@ impl Ui<'_> {
     pub fn label_ref(&mut self, text: &str) -> Response {
         self.add(Label::borrowed(text))
     }
+    /// Display a heading using the current heading style and semantic role.
     #[track_caller]
     pub fn heading(&mut self, text: impl Into<String>) -> Response {
         self.add(Label::new(text).heading())
     }
+    /// Display muted text using the theme's caption font.
     #[track_caller]
     pub fn caption(&mut self, text: impl Into<String>) -> Response {
         self.add(
@@ -620,30 +636,37 @@ impl Ui<'_> {
     pub fn button_ref(&mut self, text: &str) -> Response {
         self.add(Button::borrowed(text))
     }
+    /// Add an emphasized button for the main action.
     #[track_caller]
     pub fn primary_button(&mut self, text: impl Into<String>) -> Response {
         self.add(Button::new(text).primary())
     }
+    /// Display a selectable item. Update application selection on [Response::clicked].
     #[track_caller]
     pub fn selectable(&mut self, selected: bool, text: impl Into<String>) -> Response {
         self.add(Button::new(text).selected(selected))
     }
+    /// Edit a finite value within the given inclusive range using [Slider].
     #[track_caller]
     pub fn slider(&mut self, value: &mut f32, range: RangeInclusive<f32>) -> Response {
         self.add(Slider::new(value, range))
     }
+    /// Display a [ProgressBar] with the default height.
     #[track_caller]
     pub fn progress(&mut self, fraction: f32) -> Response {
         self.add(ProgressBar::new(fraction))
     }
+    /// Toggle a boolean using a labeled checkbox.
     #[track_caller]
     pub fn checkbox(&mut self, checked: &mut bool, text: impl Into<String>) -> Response {
         self.toggle(Role::Checkbox, checked, text.into())
     }
+    /// Toggle a boolean using a labeled switch.
     #[track_caller]
     pub fn switch(&mut self, checked: &mut bool, text: impl Into<String>) -> Response {
         self.toggle(Role::Switch, checked, text.into())
     }
+    /// Select `choice` on activation. Bind related options to the same `current` value.
     #[track_caller]
     pub fn radio<T: PartialEq>(
         &mut self,
@@ -658,10 +681,13 @@ impl Ui<'_> {
         }
         response
     }
+    /// Toggle an expansion flag and expose its state to accessibility tools.
     #[track_caller]
     pub fn disclosure(&mut self, expanded: &mut bool, text: impl Into<String>) -> Response {
         self.toggle(Role::Disclosure, expanded, text.into())
     }
+    /// Build an indented body only when the disclosure is expanded.
+    /// Return its result, or `None` when collapsed.
     #[track_caller]
     pub fn collapsing<R>(
         &mut self,
