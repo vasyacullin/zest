@@ -14,10 +14,15 @@ pub(crate) const PAGE_BYTES: u64 = SIDE as u64 * SIDE as u64 * 4;
 /// pages retained only by the queue or by previously recorded host bundles.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct TextAtlasStats {
+    /// Number of pages currently managed by the atlas.
     pub pages: usize,
+    /// Number of live text bitmaps packed into these pages.
     pub entries: usize,
+    /// Bytes occupied by live RGBA bitmaps, excluding unused space.
     pub live_bytes: u64,
+    /// Bytes in whole pages, including unused space and retired slots.
     pub allocated_bytes: u64,
+    /// Maximum page storage in bytes, rounded down to whole pages.
     pub budget: u64,
 }
 

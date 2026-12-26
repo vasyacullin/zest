@@ -37,6 +37,7 @@ pub struct RendererId(zest_core::resource::ResourceId<()>);
 pub trait SurfaceWindow: HasDisplayHandle + HasWindowHandle + Send + Sync {}
 impl<T: HasDisplayHandle + HasWindowHandle + Send + Sync> SurfaceWindow for T {}
 
+/// Renderer failure with a display message identifying the operation and cause.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RenderError(pub(crate) String);
 impl fmt::Display for RenderError {
@@ -53,8 +54,11 @@ pub(crate) fn error(stage: &str, cause: impl fmt::Display) -> RenderError {
 /// Packed, top-to-bottom sRGB RGBA8 pixels from an offscreen render.
 #[derive(Clone, Debug)]
 pub struct Capture {
+    /// Physical width in pixels.
     pub width: u32,
+    /// Physical height in pixels.
     pub height: u32,
+    /// Four bytes per pixel in RGBA order, with no padding between rows.
     pub rgba8: Vec<u8>,
 }
 
@@ -86,12 +90,30 @@ impl FrameStats {
     pub const INSTANCE_BYTES: u64 = batch::INSTANCE_BYTES as u64;
 }
 
+/// Current image registry counts, including automatically managed images.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ImageStats {
+    /// Registered images available for new draws.
     pub live: usize,
+    /// Removed images retained until the renderer observes their last use completing.
     pub retired: usize,
 }
 
+/// Initialization options. Defaults select the platform backend, a 4 MiB
+/// staging ring and one sample per pixel.
+///
+/// ```
+/// use zest_gpu::{Backend, RendererOptions};
+///
+/// let options = RendererOptions {
+///     backend: "auto".parse()?,
+///     sample_count: 4,
+///     ..RendererOptions::default()
+/// };
+/// assert_eq!(options.backend, Backend::Auto);
+/// assert!(options.upload_ring_capacity.is_power_of_two());
+/// # Ok::<(), zest_gpu::RenderError>(())
+/// ```
 #[derive(Clone, Copy, Debug)]
 pub struct RendererOptions {
     /// Auto tries DX12 then Vulkan on Windows, Vulkan on Linux, Metal on Apple.
@@ -118,24 +140,34 @@ impl Default for RendererOptions {
 /// ranges not yet reclaimed by the CPU; hardware may already have completed.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct UploadStats {
+    /// Configured size of the shared staging ring in bytes.
     pub capacity: u64,
+    /// Number of times the renderer allocated a shared ring buffer.
     pub buffer_allocations: u64,
+    /// Texture uploads submitted through the ring.
     pub ring_uploads: u64,
     /// Automatic UI and embedded uploads using wgpu queue writes.
     pub queue_uploads: u64,
     /// Padded bytes for staging copies and packed bytes for queue writes.
     pub staged_bytes: u64,
+    /// Bytes currently reserved in the ring, including alignment gaps.
     pub pending_bytes: u64,
+    /// Largest observed number of pending ring bytes.
     pub peak_pending_bytes: u64,
+    /// Ring reservations that wrapped to the beginning of the buffer.
     pub wraps: u64,
+    /// Synchronous waits for space in a full ring.
     pub waits: u64,
+    /// Separate staging buffers allocated for uploads larger than the ring.
     pub dedicated_allocations: u64,
     /// wgpu handles memory coherency internally, so this is always None.
     pub coherent: Option<bool>,
 }
 
+/// Outcome of a render attempt on a window surface.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RenderStatus {
+    /// Submitted the image for presentation. GPU work may still be in flight.
     Presented,
     /// A zero-size surface is not configured and performs no GPU submission.
     Suspended,
@@ -165,6 +197,8 @@ impl Renderer {
         let device = self.device().clone();
         self.inner.profiler.enable(&device, enable)
     }
+    /// Latest completed timestamp sample. Returns `None` until a profiled frame
+    /// has finished and its readback callback has run.
     pub fn gpu_timings(&self) -> Option<GpuTimings> {
         self.inner.profiler.latest()
     }
@@ -210,6 +244,7 @@ impl Renderer {
         })
     }
 
+    /// Borrow the device used by this renderer's pipelines and textures.
     pub fn device(&self) -> &wgpu::Device {
         self.inner.device()
     }
@@ -220,12 +255,15 @@ impl Renderer {
     pub fn device_lost_reason(&self) -> Option<wgpu::DeviceLostReason> {
         self.inner.device_lost_reason()
     }
+    /// Borrow the queue paired with [Self::device].
     pub fn queue(&self) -> &wgpu::Queue {
         self.inner.queue()
     }
+    /// Color attachment format required for a compatible host render pass.
     pub fn format(&self) -> wgpu::TextureFormat {
         self.inner.format()
     }
+    /// Sample count required by the color attachment of a host pass.
     pub fn sample_count(&self) -> u32 {
         self.inner.sample_count()
     }
@@ -316,6 +354,7 @@ impl Renderer {
         })
     }
 
+    /// Backend and adapter name reported by the graphics device.
     pub fn adapter_name(&self) -> &str {
         self.inner.adapter_name()
     }
@@ -327,6 +366,7 @@ impl Renderer {
     pub fn backend_failures(&self) -> &[BackendFailure] {
         self.inner.failures()
     }
+    /// Counters for the last successful render or capture, initially all zero.
     pub fn last_frame_stats(&self) -> FrameStats {
         self.inner.last_frame_stats()
     }
@@ -336,6 +376,8 @@ impl Renderer {
         self.inner.resize(width, height)
     }
 
+    /// Draw one logical rectangle on the window surface at the given device scale.
+    /// Use [Self::render_list] to batch multiple primitives into one frame.
     pub fn render(&mut self, quad: Quad, scale: ScaleFactor) -> Result<RenderStatus, RenderError> {
         self.inner.render(
             std::iter::once(Primitive::Quad(quad)),
@@ -414,9 +456,11 @@ impl Renderer {
     pub fn remove_image(&mut self, id: ImageId) -> Result<bool, RenderError> {
         self.inner.remove_image(id)
     }
+    /// Read the current live and retired image counts without waiting for the GPU.
     pub fn image_stats(&self) -> ImageStats {
         self.inner.image_stats()
     }
+    /// Read staging usage and cumulative texture upload counters without polling.
     pub fn upload_stats(&self) -> UploadStats {
         self.inner.upload_stats()
     }

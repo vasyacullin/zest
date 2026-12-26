@@ -63,6 +63,9 @@ fn compile(source: &str) -> Result<String, RenderError> {
     Ok(wgsl)
 }
 impl Material {
+    /// Compile the material and register a linearly sampled sRGB texture.
+    /// Pass nonzero pixel dimensions within the device's 2D texture limit.
+    /// The source supplies `material` and leaves entry points and bindings to Zest.
     pub fn new(
         renderer: &mut FrameRenderer,
         source: &str,
@@ -158,6 +161,8 @@ impl Material {
             pipeline,
         })
     }
+    /// Submit a draw with four uniform values to the original renderer.
+    /// Each returned image references the same texture and reflects later draws.
     pub fn render(
         &self,
         renderer: &FrameRenderer,
@@ -191,6 +196,8 @@ impl Material {
         gpu.queue().submit([encoder.finish()]);
         Ok(Image::from_texture(self.id, self.width, self.height))
     }
+    /// Consume the material and remove its texture from the creating renderer.
+    /// A stale or foreign handle returns `Ok(false)`.
     pub fn remove(self, renderer: &mut FrameRenderer) -> Result<bool, RenderError> {
         renderer.remove_image(self.id)
     }

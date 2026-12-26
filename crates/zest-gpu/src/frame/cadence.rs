@@ -7,11 +7,25 @@ const CAPACITY: usize = 16;
 /// A measured interval between two successful native presentations.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PresentationInterval {
+    /// Host timestamp of the earlier presentation.
     pub start: Duration,
+    /// Host timestamp of the following presentation.
     pub end: Duration,
 }
 
 impl PresentationInterval {
+    /// Elapsed time between presentations, saturating at zero if the clock went back.
+    ///
+    /// ```
+    /// use std::time::Duration;
+    /// use zest_gpu::PresentationInterval;
+    ///
+    /// let frame = PresentationInterval {
+    ///     start: Duration::from_millis(980),
+    ///     end: Duration::from_secs(1),
+    /// };
+    /// assert_eq!(frame.duration(), Duration::from_millis(20));
+    /// ```
     pub fn duration(self) -> Duration {
         self.end.saturating_sub(self.start)
     }

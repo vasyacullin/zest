@@ -4,11 +4,16 @@ use std::{fmt, str::FromStr};
 /// Native API preference. Auto tries the platform's backends in priority order.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Backend {
+    /// Try the APIs compiled for this target in priority order.
     #[default]
     Auto,
+    /// Use Direct3D 12 on Windows.
     Dx12,
+    /// Use Vulkan on targets built with its backend.
     Vulkan,
+    /// Use Metal on Apple platforms.
     Metal,
+    /// Use browser WebGPU on WebAssembly targets.
     WebGpu,
 }
 impl fmt::Display for Backend {
@@ -42,7 +47,9 @@ impl FromStr for Backend {
 /// An initialization failure retained when Auto succeeds with a later backend.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BackendFailure {
+    /// API that failed to initialize.
     pub backend: Backend,
+    /// Diagnostic for the failed attempt.
     pub error: RenderError,
 }
 

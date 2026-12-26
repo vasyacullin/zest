@@ -13,8 +13,11 @@ pub use cadence::PresentationInterval;
 /// Upload counts and atlas usage refer to Zest's UI, not embedded renderers.
 #[derive(Clone, Copy, Debug)]
 pub struct PresentedFrame {
+    /// Host timestamp supplied to [FrameRenderer::record_presentation].
     pub at: Duration,
+    /// Draw, layer and upload counters for the presented frame.
     pub stats: FrameStats,
+    /// Live text atlas usage at presentation time.
     pub text_atlas: TextAtlasStats,
 }
 
@@ -67,9 +70,12 @@ impl FrameRenderer {
         self.cadence.clear();
     }
 
+    /// Request GPU timestamp sampling and report whether it is now active.
+    /// Read completed samples with [Renderer::gpu_timings].
     pub fn profile_gpu(&mut self, enable: bool) -> bool {
         self.gpu.profile_gpu(enable)
     }
+    /// Take ownership of a renderer and reserve a 4 MiB budget for text atlas pages.
     pub fn new(gpu: Renderer) -> Self {
         Self::with_text_atlas_budget(gpu, 4 * PAGE_BYTES)
     }
@@ -114,9 +120,11 @@ impl FrameRenderer {
             })
             .collect()
     }
+    /// Read the current page budget and occupancy without GPU readback.
     pub fn text_atlas_stats(&self) -> TextAtlasStats {
         self.atlas.stats()
     }
+    /// Borrow the underlying renderer for device access and diagnostics.
     pub fn renderer(&self) -> &Renderer {
         &self.gpu
     }
@@ -144,12 +152,15 @@ impl FrameRenderer {
     ) -> Result<ImageId, RenderError> {
         self.gpu.upload_rgba8(width, height, rgba8)
     }
+    /// Remove an application image. Stale or foreign handles return `Ok(false)`.
     pub fn remove_image(&mut self, id: ImageId) -> Result<bool, RenderError> {
         self.gpu.remove_image(id)
     }
+    /// Resize a window surface in physical pixels. A zero dimension suspends presentation.
     pub fn resize(&mut self, width: u32, height: u32) -> Result<(), RenderError> {
         self.gpu.resize(width, height)
     }
+    /// Wait for submitted work and reclaim completed uploads and retired images.
     pub fn wait_idle(&mut self) -> Result<(), RenderError> {
         self.gpu.wait_idle()
     }
@@ -188,6 +199,9 @@ impl FrameRenderer {
         self.atlas.collect(&mut self.gpu)
     }
 
+    /// Synchronize automatic textures and present the widget frame on the surface.
+    /// Hosts tracking cadence call [Self::record_presentation] after
+    /// [RenderStatus::Presented].
     pub fn render(&mut self, frame: &Frame) -> Result<RenderStatus, RenderError> {
         {
             let _sync = zest_core::frame_trace::span(zest_core::frame_trace::Phase::TextureSync);

@@ -9,8 +9,11 @@ use wgpu::{BufferUsages as Usage, Features, util::DeviceExt};
 /// every layer, backdrop prefix and MSAA resolve through the final output.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct GpuTimings {
+    /// Renderer submission number for this sample. Intermediate frames may be skipped.
     pub serial: u64,
+    /// Instance upload interval in milliseconds when encoder timestamps are supported.
     pub upload_ms: Option<f64>,
+    /// Elapsed GPU time in milliseconds from the first UI pass to the final output.
     pub draw_ms: f64,
 }
 #[derive(Default)]
