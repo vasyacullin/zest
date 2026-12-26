@@ -33,6 +33,7 @@ impl<K> Default for DisplayListCache<K> {
     }
 }
 impl<K> DisplayListCache<K> {
+    /// Drop the cached key and snapshot. Previously returned handles stay valid.
     pub fn clear(&mut self) {
         self.entry = None;
     }

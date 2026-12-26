@@ -5,11 +5,14 @@ use zest_core::geometry::{Logical, Rect};
 /// A straight linear RGBA color at a position in the unit interval.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct GradientStop {
+    /// Position in `0..=1`. Equal offsets can create a sharp color transition.
     pub offset: f32,
+    /// Straight linear RGBA channels in `0..=1`.
     pub color: [f32; 4],
 }
 
 impl GradientStop {
+    /// Pair a position and color. [Gradient::validate] checks them with the other stops.
     pub const fn new(offset: f32, color: [f32; 4]) -> Self {
         Self { offset, color }
     }
@@ -26,13 +29,31 @@ impl<C: Into<[f32; 4]>> From<(f32, C)> for GradientStop {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum GradientKind {
     /// Project onto the line segment, accounting for the box's aspect ratio.
-    Linear { start: [f32; 2], end: [f32; 2] },
+    Linear {
+        /// Point at gradient coordinate zero, relative to the original box.
+        start: [f32; 2],
+        /// Distinct point at coordinate one. Either point may lie outside the box.
+        end: [f32; 2],
+    },
     /// Span the full box in the specified direction.
-    Angled { radians: f32 },
+    Angled {
+        /// Clockwise direction of increasing gradient coordinates.
+        radians: f32,
+    },
     /// The ellipse through the two radii has gradient coordinate one.
-    Radial { center: [f32; 2], radii: [f32; 2] },
+    Radial {
+        /// Center of the ellipse at gradient coordinate zero.
+        center: [f32; 2],
+        /// Positive horizontal and vertical radii relative to width and height.
+        radii: [f32; 2],
+    },
     /// One clockwise turn, starting at the specified angle.
-    Conic { center: [f32; 2], radians: f32 },
+    Conic {
+        /// Pivot relative to the original box.
+        center: [f32; 2],
+        /// Starting angle of the ramp, measured clockwise from the positive x axis.
+        radians: f32,
+    },
 }
 
 /// How a gradient continues outside its unit interval.
@@ -69,12 +90,17 @@ pub enum GradientSpread {
 #[derive(Debug, Clone, PartialEq)]
 #[must_use]
 pub struct Gradient {
+    /// Mapping from points in the original bounds to positions on the color ramp.
     pub kind: GradientKind,
+    /// How to sample outside the ramp's unit interval.
     pub spread: GradientSpread,
     stops: Arc<[GradientStop]>,
 }
 
 impl Gradient {
+    /// Collect the stops in input order with [GradientSpread::Pad] at both ends.
+    /// The painter calls [Self::validate] before drawing. Build once and clone
+    /// the gradient to share its stop storage.
     pub fn new(
         kind: GradientKind,
         stops: impl IntoIterator<Item = impl Into<GradientStop>>,
@@ -100,6 +126,8 @@ impl Gradient {
         Self::new(GradientKind::Angled { radians }, stops)
     }
 
+    /// Build an elliptical ramp. Both radii must be positive fractions of the box
+    /// dimensions and the center gives the zero position.
     pub fn radial(
         center: [f32; 2],
         radii: [f32; 2],
@@ -108,6 +136,8 @@ impl Gradient {
         Self::new(GradientKind::Radial { center, radii }, stops)
     }
 
+    /// Build an angular ramp starting at `radians` clockwise from the positive x axis.
+    /// The center is relative to the original box.
     pub fn conic(
         center: [f32; 2],
         radians: f32,
@@ -116,11 +146,22 @@ impl Gradient {
         Self::new(GradientKind::Conic { center, radians }, stops)
     }
 
+    /// Choose how to extend the ramp outside `0..=1`.
+    ///
+    /// ```
+    /// use zest_paint::{Gradient, GradientSpread, PaintError};
+    ///
+    /// let ramp = Gradient::angled(0., [(0., [0., 0., 0., 1.]), (1., [1.; 4])])
+    ///     .spread(GradientSpread::Reflect);
+    /// assert_eq!(ramp.sample(1.25)?, ramp.sample(0.75)?);
+    /// # Ok::<(), PaintError>(())
+    /// ```
     pub fn spread(mut self, spread: GradientSpread) -> Self {
         self.spread = spread;
         self
     }
 
+    /// Borrow the stops in input order, preserving equal offsets.
     pub fn stops(&self) -> &[GradientStop] {
         &self.stops
     }
@@ -196,9 +237,12 @@ impl Gradient {
     }
 }
 
+/// Axis of interpolation for a two-color [LinearGradient].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GradientDirection {
+    /// Interpolate from the left edge to the right edge.
     Horizontal,
+    /// Interpolate from the top edge to the bottom edge.
     Vertical,
 }
 
@@ -209,12 +253,16 @@ pub enum GradientDirection {
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[must_use]
 pub struct SrgbGradient {
+    /// Rectangle in logical pixels before clipping.
     pub bounds: Rect<Logical>,
+    /// Straight sRGB RGBA bytes in top-left, top-right, bottom-left, bottom-right order.
     pub corners: [[u8; 4]; 4],
+    /// Corner radius in logical pixels. Zero gives square corners.
     pub radius: f32,
 }
 
 impl SrgbGradient {
+    /// Build a square-cornered fill from two rows of sRGB corner colors.
     pub const fn new(bounds: Rect<Logical>, corners: [[u8; 4]; 4]) -> Self {
         Self {
             bounds,
@@ -222,13 +270,16 @@ impl SrgbGradient {
             radius: 0.,
         }
     }
+    /// Interpolate from left to right with identical colors on both rows.
     pub const fn horizontal(bounds: Rect<Logical>, left: [u8; 4], right: [u8; 4]) -> Self {
         Self::new(bounds, [left, right, left, right])
     }
+    /// Set a nonnegative radius in logical pixels, clamped when painted.
     pub const fn radius(mut self, radius: f32) -> Self {
         self.radius = radius;
         self
     }
+    /// Check for a finite nonempty rectangle and a finite nonnegative radius.
     pub fn validate(&self) -> Result<(), PaintError> {
         validate_box(self.bounds, self.radius)
     }
@@ -248,14 +299,20 @@ pub(super) fn validate_box(bounds: Rect<Logical>, radius: f32) -> Result<(), Pai
 /// across the original rectangle, even when only a small part is visible.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LinearGradient {
+    /// Rectangle in logical pixels before clipping.
     pub bounds: Rect<Logical>,
+    /// Straight linear RGBA color at the left or top edge.
     pub start: [f32; 4],
+    /// Straight linear RGBA color at the right or bottom edge.
     pub end: [f32; 4],
+    /// Axis along which to interpolate between the two colors.
     pub direction: GradientDirection,
+    /// Corner radius in logical pixels. Zero gives square corners.
     pub radius: f32,
 }
 
 impl LinearGradient {
+    /// Interpolate linear RGBA from the top edge to the bottom edge.
     pub const fn vertical(bounds: Rect<Logical>, top: [f32; 4], bottom: [f32; 4]) -> Self {
         Self {
             bounds,
@@ -265,17 +322,20 @@ impl LinearGradient {
             radius: 0.,
         }
     }
+    /// Interpolate linear RGBA from the left edge to the right edge.
     pub const fn horizontal(bounds: Rect<Logical>, left: [f32; 4], right: [f32; 4]) -> Self {
         Self {
             direction: GradientDirection::Horizontal,
             ..Self::vertical(bounds, left, right)
         }
     }
+    /// Set a nonnegative radius in logical pixels, clamped when painted.
     #[must_use]
     pub const fn radius(mut self, radius: f32) -> Self {
         self.radius = radius;
         self
     }
+    /// Check both colors, the original rectangle and the corner radius.
     pub fn validate(&self) -> Result<(), PaintError> {
         validate_box(self.bounds, self.radius)?;
         validate_color(self.start)?;
@@ -309,6 +369,7 @@ impl Painter<'_> {
         Ok(())
     }
 
+    /// Draw a bilinear sRGB fill. Clipping preserves the original four corners.
     pub fn srgb_gradient(&mut self, mut gradient: SrgbGradient) -> Result<(), PaintError> {
         gradient.validate()?;
         if gradient.corners.iter().any(|stop| stop[3] != 0) {
@@ -324,6 +385,7 @@ impl Painter<'_> {
         Ok(())
     }
 
+    /// Draw a two-color linear fill without rescaling the ramp to the clip.
     pub fn gradient(&mut self, mut gradient: LinearGradient) -> Result<(), PaintError> {
         gradient.validate()?;
         if gradient.start[3] != 0. || gradient.end[3] != 0. {

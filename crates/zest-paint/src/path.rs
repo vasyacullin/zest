@@ -25,6 +25,9 @@ impl PathMesh {
         Self::fill_with_rule(path, tolerance, FillRule::EvenOdd)
     }
 
+    /// Tessellate a fill using the supplied winding rule and canvas-space tolerance.
+    /// Invalid coordinates, insufficient precision or tessellation failure return
+    /// [PaintError::InvalidPath].
     pub fn fill_with_rule(path: &Path, tolerance: f32, rule: FillRule) -> Result<Self, PaintError> {
         validate(path, tolerance, 0.)?;
         let mut geometry = Geometry::with_capacity(0, 0);
@@ -65,6 +68,7 @@ impl PathMesh {
         Self::finish(geometry)
     }
 
+    /// Number of triangles in the shared mesh before transformation and clipping.
     pub fn triangle_count(&self) -> usize {
         self.0.indices.len() / 3
     }

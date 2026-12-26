@@ -7,15 +7,20 @@ use zest_core::geometry::{Logical, Point, Rect};
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[must_use]
 pub struct Shadow {
+    /// Displacement of the silhouette in logical pixels.
     pub offset: Point<Logical>,
+    /// Nonnegative extent of the filter on each side, in logical pixels.
     pub blur_radius: f32,
+    /// Straight linear RGBA color before filtering.
     pub color: [f32; 4],
 }
 
 impl Shadow {
+    /// Black at 24% opacity with a 12-pixel blur and a 4-pixel downward offset.
     pub const fn medium() -> Self {
         Self::new(12., [0., 0., 0., 0.24]).offset(0., 4.)
     }
+    /// Create a shadow with zero offset and the given blur in logical pixels.
     pub const fn new(blur_radius: f32, color: [f32; 4]) -> Self {
         Self {
             offset: Point::new(0., 0.),
@@ -24,6 +29,7 @@ impl Shadow {
         }
     }
 
+    /// Replace the displacement in logical pixels. Positive y moves the shadow down.
     pub const fn offset(mut self, x: f64, y: f64) -> Self {
         self.offset = Point::new(x, y);
         self

@@ -5,14 +5,20 @@ use zest_core::geometry::{Logical, Point, Rect};
 /// linear RGBA. Radius and stroke are clamped to the smaller half-extent.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RoundedRect {
+    /// Outer rectangle in logical pixels, including the stroke.
     pub bounds: Rect<Logical>,
+    /// Requested corner radius in logical pixels.
     pub radius: f32,
+    /// Straight linear RGBA fill color.
     pub color: [f32; 4],
+    /// Thickness of the inward stroke in logical pixels.
     pub border_width: f32,
+    /// Straight linear RGBA stroke color.
     pub border_color: [f32; 4],
 }
 
 impl RoundedRect {
+    /// Create a filled rectangle without a border. Use zero radius for square corners.
     pub const fn new(bounds: Rect<Logical>, radius: f32, color: [f32; 4]) -> Self {
         Self {
             bounds,
@@ -23,6 +29,7 @@ impl RoundedRect {
         }
     }
 
+    /// Set an inside stroke with the given logical width and linear RGBA color.
     #[must_use]
     pub const fn border(mut self, width: f32, color: [f32; 4]) -> Self {
         self.border_width = width;
@@ -30,6 +37,7 @@ impl RoundedRect {
         self
     }
 
+    /// Check the outer rectangle, both colors, and finite nonnegative radius and width.
     pub fn validate(&self) -> Result<(), PaintError> {
         for color in [self.color, self.border_color] {
             Quad {
@@ -51,13 +59,18 @@ impl RoundedRect {
 /// Round-capped stroke between two logical points. Coincident points draw a disc.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Line {
+    /// Center of the first round cap.
     pub start: Point<Logical>,
+    /// Center of the last round cap.
     pub end: Point<Logical>,
+    /// Positive stroke diameter in logical pixels.
     pub width: f32,
+    /// Straight linear RGBA stroke color.
     pub color: [f32; 4],
 }
 
 impl Line {
+    /// Connect two logical points with a round-capped stroke.
     pub const fn new(
         start: Point<Logical>,
         end: Point<Logical>,
@@ -72,6 +85,7 @@ impl Line {
         }
     }
 
+    /// Validate the stroke and its color and return an enclosing box including both caps.
     pub fn bounds(&self) -> Result<Rect<Logical>, PaintError> {
         if self.width <= 0.0 || !self.width.is_finite() {
             return Err(PaintError::InvalidStroke);
@@ -117,6 +131,20 @@ impl Painter<'_> {
         self.list.shapes.push(shape);
     }
 
+    /// Paint the fill and inside border, clamping both radius and stroke to half
+    /// the shorter side before clipping.
+    ///
+    /// ```
+    /// use zest_core::geometry::Rect;
+    /// use zest_paint::{DisplayList, PaintError, RoundedRect};
+    ///
+    /// let bounds = Rect::from_xywh(8., 4., 120., 32.);
+    /// let panel = RoundedRect::new(bounds, 6., [0.1, 0.2, 0.4, 1.])
+    ///     .border(1., [1., 1., 1., 0.3]);
+    /// let list = DisplayList::build(|p| p.rounded_rect(panel))?;
+    /// assert_eq!(list.len(), 1);
+    /// # Ok::<(), PaintError>(())
+    /// ```
     pub fn rounded_rect(&mut self, mut rect: RoundedRect) -> Result<(), PaintError> {
         rect.validate()?;
         if rect.color[3] == 0.0 && (rect.border_width == 0.0 || rect.border_color[3] == 0.0) {
@@ -132,6 +160,7 @@ impl Painter<'_> {
         Ok(())
     }
 
+    /// Paint a round-capped stroke, retaining the original caps when clipped.
     pub fn line(&mut self, line: Line) -> Result<(), PaintError> {
         let bounds = line.bounds()?;
         if line.color[3] != 0.0 {
@@ -140,6 +169,7 @@ impl Painter<'_> {
         Ok(())
     }
 
+    /// Paint a filled disc with positive logical radius and straight linear RGBA color.
     pub fn circle(
         &mut self,
         center: Point<Logical>,

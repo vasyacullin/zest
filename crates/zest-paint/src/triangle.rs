@@ -9,15 +9,19 @@ type P = Point<Logical>;
 /// Coincident or collinear vertices emit no geometry.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Triangle {
+    /// Vertices in logical pixels, in either winding order.
     pub points: [P; 3],
+    /// Straight linear RGBA color shared by all three vertices.
     pub color: [f32; 4],
 }
 
 impl Triangle {
+    /// Build a solid triangle for [Painter::triangle].
     pub const fn new(points: [P; 3], color: [f32; 4]) -> Self {
         Self { points, color }
     }
 
+    /// Check the color and signed area. A finite zero area is valid and draws nothing.
     pub fn validate(&self) -> Result<(), PaintError> {
         validate_color(self.color)?;
         if !area(self.points).is_finite() {
@@ -38,6 +42,7 @@ pub(super) enum TriangleFill<'a> {
 }
 
 impl Painter<'_> {
+    /// Clip and paint one solid face. A clipped face may produce several triangles.
     pub fn triangle(&mut self, triangle: Triangle) -> Result<(), PaintError> {
         self.fill_triangles([triangle.points], triangle.color)
     }

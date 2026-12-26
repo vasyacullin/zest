@@ -27,6 +27,7 @@ impl Default for Layer {
 }
 
 impl Layer {
+    /// Neutral compositing settings. [Painter::with_layer] inlines this group.
     pub const IDENTITY: Self = Self {
         opacity: 1.,
         saturation: 1.,
@@ -34,6 +35,7 @@ impl Layer {
         contrast: 1.,
     };
 
+    /// Set group opacity in `0..=1` with neutral color filters.
     pub const fn opacity(opacity: f32) -> Self {
         Self {
             opacity,
@@ -41,21 +43,25 @@ impl Layer {
         }
     }
 
+    /// Scale saturation in `0..=16`. Zero produces grayscale.
     pub const fn saturation(mut self, factor: f32) -> Self {
         self.saturation = factor;
         self
     }
 
+    /// Scale linear RGB in `0..=16` after saturation.
     pub const fn brightness(mut self, factor: f32) -> Self {
         self.brightness = factor;
         self
     }
 
+    /// Scale contrast in `0..=16` around linear gray at 0.5.
     pub const fn contrast(mut self, factor: f32) -> Self {
         self.contrast = factor;
         self
     }
 
+    /// Reject nonfinite or out-of-range opacity and filter factors.
     pub fn validate(self) -> Result<(), PaintError> {
         if !(0.0..=1.0).contains(&self.opacity)
             || [self.saturation, self.brightness, self.contrast]

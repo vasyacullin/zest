@@ -25,25 +25,33 @@ pub use zest_core::geometry::RoundedClip;
 use zest_core::geometry::{Affine, Logical, Point, Rect};
 use zest_core::resource::ResourceId;
 
+/// Resource tag that distinguishes image handles from other resource IDs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ImageResource {}
+/// An opaque image handle resolved by the renderer or host when drawing.
 pub type ImageId = ResourceId<ImageResource>;
 
+/// Coordinate space for normalized texture coordinates.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Uv {}
 
 /// Normalized UVs address texture pixels. Tint is straight linear RGBA.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Image {
+    /// Image to sample. The owner keeps its pixels available for rendering.
     pub id: ImageId,
+    /// Destination rectangle in logical pixels.
     pub bounds: Rect<Logical>,
+    /// Source rectangle in the unit square, with the origin at the top left.
     pub uv: Rect<Uv>,
+    /// Straight linear RGBA multiplier. White with alpha one preserves the sample.
     pub tint: [f32; 4],
     /// Set for a host texture with RGB multiplied by alpha in linear light.
     /// Automatic widget images carry their own sampling convention.
     pub premultiplied: bool,
 }
 impl Image {
+    /// Draw the entire image into `bounds` with white tint and straight alpha.
     pub fn new(id: ImageId, bounds: Rect<Logical>) -> Self {
         Self {
             id,
@@ -53,6 +61,7 @@ impl Image {
             premultiplied: false,
         }
     }
+    /// Check the destination, tint and nonempty normalized source rectangle.
     pub fn validate(&self) -> Result<(), PaintError> {
         Quad {
             bounds: self.bounds,
@@ -71,6 +80,8 @@ impl Image {
     }
 }
 
+/// One drawing or state command in [DisplayList::primitives] order.
+/// Resolve gradient indices and mask ranges against the same snapshot.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Primitive {
     /// Composite the next `count` commands as one isolated [Layer].
@@ -78,59 +89,90 @@ pub enum Primitive {
     /// A mask surrounding the layer applies to this command only. Inner
     /// masks are encoded on the child commands in their own ranges.
     Layer {
+        /// Filters and opacity to apply once to the composited children.
         layer: Layer,
+        /// Number of following commands in this group, excluding this marker.
         count: usize,
     },
+    /// Blur previously painted content inside a rounded rectangle.
     Backdrop {
+        /// Original filter region in logical pixels.
         bounds: Rect<Logical>,
+        /// Part of the region that survives rectangular clipping.
         visible: Rect<Logical>,
+        /// Corner radius of the filter region in logical pixels.
         radius: f32,
+        /// Positive blur radius in logical pixels.
         blur: f32,
     },
     /// Set the logical transform for subsequent geometry. Has no area.
     Transform(zest_core::geometry::Affine<Logical, Logical>),
+    /// Solid rectangle cropped to the rectangular clip.
     Quad(Quad),
+    /// Textured rectangle with its UVs adjusted to the cropped destination.
     Image(Image),
+    /// One solid triangle after clipping and triangulation.
     Triangle(Triangle),
     /// A filtered silhouette. The offset is applied relative to the original
     /// bounds. Only the padded, clipped support in `visible` needs rasterizing.
     Shadow {
+        /// Original silhouette before translation and filtering.
         bounds: Rect<Logical>,
+        /// Corner radius of the silhouette in logical pixels.
         radius: f32,
+        /// Offset, blur and linear color of the shadow.
         shadow: Shadow,
+        /// Clipped region including the shifted filter support.
         visible: Rect<Logical>,
     },
+    /// Two-color linear fill evaluated over its original rectangle.
     Gradient {
+        /// Original rectangle, colors, direction and clamped corner radius.
         gradient: LinearGradient,
+        /// Part of the fill that survives rectangular clipping.
         visible: Rect<Logical>,
     },
     /// A multi-stop fill. The index belongs to [DisplayList::gradients] in
     /// this snapshot. The gradient is positioned relative to the full bounds.
     GradientFill {
+        /// Original rectangle defining the gradient's coordinate space.
         bounds: Rect<Logical>,
+        /// Clipped region to rasterize.
         visible: Rect<Logical>,
+        /// Clamped corner radius in logical pixels.
         radius: f32,
+        /// Index into [DisplayList::gradients].
         gradient: usize,
     },
     /// Clipped triangle with a common gradient coordinate system across
     /// the entire mesh. `bounds` positions the fill and does not crop it.
     GradientTriangle {
+        /// Three clipped vertices in logical coordinates.
         points: [Point<Logical>; 3],
+        /// Coordinate frame shared by triangles in this fill.
         bounds: Rect<Logical>,
+        /// Index into [DisplayList::gradients].
         gradient: usize,
     },
+    /// Bilinear fill interpolated in sRGB display space.
     SrgbGradient {
+        /// Original rectangle, sRGB corner colors and clamped radius.
         gradient: SrgbGradient,
+        /// Part of the fill that survives rectangular clipping.
         visible: Rect<Logical>,
     },
     /// The rasterizer draws only `visible` but evaluates coverage on `rect`.
     RoundedRect {
+        /// Original box with clamped corner radius and inner stroke.
         rect: RoundedRect,
+        /// Clipped region to rasterize using the original corners.
         visible: Rect<Logical>,
     },
     /// Round-capped line, clipped without creating new caps at clip edges.
     Line {
+        /// Original segment, stroke width and color.
         line: Line,
+        /// Clipped region to rasterize using the original caps.
         visible: Rect<Logical>,
     },
 }
@@ -145,11 +187,14 @@ enum Command {
 /// Straight-alpha linear RGBA in [0, 1]. The renderer premultiplies on upload.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Quad {
+    /// Nonempty rectangle in logical pixels.
     pub bounds: Rect<Logical>,
+    /// Straight linear RGBA channels in `0..=1`.
     pub color: [f32; 4],
 }
 
 impl Quad {
+    /// Check that the rectangle is finite and nonempty and every channel is in range.
     pub fn validate(&self) -> Result<(), PaintError> {
         if !finite_rect(self.bounds) || self.bounds.is_empty() {
             return Err(PaintError::InvalidBounds);
@@ -168,15 +213,24 @@ fn validate_color(color: [f32; 4]) -> Result<(), PaintError> {
     Ok(())
 }
 
+/// Failure to validate geometry, a paint parameter or a recorded operation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PaintError {
+    /// A required extent is empty or coordinates or transforms are invalid.
     InvalidBounds,
+    /// A color channel is nonfinite or outside `0..=1`.
     InvalidColor,
+    /// A clip has nonfinite edges or an invalid transform.
     InvalidClip,
+    /// An image's source rectangle is empty or outside the unit square.
     InvalidUv,
+    /// A corner radius, blur radius or stroke width is invalid.
     InvalidStroke,
+    /// Gradient geometry, stop count, offsets or sampling coordinate are invalid.
     InvalidGradient,
+    /// Opacity is outside `0..=1` or a filter factor is outside `0..=16`.
     InvalidLayer,
+    /// A path, transform or tessellation parameter cannot produce a valid mesh.
     #[cfg(feature = "paths")]
     InvalidPath,
 }
@@ -213,7 +267,9 @@ fn finite_rect(rect: Rect<Logical>) -> bool {
 /// One rounded mask over a contiguous range of painter-order primitives.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RoundedClipSpan {
+    /// Original mask geometry and its transform into window coordinates.
     pub clip: RoundedClip,
+    /// Half-open command range in [DisplayList::primitives] order.
     pub range: std::ops::Range<usize>,
 }
 
@@ -363,9 +419,8 @@ impl Painter<'_> {
         self.list.len()
     }
 
-    /// Invalid input is rejected even in a fully clipped region. Fully clipped
-    /// or transparent quads emit no geometry; all other calls retain their order.
-    /// Blur only the content painted before this command.
+    /// Blur only earlier content in this layer, inside a rounded box.
+    /// Both radii are in logical pixels. A zero blur emits no command.
     pub fn backdrop_blur(
         &mut self,
         bounds: Rect<Logical>,
@@ -408,6 +463,8 @@ impl Painter<'_> {
         }
         Ok(())
     }
+    /// Validate and crop a solid rectangle, even when the clip is empty.
+    /// Transparent and fully clipped quads emit no geometry.
     pub fn quad(&mut self, mut quad: Quad) -> Result<(), PaintError> {
         quad.validate()?;
         if quad.color[3] == 0.0 {
@@ -426,6 +483,21 @@ impl Painter<'_> {
         Ok(())
     }
 
+    /// Validate the image and crop its UVs proportionally to the destination.
+    /// A fully clipped image or a tint with zero alpha emits no command.
+    ///
+    /// ```
+    /// use zest_core::geometry::Rect;
+    /// use zest_paint::{DisplayList, Image, ImageId, PaintError};
+    ///
+    /// let id = ImageId::standalone();
+    /// let list = DisplayList::build(|p| {
+    ///     let image = Image::new(id, Rect::from_xywh(0., 0., 80., 40.));
+    ///     p.with_clip(Rect::from_xywh(20., 0., 40., 40.), |p| p.image(image))
+    /// })?;
+    /// assert_eq!(list.images()[0].uv, Rect::from_xywh(0.25, 0., 0.5, 1.));
+    /// # Ok::<(), PaintError>(())
+    /// ```
     pub fn image(&mut self, mut image: Image) -> Result<(), PaintError> {
         image.validate()?;
         if image.tint[3] == 0.0 {
