@@ -26,6 +26,8 @@ impl<T, K> Default for DragDrop<T, K> {
     }
 }
 impl<T, K> DragDrop<T, K> {
+    /// Track a source, creating its payload only on an enabled press.
+    /// Movement of at least four logical pixels activates the drag.
     pub fn source(&mut self, response: &Response, payload: impl FnOnce() -> T) {
         if !response.enabled() {
             return;
@@ -50,6 +52,8 @@ impl<T, K> DragDrop<T, K> {
             }
         }
     }
+    /// Register an enabled, visible target for this frame. Pass a stable
+    /// application key to identify it on release.
     pub fn target(&mut self, ui: &Ui<'_>, response: &Response, key: K) {
         if response.enabled()
             && ui
@@ -59,9 +63,13 @@ impl<T, K> DragDrop<T, K> {
             self.targets.push((key, response.id.clone()));
         }
     }
+    /// Borrow the payload once the drag has crossed the movement threshold.
     pub fn payload(&self) -> Option<&T> {
         self.drag.as_ref().filter(|d| d.active).map(|d| &d.payload)
     }
+    /// Resolve a release against the previous layout and return the winning
+    /// target key and payload. Escape or loss of the source cancels the drag.
+    /// Call once per frame after registering all sources and targets.
     pub fn finish(&mut self, ui: &mut Ui<'_>) -> Option<(K, T)> {
         let seen = std::mem::take(&mut self.seen);
         let released = std::mem::take(&mut self.released);

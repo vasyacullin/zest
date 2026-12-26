@@ -1,9 +1,13 @@
 use super::*;
 
+/// Changes produced while rendering and interacting with a dock.
 #[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DockResponse {
+    /// A tab selection changed through the tab bar.
     pub active_changed: bool,
+    /// A divider moved or a tab drop changed the arrangement.
     pub layout_changed: bool,
+    /// A tab drag is active and awaiting release.
     pub dragging: bool,
 }
 

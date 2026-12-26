@@ -30,6 +30,7 @@ impl<T> Default for DockWindows<T> {
     }
 }
 impl<T: Clone + Eq + ToString> DockWindows<T> {
+    /// Register a dock for a native window, returning its previous dock if replaced.
     pub fn insert(&mut self, key: u64, dock: Dock<T>) -> Option<Dock<T>> {
         self.0
             .insert(
@@ -45,9 +46,11 @@ impl<T: Clone + Eq + ToString> DockWindows<T> {
             )
             .map(|w| w.dock)
     }
+    /// Unregister the window and return its dock, if present.
     pub fn remove(&mut self, key: u64) -> Option<Dock<T>> {
         self.0.remove(&key).map(|w| w.dock)
     }
+    /// Borrow the current dock for a registered window.
     pub fn dock(&self, key: u64) -> Option<&Dock<T>> {
         self.0.get(&key).map(|w| &w.dock)
     }

@@ -16,6 +16,7 @@ pub struct Command<A> {
 }
 
 impl<A> Command<A> {
+    /// Define an enabled action with a searchable label and no focus restriction.
     pub fn new(action: A, label: impl Into<String>) -> Self {
         let label = label.into();
         Self {
@@ -28,18 +29,21 @@ impl<A> Command<A> {
         }
     }
 
+    /// Assign the key combination checked by the command registry.
     #[must_use]
     pub fn shortcut(mut self, shortcut: Shortcut) -> Self {
         self.shortcut = Some(shortcut);
         self
     }
 
+    /// Restrict this action to a focused widget with the given semantic role.
     #[must_use]
     pub fn when_focused(mut self, role: SemanticRole) -> Self {
         self.scope = Some(role);
         self
     }
 
+    /// Append search terms without changing the visible label.
     #[must_use]
     pub fn keywords(mut self, words: &str) -> Self {
         self.search.push(' ');
@@ -47,12 +51,15 @@ impl<A> Command<A> {
         self
     }
 
+    /// Return the caption used in buttons, menus and the palette.
     pub fn label(&self) -> &str {
         &self.label
     }
+    /// Borrow the application-defined action ID.
     pub fn action(&self) -> &A {
         &self.action
     }
+    /// Return the configured shortcut, if any.
     pub fn binding(&self) -> Option<Shortcut> {
         self.shortcut
     }
@@ -67,6 +74,7 @@ impl<A> Command<A> {
         }
     }
 
+    /// Check the enabled flag and any role constraint against the focus owner.
     pub fn available(&self, focus: Option<&WidgetId>) -> bool {
         self.enabled
             && self
@@ -75,11 +83,16 @@ impl<A> Command<A> {
     }
 }
 
+/// The registry could not add a command.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CommandError {
+    /// The action ID is already registered.
     DuplicateAction,
+    /// The same shortcut is already bound in an overlapping focus scope.
     DuplicateShortcut(Shortcut),
+    /// The input system cannot dispatch this key combination.
     UnsupportedShortcut(Shortcut),
+    /// The label is empty after trimming whitespace.
     EmptyLabel,
 }
 
@@ -111,6 +124,7 @@ impl<A> Default for CommandRegistry<A> {
 }
 
 impl<A: Eq> CommandRegistry<A> {
+    /// Validate the commands in order and return the first registration error.
     pub fn new(entries: impl IntoIterator<Item = Command<A>>) -> Result<Self, CommandError> {
         let mut registry = Self::default();
         for item in entries {
@@ -119,6 +133,8 @@ impl<A: Eq> CommandRegistry<A> {
         Ok(registry)
     }
 
+    /// Append a valid command. A global shortcut conflicts with every role,
+    /// while distinct role-specific commands may share a shortcut.
     pub fn register(&mut self, command: Command<A>) -> Result<(), CommandError> {
         if command.label.trim().is_empty() {
             return Err(CommandError::EmptyLabel);
@@ -141,12 +157,15 @@ impl<A: Eq> CommandRegistry<A> {
         Ok(())
     }
 
+    /// Borrow all entries, including disabled commands, in registration order.
     pub fn commands(&self) -> &[Command<A>] {
         &self.entries
     }
+    /// Find a registered command by its application-defined ID.
     pub fn get(&self, action: &A) -> Option<&Command<A>> {
         self.entries.iter().find(|entry| &entry.action == action)
     }
+    /// Update the enabled flag. Return `false` for an unknown action.
     pub fn set_enabled(&mut self, action: &A, enabled: bool) -> bool {
         let Some(entry) = self
             .entries
@@ -202,10 +221,13 @@ pub struct CommandPalette {
 }
 
 impl CommandPalette {
+    /// Whether the palette will display its modal on the next call to [Self::show].
     pub fn is_open(&self) -> bool {
         self.open
     }
 
+    /// Start a fresh search in the current focus scope. Return `false` if the
+    /// palette or another modal is already open.
     pub fn open(&mut self, ui: &mut Ui<'_>) -> bool {
         if self.open || ui.modal_open() {
             return false;
@@ -219,6 +241,7 @@ impl CommandPalette {
         true
     }
 
+    /// Dismiss the palette and release its saved command scope.
     pub fn close(&mut self, ui: &mut Ui<'_>) {
         if self.open {
             self.open = false;
@@ -227,6 +250,9 @@ impl CommandPalette {
         }
     }
 
+    /// Show the open palette and borrow the chosen action from the registry.
+    /// Every search word must match the label or keywords. Escape and outside
+    /// presses cancel the selection.
     pub fn show<'a, A>(
         &mut self,
         ui: &mut Ui<'_>,

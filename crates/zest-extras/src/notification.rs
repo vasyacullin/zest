@@ -14,6 +14,7 @@ pub struct Toast {
     items: Vec<Message>,
 }
 impl Toast {
+    /// Queue a message. Its lifetime starts on the first call to [Self::show] after insertion.
     pub fn push(&mut self, message: impl Into<String>, life: Duration) {
         self.items.push(Message {
             id: self.next,
@@ -23,9 +24,12 @@ impl Toast {
         });
         self.next += 1;
     }
+    /// Whether the queue contains no messages, including any awaiting their first frame.
     pub fn is_empty(&self) -> bool {
         self.items.is_empty()
     }
+    /// Draw dismissible messages at the top right, discard expired entries and
+    /// schedule the next animation or expiration.
     pub fn show(&mut self, ui: &mut Ui<'_>, key: impl ToString) {
         let now = ui.time();
         let area = ui.content_rect();

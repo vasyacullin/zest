@@ -19,6 +19,7 @@ pub struct DataGrid {
     editor: Option<EditCell>,
 }
 impl DataGrid {
+    /// Create an empty grid with the given accessible name and column order.
     pub fn new(name: impl Into<String>, columns: impl IntoIterator<Item = Column>) -> Self {
         let table = Table::new(name, columns);
         let n = table.columns.len();
@@ -32,6 +33,8 @@ impl DataGrid {
             editor: None,
         }
     }
+    /// Append a row and return its stable source index. Missing cells are filled
+    /// with empty strings and surplus cells are discarded.
     pub fn push(&mut self, row: impl IntoIterator<Item = impl Into<String>>) -> usize {
         let mut cells: Vec<_> = row.into_iter().map(Into::into).collect();
         cells.resize(self.order.len(), String::new());
@@ -39,9 +42,12 @@ impl DataGrid {
         self.dirty = true;
         self.rows.len() - 1
     }
+    /// Read a cell by its source row and column, regardless of display order.
     pub fn cell(&self, row: usize, column: usize) -> Option<&str> {
         Some(self.rows.get(row)?.get(column)?)
     }
+    /// Replace a cell by source index and invalidate the filtered order.
+    /// Return `false` if either index is out of bounds.
     pub fn set_cell(&mut self, row: usize, column: usize, text: impl Into<String>) -> bool {
         let Some(cell) = self.rows.get_mut(row).and_then(|r| r.get_mut(column)) else {
             return false;
@@ -50,6 +56,8 @@ impl DataGrid {
         self.dirty = true;
         true
     }
+    /// Set a case-insensitive substring filter on a source column. An empty
+    /// query clears the filter. Return `false` for an unknown column.
     pub fn filter(&mut self, column: usize, query: impl Into<String>) -> bool {
         let Some(f) = self.filters.get_mut(column) else {
             return false;
@@ -58,9 +66,12 @@ impl DataGrid {
         self.dirty = true;
         true
     }
+    /// Borrow the source column indices in display order.
     pub fn columns(&self) -> &[usize] {
         &self.order
     }
+    /// Move a column between display positions, keeping its filter and sort
+    /// binding. Return `false` for equal or out-of-range positions.
     pub fn move_column(&mut self, from: usize, to: usize) -> bool {
         if from.max(to) >= self.order.len() || from == to {
             return false;
@@ -112,10 +123,27 @@ impl DataGrid {
             });
         }
     }
+    /// Return all rows matching every active filter in the current sort order.
+    /// The indices refer to source rows, including matches outside the viewport.
+    ///
+    /// ```
+    /// use zest_extras::{Column, DataGrid};
+    ///
+    /// let mut grid = DataGrid::new("Builds", [Column::new("Project"), Column::new("Status")]);
+    /// grid.push(["core", "Ready"]);
+    /// let row = grid.push(["editor", "Failed"]);
+    /// assert!(grid.move_column(1, 0));
+    /// assert_eq!(grid.columns(), &[1, 0]);
+    /// assert!(grid.filter(1, "fail"));
+    /// assert_eq!(grid.visible_rows(), &[row]);
+    /// assert_eq!(grid.cell(row, 0), Some("editor"));
+    /// ```
     pub fn visible_rows(&mut self) -> &[usize] {
         self.refresh();
         &self.visible
     }
+    /// Show the filter row, sortable headers and virtualized body. Enter, focus
+    /// loss or scrolling the edited cell out of view commits it. Escape cancels.
     pub fn show(
         &mut self,
         ui: &mut Ui<'_>,

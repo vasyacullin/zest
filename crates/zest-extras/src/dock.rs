@@ -13,21 +13,33 @@ pub use view::{DockResponse, DockWindows};
 )]
 pub struct PaneId(u64);
 
+/// Placement of a new pane relative to its split target.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Edge {
+    /// Place the new pane to the left.
     Left,
+    /// Place the new pane to the right.
     Right,
+    /// Place the new pane above the target.
     Top,
+    /// Place the new pane below the target.
     Bottom,
 }
 
+/// A requested docking operation would violate the layout constraints.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DockError {
+    /// The list of initial tabs for a pane was empty.
     EmptyPane,
+    /// The pane ID does not exist in this dock.
     UnknownPane,
+    /// A tab ID would occur more than once in this dock.
     DuplicateTab,
+    /// The requested tab is absent from this dock.
     UnknownTab,
+    /// The new pane's fraction must be strictly between zero and one.
     InvalidFraction,
+    /// Closing the last tab or splitting a lone tab off its own pane would leave no target.
     LastTab,
 }
 impl fmt::Display for DockError {
@@ -135,6 +147,18 @@ fn validate<T: Eq>(tabs: &[T]) -> Result<(), DockError> {
 }
 
 impl<T: Eq> Dock<T> {
+    /// Create one pane with unique tab IDs, selecting the first tab.
+    ///
+    /// ```
+    /// use zest_extras::{Dock, Edge};
+    ///
+    /// let mut dock = Dock::new(["Code", "Preview"])?;
+    /// let main = dock.first_pane();
+    /// let side = dock.split_tab(&"Preview", main, Edge::Right, 0.4)?;
+    /// assert_eq!(dock.active(main), Some(&"Code"));
+    /// assert_eq!(dock.active(side), Some(&"Preview"));
+    /// # Ok::<(), zest_extras::DockError>(())
+    /// ```
     pub fn new(tabs: impl IntoIterator<Item = T>) -> Result<Self, DockError> {
         let tabs: Vec<_> = tabs.into_iter().collect();
         validate(&tabs)?;
@@ -151,22 +175,27 @@ impl<T: Eq> Dock<T> {
     pub fn first_pane(&self) -> PaneId {
         *self.groups.first_key_value().unwrap().0
     }
+    /// Iterate over surviving panes in creation order.
     pub fn panes(&self) -> impl ExactSizeIterator<Item = PaneId> + '_ {
         self.groups.keys().copied()
     }
+    /// Look up the pane that contains the tab.
     pub fn pane_of(&self, tab: &T) -> Option<PaneId> {
         self.groups
             .iter()
             .find(|(_, g)| g.tabs.contains(tab))
             .map(|(&id, _)| id)
     }
+    /// Borrow the pane's tabs in display order, or `None` for a missing pane.
     pub fn tabs(&self, pane: PaneId) -> Option<&[T]> {
         self.groups.get(&pane).map(|g| g.tabs.as_slice())
     }
+    /// Borrow the selected tab of an existing pane.
     pub fn active(&self, pane: PaneId) -> Option<&T> {
         self.groups.get(&pane).map(|g| &g.tabs[g.active])
     }
 
+    /// Select the tab in its pane. Return `false` only if the tab is absent.
     pub fn select(&mut self, tab: &T) -> bool {
         for group in self.groups.values_mut() {
             if let Some(i) = group.tabs.iter().position(|t| t == tab) {
@@ -177,6 +206,7 @@ impl<T: Eq> Dock<T> {
         false
     }
 
+    /// Append a new tab and make it active in the given pane.
     pub fn add(&mut self, pane: PaneId, tab: T) -> Result<(), DockError> {
         if self.pane_of(&tab).is_some() {
             return Err(DockError::DuplicateTab);

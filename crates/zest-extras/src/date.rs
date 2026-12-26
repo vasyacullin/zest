@@ -11,6 +11,7 @@ pub struct DatePicker {
     end: Option<Date>,
 }
 impl DatePicker {
+    /// Show the month containing `month` with no initial selection.
     pub fn new(month: Date) -> Self {
         Self {
             month: month.with_day(1).unwrap(),
@@ -19,17 +20,23 @@ impl DatePicker {
             end: None,
         }
     }
+    /// Require two selections to complete an inclusive date range.
     pub fn range(mut self) -> Self {
         self.range = true;
         self
     }
+    /// Return both endpoints in chronological order, or `None` while incomplete.
+    /// A single selected day has two identical endpoints.
     pub fn selection(&self) -> Option<(Date, Date)> {
         Some((self.start?, self.end?))
     }
+    /// Discard both endpoints while keeping the displayed month.
     pub fn clear(&mut self) {
         self.start = None;
         self.end = None;
     }
+    /// Navigate to the date and select it. In range mode a third selection
+    /// starts a new range.
     pub fn select(&mut self, date: Date) {
         self.month = date.with_day(1).unwrap();
         if self.range
@@ -43,6 +50,7 @@ impl DatePicker {
             self.end = (!self.range).then_some(date);
         }
     }
+    /// Show the calendar and report a day click. Month navigation alone returns `false`.
     pub fn show(&mut self, ui: &mut Ui<'_>, key: impl ToString) -> bool {
         ui.push_id(key, |ui| {
             let mut changed = false;

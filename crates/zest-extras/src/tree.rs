@@ -4,15 +4,19 @@ use crate::table::{navigate, navigation_key};
 use std::{collections::HashMap, fmt, hash::Hash};
 use zest_widgets::prelude::*;
 
+/// One row in a flat, preorder description of a tree.
 #[derive(Clone, Debug)]
 pub struct TreeItem<K> {
+    /// Stable identity used for expansion, selection and scroll anchoring.
     pub key: K,
+    /// Visible and accessible row name.
     pub label: String,
     /// Roots have depth zero. Children follow their parent in preorder.
     pub depth: usize,
 }
 
 impl<K> TreeItem<K> {
+    /// Create an item at the given depth. Place descendants after their parent.
     pub fn new(key: K, depth: usize, label: impl Into<String>) -> Self {
         Self {
             key,
@@ -22,9 +26,12 @@ impl<K> TreeItem<K> {
     }
 }
 
+/// Invalid preorder input, with the zero-based position of the offending item.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TreeError {
+    /// A preceding item has the same key.
     DuplicateKey(usize),
+    /// The depth skips a level or the first item is below root level.
     MissingParent(usize),
 }
 impl fmt::Display for TreeError {
@@ -52,11 +59,16 @@ impl<K> Node<K> {
     }
 }
 
+/// Visible range and interactions from one call to [Tree::show].
 #[derive(Clone, Debug)]
 pub struct TreeResponse<K> {
+    /// Mounted range in the flattened list of expanded rows.
     pub range: ListRange,
+    /// Whether the selected key changed during this call.
     pub selection_changed: bool,
+    /// The activated item, even if it was already selected.
     pub activated: Option<K>,
+    /// The branch toggled through its disclosure control or the keyboard.
     pub expansion_changed: Option<K>,
 }
 
@@ -75,6 +87,7 @@ pub struct Tree<K> {
 
 impl<K: Eq + Hash + Clone + ToString> Tree<K> {
     const HEIGHT: f32 = 34.0;
+    /// Validate the preorder sequence and build a tree with all branches collapsed.
     pub fn new(
         name: impl Into<String>,
         items: impl IntoIterator<Item = TreeItem<K>>,
@@ -117,12 +130,15 @@ impl<K: Eq + Hash + Clone + ToString> Tree<K> {
         Ok(tree)
     }
 
+    /// Borrow the selected item's key, if any.
     pub fn selected(&self) -> Option<&K> {
         self.selected.as_ref()
     }
+    /// Count all rows reachable through open branches, including offscreen rows.
     pub fn visible_count(&self) -> usize {
         self.visible.len()
     }
+    /// Return the branch state, or `None` for leaves and unknown keys.
     pub fn expanded(&self, key: &K) -> Option<bool> {
         let i = *self.by_key.get(key)?;
         self.nodes[i].branch(i).then_some(self.nodes[i].open)
@@ -161,6 +177,22 @@ impl<K: Eq + Hash + Clone + ToString> Tree<K> {
         }
     }
 
+    /// Change a branch's expansion, returning whether its state changed.
+    /// Collapsing a branch containing the selection selects that branch.
+    ///
+    /// ```
+    /// use zest_extras::{Tree, TreeItem};
+    ///
+    /// let mut tree = Tree::new("Files", [
+    ///     TreeItem::new(1, 0, "src"),
+    ///     TreeItem::new(2, 1, "lib.rs"),
+    /// ])?;
+    /// assert!(tree.reveal(&2, false));
+    /// assert_eq!(tree.visible_count(), 2);
+    /// assert!(tree.set_expanded(&1, false));
+    /// assert_eq!(tree.selected(), Some(&1));
+    /// # Ok::<(), zest_extras::TreeError>(())
+    /// ```
     pub fn set_expanded(&mut self, key: &K, expanded: bool) -> bool {
         let Some(&i) = self.by_key.get(key) else {
             return false;
@@ -206,6 +238,8 @@ impl<K: Eq + Hash + Clone + ToString> Tree<K> {
         true
     }
 
+    /// Show a scrollable tree of the given logical height. Left and Right
+    /// navigate the hierarchy or change expansion.
     pub fn show(&mut self, ui: &mut Ui<'_>, key: impl ToString, height: f32) -> TreeResponse<K> {
         let props = SemanticProperties::default().named(&self.name);
         let previous = self.selected.clone();

@@ -11,9 +11,11 @@ struct Span {
 #[must_use]
 pub struct RichText(Vec<Span>);
 impl RichText {
+    /// Start an empty sequence of formatted text runs.
     pub fn new() -> Self {
         Self::default()
     }
+    /// Append a run with the default label style.
     pub fn text(mut self, text: impl Into<String>) -> Self {
         self.0.push(Span {
             text: text.into(),
@@ -23,6 +25,7 @@ impl RichText {
         });
         self
     }
+    /// Append a run with a specific font and text color.
     pub fn styled(mut self, text: impl Into<String>, font: Font, color: Color) -> Self {
         self.0.push(Span {
             text: text.into(),
@@ -32,6 +35,7 @@ impl RichText {
         });
         self
     }
+    /// Append an interactive run whose destination is returned by [Self::show].
     pub fn link(mut self, text: impl Into<String>, url: impl Into<String>) -> Self {
         self.0.push(Span {
             text: text.into(),
@@ -41,6 +45,8 @@ impl RichText {
         });
         self
     }
+    /// Lay out a wrapping row of runs and return the activated URL, if any.
+    /// The host decides how to handle the destination.
     pub fn show(&self, ui: &mut Ui<'_>, key: impl ToString) -> Option<&str> {
         let mut activated = None;
         ui.panel_with(key, Panel::row().wrap(), |ui, _| {

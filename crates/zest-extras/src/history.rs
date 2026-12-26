@@ -4,8 +4,11 @@ use std::collections::VecDeque;
 /// One reversible model change. Both methods must leave the model and the
 /// transaction unmodified on failure. The history keeps a failed step in place.
 pub trait Transaction<Model> {
+    /// Failure reported by either direction of the change.
     type Error;
+    /// Perform the edit, including when replaying a previously reverted change.
     fn apply(&mut self, model: &mut Model) -> Result<(), Self::Error>;
+    /// Restore the model to its state before [Self::apply].
     fn revert(&mut self, model: &mut Model) -> Result<(), Self::Error>;
 }
 
@@ -18,6 +21,8 @@ pub struct History<T> {
 }
 
 impl<T> History<T> {
+    /// Keep at most `limit` transactions, evicting the oldest first.
+    /// A zero limit still allows [Self::execute] to apply changes.
     pub fn new(limit: usize) -> Self {
         Self {
             limit,
@@ -26,13 +31,16 @@ impl<T> History<T> {
         }
     }
 
+    /// Whether an applied transaction can be reverted.
     pub fn can_undo(&self) -> bool {
         !self.past.is_empty()
     }
+    /// Whether an undone transaction can be replayed.
     pub fn can_redo(&self) -> bool {
         !self.future.is_empty()
     }
 
+    /// Forget both stacks without modifying the application model.
     pub fn clear(&mut self) {
         self.past.clear();
         self.future.clear();
@@ -51,6 +59,35 @@ impl<T> History<T> {
         self.past.push_back(change);
     }
 
+    /// Apply and record a new transaction. Failure preserves both stacks.
+    ///
+    /// ```
+    /// use zest_extras::{History, Transaction};
+    ///
+    /// struct Toggle;
+    ///
+    /// impl Transaction<bool> for Toggle {
+    ///     type Error = std::convert::Infallible;
+    ///
+    ///     fn apply(&mut self, value: &mut bool) -> Result<(), Self::Error> {
+    ///         *value = !*value;
+    ///         Ok(())
+    ///     }
+    ///
+    ///     fn revert(&mut self, value: &mut bool) -> Result<(), Self::Error> {
+    ///         self.apply(value)
+    ///     }
+    /// }
+    ///
+    /// let mut history = History::new(8);
+    /// let mut enabled = false;
+    /// history.execute(&mut enabled, Toggle)?;
+    /// assert!(enabled);
+    /// assert!(history.undo(&mut enabled)?);
+    /// assert!(!enabled);
+    /// assert!(history.can_redo());
+    /// # Ok::<(), std::convert::Infallible>(())
+    /// ```
     pub fn execute<M>(&mut self, model: &mut M, mut change: T) -> Result<(), T::Error>
     where
         T: Transaction<M>,
@@ -60,6 +97,7 @@ impl<T> History<T> {
         Ok(())
     }
 
+    /// Revert the latest applied change, returning `Ok(false)` for an empty stack.
     pub fn undo<M>(&mut self, model: &mut M) -> Result<bool, T::Error>
     where
         T: Transaction<M>,
@@ -72,6 +110,7 @@ impl<T> History<T> {
         Ok(true)
     }
 
+    /// Replay the most recently undone change, returning `Ok(false)` if none remain.
     pub fn redo<M>(&mut self, model: &mut M) -> Result<bool, T::Error>
     where
         T: Transaction<M>,
