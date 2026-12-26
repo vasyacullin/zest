@@ -62,6 +62,33 @@ fn recycled_frame_maps_are_empty_and_do_not_extend_callbacks_or_mutate_frames() 
 }
 
 #[test]
+fn command_slots_reuse_unique_storage_and_preserve_shared_and_weak_snapshots() {
+    let mut ctx = Context::new();
+    let draw = |ctx: &mut Context, label| render(ctx, label, Rc::new(Cell::new(0)), false).unwrap();
+    let first = draw(&mut ctx, "First");
+    let address = Arc::as_ptr(&first.display_list);
+    let second = draw(&mut ctx, "Second");
+    let saved = second.display_list.as_ref().clone();
+    drop(first);
+
+    let third = draw(&mut ctx, "Third");
+    assert_eq!(Arc::as_ptr(&third.display_list), address);
+    let fourth = draw(&mut ctx, "Fourth");
+    assert!(!Arc::ptr_eq(&second.display_list, &fourth.display_list));
+    assert_eq!(second.display_list.as_ref(), &saved);
+
+    // A late observer of the third frame must never see the fifth frame.
+    let weak = Arc::downgrade(&third.display_list);
+    drop(third);
+    let fifth = draw(&mut ctx, "Fifth");
+    assert!(weak.upgrade().is_none());
+    assert_ne!(fourth.display_list, fifth.display_list);
+    ctx.trim_memory();
+    assert_eq!(Arc::strong_count(&fifth.display_list), 1);
+    assert_eq!(second.display_list.as_ref(), &saved);
+}
+
+#[test]
 fn failed_paint_drops_captures_and_keeps_the_last_successful_paragraph() {
     let calls = Rc::new(Cell::new(0));
     let mut ctx = Context::new();

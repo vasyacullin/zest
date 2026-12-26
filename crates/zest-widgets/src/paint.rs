@@ -5,7 +5,8 @@ use crate::{
     ui::{Build, Node, PanelFill, Visual},
     *,
 };
-use std::{collections::HashMap, time::Duration};
+use smallvec::SmallVec;
+use std::{collections::HashMap, sync::Arc, time::Duration};
 use zest_core::{Scene, semantics::SemanticRole as Role};
 use zest_layout::{LayoutBox, LayoutSnapshot};
 use zest_paint::{DisplayList, Line, PaintError, Painter, Quad, RoundedClip, RoundedRect};
@@ -403,6 +404,31 @@ fn text(
     })
 }
 
+// Rotate through two snapshots. The host or the damage inspector may keep
+// the last frame alive while we record the next one. Never clone a busy
+// command stream or overwrite a snapshot someone can still observe.
+#[derive(Default)]
+pub(crate) struct DisplayLists([Option<Arc<DisplayList>>; 2]);
+
+impl DisplayLists {
+    fn record(
+        &mut self,
+        draw: impl FnOnce(&mut Painter<'_>) -> Result<()>,
+    ) -> Result<Arc<DisplayList>> {
+        self.0.swap(0, 1);
+        let slot = &mut self.0[0];
+        if let Some(cached) = slot
+            && let Some(list) = Arc::get_mut(cached)
+        {
+            list.rebuild(draw)?;
+            return Ok(Arc::clone(cached));
+        }
+        let list = Arc::new(DisplayList::build(draw)?);
+        *slot = Some(Arc::clone(&list));
+        Ok(list)
+    }
+}
+
 pub(crate) struct Paint<'a> {
     pub scene: &'a Scene,
     pub layout: &'a LayoutSnapshot,
@@ -418,7 +444,8 @@ impl Paint<'_> {
         self,
         build: &mut Build,
         trace: Option<&mut devtools::PaintRanges>,
-    ) -> Result<DisplayList> {
+        lists: &mut DisplayLists,
+    ) -> Result<Arc<DisplayList>> {
         self.motion.retain(|id, _| build.nodes.contains_key(id));
         let layout = self.layout;
         let theme = self.theme;
@@ -428,7 +455,7 @@ impl Paint<'_> {
             trace,
             animating: false,
         };
-        let list = DisplayList::build(|p| {
+        let list = lists.record(|p| {
             let size = layout.viewport();
             fill(
                 p,
@@ -483,7 +510,7 @@ impl PaintTree<'_, '_> {
         mut boxes: &[LayoutBox],
         inherited: &[RoundedClip],
     ) -> Result<()> {
-        let mut scrolls: Vec<&LayoutBox> = Vec::new();
+        let mut scrolls = SmallVec::<[&LayoutBox; 4]>::new();
         while let Some((layout, rest)) = boxes.split_first() {
             while let Some(&parent) = scrolls.last() {
                 if layout.id.is_descendant_of(&parent.id) {

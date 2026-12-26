@@ -257,13 +257,52 @@ impl DisplayList {
         build: impl FnOnce(&mut Painter<'_>) -> Result<(), PaintError>,
     ) -> Result<Self, PaintError> {
         let mut list = Self::default();
-        build(&mut Painter {
-            list: &mut list,
-            clip: Clip::Unbounded,
-            transform: Affine::IDENTITY,
-        })?;
+        list.record(build)?;
         Ok(list)
     }
+
+    /// Discard previous commands and record a fresh list into the same buffers.
+    /// Painting starts with the identity transform and no clip. An error leaves
+    /// the list empty and its storage reusable. Unwinding through the builder
+    /// also leaves the list empty, releasing the in-progress buffers.
+    ///
+    /// Use [Self::build] separately when the old contents must survive a failure.
+    pub fn rebuild(
+        &mut self,
+        build: impl FnOnce(&mut Painter<'_>) -> Result<(), PaintError>,
+    ) -> Result<(), PaintError> {
+        // Keep partial commands private even if the caller catches a panic.
+        let mut list = std::mem::take(self);
+        list.clear();
+        let result = list.record(build);
+        if result.is_err() {
+            list.clear();
+        }
+        *self = list;
+        result
+    }
+
+    fn record(
+        &mut self,
+        build: impl FnOnce(&mut Painter<'_>) -> Result<(), PaintError>,
+    ) -> Result<(), PaintError> {
+        build(&mut Painter {
+            list: self,
+            clip: Clip::Unbounded,
+            transform: Affine::IDENTITY,
+        })
+    }
+
+    fn clear(&mut self) {
+        self.quads.clear();
+        self.images.clear();
+        self.gradients.clear();
+        self.shapes.clear();
+        self.order.clear();
+        self.masks.clear();
+    }
+
+    /// Visible solid rectangles in their relative paint order.
     pub fn quads(&self) -> &[Quad] {
         &self.quads
     }
@@ -278,9 +317,11 @@ impl DisplayList {
     pub fn gradients(&self) -> &[Gradient] {
         &self.gradients
     }
+    /// Number of paint commands, including transforms and layer boundaries.
     pub fn len(&self) -> usize {
         self.order.len()
     }
+    /// Whether the list contains no drawing or state commands.
     pub fn is_empty(&self) -> bool {
         self.order.is_empty()
     }
@@ -704,6 +745,62 @@ mod tests {
             bounds: Rect::from_xywh(x, 0.0, 20.0, 20.0),
             color: [1.0, 0.0, 0.0, 1.0],
         }
+    }
+
+    #[test]
+    fn rebuilding_reuses_all_command_buffers_and_resets_clips_and_transforms() {
+        let source = image();
+        let gradient = Gradient::linear([0., 0.], [1., 0.], [(0., [1.; 4]), (1., [0.; 4])]);
+        let paint = |p: &mut Painter<'_>| {
+            let bounds = quad(0.).bounds;
+            p.with_rounded_clip(bounds, 6., |p| {
+                p.quad(quad(1.))?;
+                p.image(source)?;
+                p.with_opacity(0.5, |p| p.fill_gradient(bounds, 0., &gradient))
+            })?;
+            p.set_transform(Affine::translation(13., 27.))
+        };
+        let mut list = DisplayList::build(paint).unwrap();
+        let saved = list.clone();
+        let capacity = |list: &DisplayList| {
+            [
+                list.quads.capacity(),
+                list.images.capacity(),
+                list.shapes.capacity(),
+                list.gradients.capacity(),
+                list.order.capacity(),
+                list.masks.capacity(),
+            ]
+        };
+        let allocated = capacity(&list);
+        assert!(allocated.iter().all(|&entries| entries > 0));
+        list.rebuild(|_| Ok(())).unwrap();
+        assert_eq!(list, DisplayList::default());
+        assert_eq!(capacity(&list), allocated);
+        list.rebuild(paint).unwrap();
+        assert_eq!(list, saved);
+        assert_eq!(capacity(&list), allocated);
+
+        let result = list.rebuild(|p| {
+            paint(p)?;
+            Err(PaintError::InvalidStroke)
+        });
+        assert_eq!(result, Err(PaintError::InvalidStroke));
+        assert_eq!(list, DisplayList::default());
+        assert_eq!(capacity(&list), allocated);
+        list.rebuild(|p| p.quad(quad(80.))).unwrap();
+        assert_eq!(list, DisplayList::build(|p| p.quad(quad(80.))).unwrap());
+
+        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            list.rebuild(|p| {
+                paint(p)?;
+                panic!("caller aborted its draw");
+            })
+        }));
+        assert!(caught.is_err());
+        assert_eq!(list, DisplayList::default());
+        list.rebuild(paint).unwrap();
+        assert_eq!(list, saved);
     }
 
     #[test]

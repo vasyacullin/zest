@@ -1,7 +1,7 @@
 use crate::{
     input::Input,
     motion::Motion,
-    paint::Paint,
+    paint::{DisplayLists, Paint},
     text::{Positioned, TextCache},
     ui::{Build, Node, Previous},
     *,
@@ -116,6 +116,8 @@ pub struct FrameStats {
 pub struct Frame {
     pub window_commands: WindowCommands,
     pub layout: LayoutSnapshot,
+    /// Immutable paint commands. The context can hold an additional reference
+    /// for buffer reuse. Retained snapshots are never rewritten.
     pub display_list: Arc<DisplayList>,
     pub stats: FrameStats,
     pub scale: ScaleFactor,
@@ -145,6 +147,7 @@ impl Frame {
 // throughout declaration and is only replaced after a successful paint.
 #[derive(Default)]
 struct FrameBuffers {
+    lists: DisplayLists,
     nodes: HashMap<WidgetId, Node>,
     paragraphs: HashMap<WidgetId, Positioned>,
     layers: HashMap<WidgetId, zest_paint::Layer>,
@@ -401,7 +404,7 @@ impl Context {
             next
         });
         let mut tree = self.scene.begin_update();
-        let buffers = self.buffers.take().unwrap_or_default();
+        let mut buffers = self.buffers.take().unwrap_or_default();
         let mut build = Build {
             nodes: buffers.nodes,
             layers: buffers.layers,
@@ -593,10 +596,9 @@ impl Context {
             frame,
             theme: self.theme,
         }
-        .draw(&mut build, ranges.as_mut())
+        .draw(&mut build, ranges.as_mut(), &mut buffers.lists)
         .map_err(UiError::Paint)?;
         drop(paint_trace);
-        let list = Arc::new(list);
         let wants_text_input = focus.is_some_and(|id| id.role() == SemanticRole::TextField);
         std::mem::swap(&mut self.paragraphs, &mut paragraphs);
         if !build.images.is_empty() {
@@ -640,6 +642,7 @@ impl Context {
         build.animations.clear();
         paragraphs.clear();
         self.buffers = Some(FrameBuffers {
+            lists: buffers.lists,
             nodes: build.nodes,
             layers: build.layers,
             images: build.images,

@@ -47,6 +47,29 @@ fn declarations(keys: &[String], samples: usize) -> Result<(), zest_core::Reconc
     Ok(())
 }
 
+fn commands(samples: usize) -> Result<(), zest_paint::PaintError> {
+    use zest_paint::{DisplayList, Painter, Quad};
+    let draw = |p: &mut Painter<'_>| {
+        for i in 0..10_000 {
+            p.quad(Quad {
+                bounds: Rect::from_xywh((i % 100) as f64, (i / 100) as f64, 1., 1.),
+                color: [0.3, 0.5, 0.7, 1.],
+            })?;
+        }
+        Ok(())
+    };
+    let mut list = DisplayList::build(draw)?;
+    let region = Region::new(ALLOCATOR);
+    for _ in 0..samples {
+        list.rebuild(draw)?;
+        assert_eq!(black_box(&list).len(), 10_000);
+    }
+    let total = region.change();
+    report("Display list (10000 quads)", total, samples);
+    assert_eq!((total.allocations, total.reallocations), (0, 0));
+    Ok(())
+}
+
 fn frames(case: Case, keys: &[String], samples: usize) -> Result<(), UiError> {
     let mut ctx = Context::new();
     ctx.root = Panel::column().fill().gap(0.);
@@ -106,6 +129,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let keys: Vec<_> = (0..256).map(|index| format!("slot-{index}")).collect();
     println!("Mean per pass, {} controls, {samples} samples", keys.len());
     declarations(&keys, samples)?;
+    commands(samples)?;
     for case in [
         Case::Labels,
         Case::Buttons,

@@ -88,6 +88,21 @@ bars per group, plus the selected reading. This trades retained memory for
 bounded drawing work on long series. The [plot guide](extras.md#dense-plots)
 describes the selection and gap semantics.
 
+## Recording paint commands
+
+Use `DisplayList::rebuild` to replace a mutable list while keeping space for
+rectangles, images, shapes, gradient tables, order and rounded clip spans.
+Every recording starts with an identity transform and no clip. A failed
+recording leaves an empty list. To keep a previous list until a replacement
+succeeds, use `DisplayList::build` and swap it in after success.
+
+`Context` alternates two command buffers so one frame can be presented
+while the next is recorded. A buffer with another strong or weak reference
+gets a fresh replacement. Previously published snapshots remain immutable.
+The context can own a second strong reference to a frame's display list.
+Use `Context::trim_memory()` to release the two cached references. Images
+in the command stream are IDs. The frame continues to own its textures.
+
 ## GPU batch preparation
 
 Each renderer keeps CPU space for packed instances (88 bytes each), layer
@@ -126,7 +141,8 @@ from reallocations. Use a memory profiler to measure peak and resident
 memory. Timing benchmarks run separately with the normal allocator.
 
 The first case checks zero heap allocations for a warmed low-level scene
-of 256 borrowed buttons. The other cases measure whole CPU frames while
+of 256 borrowed buttons. The next checks the same bound when recording
+10,000 quads again. The other cases measure whole CPU frames while
 holding the previous frame alive. They use 256 labels, buttons or panels,
 or a clipped column of 256 buttons in a 530-pixel viewport. They check
 that repeated frames reuse layout and text. Use `-- --smoke` to reduce

@@ -16,7 +16,7 @@ pub(super) fn check(renderer: &mut Renderer) -> Result<(), Box<dyn std::error::E
         let id = renderer.upload_rgba8(17, 3, &color.repeat(17 * 3))?;
         images.push((id, color));
     }
-    let list = DisplayList::build(|p| {
+    let mut list = DisplayList::build(|p| {
         for (index, &(id, _)) in images.iter().enumerate() {
             p.image(Image::new(
                 id,
@@ -56,9 +56,7 @@ pub(super) fn check(renderer: &mut Renderer) -> Result<(), Box<dyn std::error::E
     // Exact-capacity wrap after reclaim must not charge the unused tail gap.
     let width = (wrapped.capacity / 4) as u32;
     let boundary = renderer.upload_rgba8(width, 1, &[199, 22, 100, 255].repeat(width as usize))?;
-    let list = DisplayList::build(|p| {
-        p.image(Image::new(boundary, Rect::from_xywh(0.0, 0.0, 16.0, 8.0)))
-    })?;
+    list.rebuild(|p| p.image(Image::new(boundary, Rect::from_xywh(0.0, 0.0, 16.0, 8.0))))?;
     let capture = renderer.capture_list(&list, ScaleFactor::default(), 17, 9)?;
     expect_pixel(&capture, 4, 4, [199, 22, 100, 255])?;
     renderer.remove_image(boundary)?;
@@ -66,14 +64,12 @@ pub(super) fn check(renderer: &mut Renderer) -> Result<(), Box<dyn std::error::E
     // Raw bytes alone exceed the ring regardless of row-pitch alignment.
     let width = (wrapped.capacity / 4 + 1) as u32;
     let id = renderer.upload_rgba8(width, 1, &[64, 128, 192, 255].repeat(width as usize))?;
-    let list =
-        DisplayList::build(|p| p.image(Image::new(id, Rect::from_xywh(0.0, 0.0, 16.0, 8.0))))?;
+    list.rebuild(|p| p.image(Image::new(id, Rect::from_xywh(0.0, 0.0, 16.0, 8.0))))?;
     let capture = renderer.capture_list(&list, ScaleFactor::default(), 17, 9)?;
     expect_pixel(&capture, 4, 4, [64, 128, 192, 255])?;
     renderer.remove_image(id)?;
     let tail = renderer.upload_rgba8(1, 1, &[231, 7, 80, 255])?;
-    let list =
-        DisplayList::build(|p| p.image(Image::new(tail, Rect::from_xywh(0.0, 0.0, 16.0, 8.0))))?;
+    list.rebuild(|p| p.image(Image::new(tail, Rect::from_xywh(0.0, 0.0, 16.0, 8.0))))?;
     let capture = renderer.capture_list(&list, ScaleFactor::default(), 17, 9)?;
     expect_pixel(&capture, 4, 4, [231, 7, 80, 255])?;
     renderer.remove_image(tail)?;
