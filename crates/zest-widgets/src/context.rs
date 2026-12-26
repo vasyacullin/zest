@@ -356,10 +356,6 @@ impl Context {
         self.repaint_signal().request();
         Ok(())
     }
-    /// Whether the context owns a pointer capture, including outside widget bounds.
-    pub fn pointer_captured(&self) -> bool {
-        self.input.captured().is_some()
-    }
     /// Borrow the retained widget hierarchy and current interaction state.
     pub fn scene(&self) -> &Scene {
         &self.scene

@@ -834,7 +834,7 @@ impl Input {
                 if menu {
                     self.menu_release = self.pointer;
                 }
-                self.bar_drag = None;
+                let released_thumb = self.bar_drag.take().is_some();
                 let changed = self.hover(scene, layout);
                 let captured = self.activation.captured().cloned();
                 if let (Some(id), Some(position)) = (&captured, self.pointer) {
@@ -843,7 +843,7 @@ impl Input {
                 let result = self
                     .activation
                     .pointer_release(scene, self.hovered.as_ref());
-                self.activation(result) || changed || captured.is_some() || menu
+                self.activation(result) || changed || captured.is_some() || released_thumb || menu
             }
             (Some(layout), Event::ContextMenu(position)) => {
                 if !self.accepts_menu()
@@ -957,6 +957,12 @@ impl Context {
             && self.scene.focused().is_some_and(|id| {
                 self.input.navigation.contains(id) && self.scene.input_allowed(id)
             })
+    }
+
+    /// Whether a widget or scrollbar thumb owns the pointer, even outside its bounds.
+    /// A page step on a scrollbar track does not start a drag.
+    pub fn pointer_captured(&self) -> bool {
+        self.input.captured().is_some() || self.input.bar_drag.is_some()
     }
 
     /// Native hosts may defer a rebuild across consecutive mouse moves when
