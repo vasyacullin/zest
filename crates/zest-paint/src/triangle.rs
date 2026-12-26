@@ -49,9 +49,7 @@ impl Painter<'_> {
         triangles: impl IntoIterator<Item = [Point<Logical>; 3]>,
         color: [f32; 4],
     ) -> Result<(), PaintError> {
-        self.scope(self.clip, None, |p| {
-            p.triangles(triangles, TriangleFill::Solid(color))
-        })
+        self.triangles(triangles, TriangleFill::Solid(color))
     }
 
     /// Position a fill in logical coordinates independently of the triangle.
@@ -74,14 +72,20 @@ impl Painter<'_> {
         bounds: Rect<Logical>,
         gradient: &Gradient,
     ) -> Result<(), PaintError> {
-        self.scope(self.clip, None, |p| {
-            p.triangles(triangles, TriangleFill::Gradient(bounds, gradient))
-        })
+        self.triangles(triangles, TriangleFill::Gradient(bounds, gradient))
     }
 
     /// Validate the fill once and add one ramp only if geometry survives
     /// clipping. A late overflow rolls back the complete mesh.
     pub(super) fn triangles(
+        &mut self,
+        triangles: impl IntoIterator<Item = [P; 3]>,
+        fill: TriangleFill<'_>,
+    ) -> Result<(), PaintError> {
+        self.scope(self.clip, None, |p| p.draw_triangles(triangles, fill))
+    }
+
+    fn draw_triangles(
         &mut self,
         triangles: impl IntoIterator<Item = [P; 3]>,
         fill: TriangleFill<'_>,
@@ -98,19 +102,16 @@ impl Painter<'_> {
             }
         };
         let shapes = self.list.shapes.len();
-        let order = self.list.order.len();
         let gradient = self.list.gradients.len();
+        let clip = self.clip;
         for points in triangles {
             let signed_area = area(points);
             if !signed_area.is_finite() {
-                self.list.shapes.truncate(shapes);
-                self.list.order.truncate(order);
                 return Err(PaintError::InvalidBounds);
             }
             if !visible || signed_area == 0. {
                 continue;
             }
-            let clip = self.clip;
             let mut emit = |points| {
                 self.push_shape(match fill {
                     TriangleFill::Solid(color) => Primitive::Triangle(Triangle::new(points, color)),
@@ -124,7 +125,7 @@ impl Painter<'_> {
             match clip {
                 Clip::Empty => {}
                 Clip::Unbounded => emit(points),
-                Clip::Bounds(bounds) => clip_triangle(points, bounds, emit),
+                Clip::Bounds(bounds) => clip_triangle(points, bounds, emit)?,
             }
         }
         if self.list.shapes.len() != shapes
@@ -139,7 +140,12 @@ impl Painter<'_> {
 // Sutherland–Hodgman. Clipping a convex polygon by one half plane adds at
 // most one vertex, so a triangle clipped by a rectangle needs at most seven.
 // The common fully visible and fully rejected cases need no intersections.
-fn clip_triangle(points: [P; 3], clip: Rect<Logical>, mut emit: impl FnMut([P; 3])) {
+#[inline]
+fn clip_triangle(
+    points: [P; 3],
+    clip: Rect<Logical>,
+    mut emit: impl FnMut([P; 3]),
+) -> Result<(), PaintError> {
     let left = clip.origin.x;
     let top = clip.origin.y;
     let right = left + clip.size.width;
@@ -152,25 +158,43 @@ fn clip_triangle(points: [P; 3], clip: Rect<Logical>, mut emit: impl FnMut([P; 3
     };
     let [a, b, c] = points.map(code);
     if a & b & c != 0 {
-        return;
+        return Ok(());
     }
     let mask = a | b | c;
     if mask == 0 {
         emit(points);
-        return;
+        return Ok(());
     }
 
+    clip_edges(points, mask, [left, right, top, bottom], emit)
+}
+
+// Only process crossed planes, in left, right, top, bottom order.
+fn clip_edges(
+    points: [P; 3],
+    mut active: u8,
+    edges: [f64; 4],
+    mut emit: impl FnMut([P; 3]),
+) -> Result<(), PaintError> {
     let mut polygon = [points[0]; 7];
     polygon[..3].copy_from_slice(&points);
     let mut len = 3;
-    for (edge, limit) in [left, right, top, bottom].into_iter().enumerate() {
-        if mask & (1 << edge) == 0 {
-            continue;
-        }
+    while active != 0 {
+        let edge = active.trailing_zeros() as usize;
+        let limit = edges[edge];
+        active &= active - 1;
         let input = polygon;
         let mut prev = input[len - 1];
         let end = len;
         len = 0;
+        // Rounding near a corner can break strict convexity. Treat a
+        // polygon that exceeds the geometric bound as invalid input.
+        let mut push = |vertex| {
+            let slot = polygon.get_mut(len).ok_or(PaintError::InvalidBounds)?;
+            *slot = vertex;
+            len += 1;
+            Ok(())
+        };
         let axis = |p: P| if edge < 2 { p.x } else { p.y };
         for &p in &input[..end] {
             // Always intersect the same way along a shared edge, independent
@@ -181,29 +205,58 @@ fn clip_triangle(points: [P; 3], clip: Rect<Logical>, mut emit: impl FnMut([P; 3
                 (p, prev)
             };
             if axis(lo) < limit && limit < axis(hi) {
-                let t = (limit - axis(lo)) / (axis(hi) - axis(lo));
-                polygon[len] = if edge < 2 {
-                    P::new(limit, lo.y + (hi.y - lo.y) * t)
+                let a = axis(lo);
+                let b = axis(hi);
+                let span = b - a;
+                let t = if span.is_finite() {
+                    (limit - a) / span
                 } else {
-                    P::new(lo.x + (hi.x - lo.x) * t, limit)
+                    // Opposite finite endpoints can be more than f64::MAX apart.
+                    (limit * 0.5 - a * 0.5) / (b * 0.5 - a * 0.5)
                 };
-                len += 1;
+                push(if edge < 2 {
+                    P::new(limit, interpolate(lo.y, hi.y, t))
+                } else {
+                    P::new(interpolate(lo.x, hi.x, t), limit)
+                })?;
             }
-            if code(p) & (1 << edge) == 0 {
-                polygon[len] = p;
-                len += 1;
+            let inside = if edge.is_multiple_of(2) {
+                axis(p) >= limit
+            } else {
+                axis(p) <= limit
+            };
+            if inside {
+                push(p)?;
             }
             prev = p;
         }
         if len < 3 {
-            return;
+            return Ok(());
         }
     }
     for i in 2..len {
         let triangle = [polygon[0], polygon[i - 1], polygon[i]];
-        if area(triangle) != 0.0 {
+        let signed_area = area(triangle);
+        if !signed_area.is_finite() {
+            return Err(PaintError::InvalidBounds);
+        }
+        if signed_area != 0.0 {
             emit(triangle);
         }
+    }
+    Ok(())
+}
+
+// Keep a rounded intersection on the edge segment so it cannot escape a
+// previous clip plane. Only opposite signs can overflow the difference.
+fn interpolate(a: f64, b: f64, t: f64) -> f64 {
+    let delta = b - a;
+    if delta.is_finite() {
+        // A nonnegative t moves away from a. Only b can be overshot.
+        let value = a + delta * t;
+        if b < a { value.max(b) } else { value.min(b) }
+    } else {
+        a * (1. - t) + b * t
     }
 }
 
@@ -211,6 +264,74 @@ fn clip_triangle(points: [P; 3], clip: Rect<Logical>, mut emit: impl FnMut([P; 3
 mod tests {
     use super::*;
     use crate::DisplayList;
+
+    #[test]
+    fn extreme_edges_retain_coverage_in_both_windings() -> Result<(), PaintError> {
+        let a = P::new(0., 0.);
+        let b = P::new(-0.5, -1e308);
+        let c = P::new(0.4, 1e308);
+        // The far edge crosses the horizontal axis at -0.05. Subtracting
+        // its endpoints overflows, even though the input area is finite.
+        // The narrow box clips in X first, the wider one only in Y.
+        for half_width in [0.25, 1.] {
+            let clip = Rect::from_xywh(-half_width, -0.5, half_width * 2., 1.);
+            for points in [[a, b, c], [a, c, b]] {
+                let face = Triangle::new(points, [1.; 4]);
+                face.validate()?;
+                let list = DisplayList::build(|p| p.with_clip(clip, |p| p.triangle(face)))?;
+                let mut covered = 0.;
+                for primitive in list.primitives() {
+                    let Primitive::Triangle(triangle) = primitive else {
+                        panic!("unexpected primitive");
+                    };
+                    triangle.validate()?;
+                    for point in triangle.points {
+                        assert!((-half_width..=half_width).contains(&point.x));
+                        assert!((-0.5..=0.5).contains(&point.y));
+                    }
+                    covered += area(triangle.points).abs() * 0.5;
+                }
+                assert!((covered - 0.05).abs() < 1e-14, "area {covered}");
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn clipped_area_overflow_rolls_back_the_batch() -> Result<(), PaintError> {
+        let clip = Rect::from_xywh(-1e154, -1.5e154, 3e154, 3e154);
+        let small = [P::new(0., 0.), P::new(1., 0.), P::new(0., 1.)];
+        // Clipping changes the fan origin. The cross products of the new
+        // edges can overflow even when the original products are finite.
+        let large = [
+            P::new(0., 0.),
+            P::new(1.1e154, 1.1e154),
+            P::new(-1.1e154, -1.2e154),
+        ];
+        assert!(area(large).is_finite());
+        let ramp = Gradient::angled(0., [(0., [1.; 4]), (1., [0.; 4])]);
+        let list = DisplayList::build(|p| {
+            p.with_clip(clip, |p| {
+                p.fill_triangles([small], [1.; 4])?;
+                assert_eq!(
+                    p.fill_triangles([small, large], [1.; 4]),
+                    Err(PaintError::InvalidBounds)
+                );
+                assert_eq!(
+                    p.fill_triangles_gradient([small, large], clip, &ramp),
+                    Err(PaintError::InvalidBounds)
+                );
+                Ok(())
+            })
+        })?;
+        assert_eq!(list.len(), 1);
+        assert!(list.gradients().is_empty());
+        assert_eq!(
+            list.primitives().next(),
+            Some(Primitive::Triangle(Triangle::new(small, [1.; 4])))
+        );
+        Ok(())
+    }
 
     #[test]
     fn clip_both_windings_and_exact_vertices_without_gaps_or_double_coverage() {

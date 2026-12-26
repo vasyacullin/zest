@@ -46,7 +46,7 @@ impl Shadow {
             bounds.size.width + 2. * b,
             bounds.size.height + 2. * b,
         );
-        if !super::finite_rect(area) {
+        if area.is_empty() {
             return Err(PaintError::InvalidBounds);
         }
         Ok(area)
@@ -87,6 +87,25 @@ impl Painter<'_> {
 mod tests {
     use super::*;
     use crate::DisplayList;
+
+    #[test]
+    fn reject_offsets_that_collapse_the_shadow_at_finite_coordinates() {
+        let bounds = Rect::from_xywh(2., 3., 16., 20.);
+        for blur in [0., 2.] {
+            for (x, y) in [(f64::MAX, 0.), (0., -f64::MAX)] {
+                let shadow = Shadow::new(blur, [1.; 4]).offset(x, y);
+                assert_eq!(shadow.paint_bounds(bounds), Err(PaintError::InvalidBounds));
+                assert_eq!(
+                    DisplayList::build(|p| p.shadow(bounds, 1., shadow)),
+                    Err(PaintError::InvalidBounds)
+                );
+                assert_eq!(
+                    DisplayList::build(|p| p.with_clip(bounds, |p| p.shadow(bounds, 1., shadow))),
+                    Err(PaintError::InvalidBounds)
+                );
+            }
+        }
+    }
 
     #[test]
     fn culling_uses_the_shifted_filter_support_and_retains_original_geometry() {
