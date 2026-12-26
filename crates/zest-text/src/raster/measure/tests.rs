@@ -232,3 +232,169 @@ fn invalid_inputs_do_not_poison_subsequent_shaping_or_measurement() {
     }
     assert_eq!(shape.measure(MeasureWidth::Definite(100.0)).unwrap(), valid);
 }
+
+#[test]
+fn measurement_slots_keep_intrinsic_widths_across_resizes_and_skip_failures() {
+    use std::cell::Cell;
+    let cache = Measurements::default();
+    let computations = Cell::new(0);
+    let measure = |width: Option<f32>| {
+        cache.get_or_measure(width, || {
+            computations.set(computations.get() + 1);
+            Ok(TextMeasurement {
+                width: width.unwrap_or(500.0),
+                height: 20.0,
+                lines: 1,
+            })
+        })
+    };
+    for key in [None, Some(0.0), Some(120.0)] {
+        assert_eq!(
+            cache.get_or_measure(key, || Err(RasterError::LayoutTooLarge)),
+            Err(RasterError::LayoutTooLarge)
+        );
+    }
+    let min = measure(Some(0.0)).unwrap();
+    let max = measure(None).unwrap();
+    let narrow = measure(Some(120.0)).unwrap();
+    let wide = measure(Some(480.0)).unwrap();
+    assert_eq!(measure(Some(-0.0)).unwrap(), min);
+    assert_eq!(measure(Some(120.0)).unwrap(), narrow);
+    assert_eq!(measure(Some(480.0)).unwrap(), wide);
+    assert_eq!(computations.get(), 4);
+
+    // The adjacent representable width must not alias the older entry.
+    let other = measure(Some(120.0_f32.next_up())).unwrap();
+    assert_ne!(other, narrow);
+    assert_eq!(measure(None).unwrap(), max);
+    assert_eq!(measure(Some(0.0)).unwrap(), min);
+    assert_eq!(measure(Some(480.0)).unwrap(), wide);
+    assert_eq!(computations.get(), 5);
+    assert_eq!(measure(Some(120.0)).unwrap(), narrow);
+    assert_eq!(computations.get(), 6);
+}
+
+#[test]
+fn reflow_runs_outside_the_cache_lock_and_contention_can_bypass_storage() {
+    let cache = Measurements::default();
+    let width = Some(110.5);
+    let expected = TextMeasurement {
+        width: 107.0,
+        height: 85.0,
+        lines: 4,
+    };
+    let measure = || {
+        assert!(cache.wrapped.try_lock().is_ok());
+        Ok(expected)
+    };
+    assert_eq!(cache.get_or_measure(width, measure), Ok(expected));
+    let held = cache.wrapped.try_lock().unwrap();
+    assert_eq!(
+        cache.get_or_measure(width, || Err(RasterError::LayoutTooLarge)),
+        Err(RasterError::LayoutTooLarge)
+    );
+    drop(held);
+    assert_eq!(
+        cache.get_or_measure(width, || Err(RasterError::LayoutTooLarge)),
+        Ok(expected)
+    );
+}
+
+#[test]
+#[cfg(target_pointer_width = "64")]
+fn unrepresentable_line_counts_bypass_storage_without_truncating() {
+    let cache = Measurements::default();
+    let large = TextMeasurement {
+        width: 10.0,
+        height: 50.0,
+        lines: usize::MAX,
+    };
+    for width in [None, Some(0.0), Some(24.5)] {
+        assert_eq!(cache.get_or_measure(width, || Ok(large)), Ok(large));
+        assert_eq!(
+            cache.get_or_measure(width, || Err(RasterError::LayoutTooLarge)),
+            Err(RasterError::LayoutTooLarge)
+        );
+    }
+}
+
+#[test]
+fn cached_measurements_match_fresh_reflows_for_fractional_widths_and_dpi() {
+    let mut raster = rasterizer();
+    for scale in [1.0, 1.25, 2.0] {
+        for text in [
+            "",
+            "  a  b\n",
+            "Hello e\u{301} مرحبا Привет!\nSecond line   ",
+        ] {
+            let shape = raster
+                .shape(
+                    text,
+                    FAMILIES,
+                    ShapeOptions {
+                        font_size: 17.5,
+                        scale,
+                    },
+                )
+                .unwrap();
+            for width in [
+                MeasureWidth::MinContent,
+                MeasureWidth::MaxContent,
+                MeasureWidth::Definite(-0.0),
+                MeasureWidth::Definite(70.25),
+                MeasureWidth::Definite(73.5),
+                MeasureWidth::Definite(70.25),
+                MeasureWidth::Definite(240.75),
+                MeasureWidth::Definite(70.25),
+                MeasureWidth::MaxContent,
+            ] {
+                let layout = shape.reflow(width).unwrap();
+                let expected = TextMeasurement {
+                    width: layout.layout.full_width() / scale,
+                    height: layout.layout.height() / scale,
+                    lines: layout.layout.len(),
+                };
+                assert_eq!(shape.measure(width).unwrap(), expected);
+                assert_eq!(shape.measure(width).unwrap(), expected);
+            }
+        }
+    }
+}
+
+#[test]
+#[cfg(not(target_family = "wasm"))]
+fn concurrent_readers_can_measure_the_same_shape_at_different_widths() {
+    let shape = rasterizer()
+        .shape(
+            "One two three أربعة خمسة\nline two",
+            FAMILIES,
+            ShapeOptions::default(),
+        )
+        .unwrap();
+    let cases = [
+        MeasureWidth::MinContent,
+        MeasureWidth::MaxContent,
+        MeasureWidth::Definite(65.0),
+        MeasureWidth::Definite(124.75),
+        MeasureWidth::Definite(330.0),
+    ]
+    .map(|width| {
+        (
+            width,
+            shape
+                .measure_uncached(width.physical(shape.scale()).unwrap())
+                .unwrap(),
+        )
+    });
+    std::thread::scope(|scope| {
+        for start in 0..4 {
+            let shape = &shape;
+            scope.spawn(move || {
+                for i in start..start + 32 {
+                    let (width, expected) = cases[i % cases.len()];
+                    assert_eq!(shape.measure(width).unwrap(), expected);
+                }
+            });
+        }
+    });
+}

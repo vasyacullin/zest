@@ -110,6 +110,23 @@ nearby scalars, though some rules, such as pairing regional indicators in
 flags, can require a longer look back. Word segmentation still uses the
 whole document to preserve punctuation and combining-mark context.
 
+## Repeated text measurements
+
+Run `cargo bench -p zest-text --features raster --bench measurement --locked`.
+The [benchmark](../crates/zest-text/benches/measurement.rs) measures one
+min-content, one max-content and two definite widths per pass. Fixed widths
+test reuse. The resize case changes both definite widths by a quarter of a
+logical pixel on every pass. It includes fresh line breaking and excludes
+font registration, shaping, bitmap generation and GPU work.
+
+Each `ShapedText` stores the two intrinsic sizes and two positive physical
+widths with their results. Zero width shares the min-content entry. Positive
+widths use exact equality so a small resize near a line break gets the correct
+height. Entries are local to one shape, including its fonts, weight and DPI.
+Only the numeric measurements are retained. The wrapped entries use a
+nonblocking lock, released before line breaking. Concurrent misses may do
+the same work independently. A new width can still allocate to reflow the text.
+
 ## Variable row heights
 
 Run `cargo bench -p zest-widgets --bench row_heights --locked` to compare
@@ -208,6 +225,8 @@ of 256 borrowed buttons. The same bound applies to marking, checking and
 acknowledging one dirty widget on a stable tree and to recording 10,000
 quads again. The scroll case checks zero allocations for sync and projection
 of 256 rows with nested rounded clips and the previous snapshot alive.
+The text measurement case checks that repeating two intrinsic and two
+definite widths on a warmed shape requires no heap allocations.
 The virtual list case holds its viewport in the middle of 100,000 dynamic
 rows. It mounts 27 rows including overscan, plus four pins. With numeric
 keys, borrowed labels and `show_keyed_ref`, the warmed declaration, paint

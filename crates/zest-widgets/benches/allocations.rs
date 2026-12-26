@@ -159,6 +159,38 @@ fn virtual_rows(labels: &[String], samples: usize) -> Result<(), Box<dyn std::er
     Ok(())
 }
 
+fn text_measurements(samples: usize) -> Result<(), zest_text::raster::RasterError> {
+    use zest_text::raster::{MeasureWidth, Rasterizer, ShapeOptions};
+
+    let mut raster = Rasterizer::new();
+    raster.register_font(include_bytes!("../../../assets/fonts/NotoSans.ttf").to_vec())?;
+    let shape = raster.shape(
+        &"Dashboard · Отчёт · 12345\n".repeat(256),
+        &["Noto Sans"],
+        ShapeOptions::default(),
+    )?;
+    let measure = || {
+        for width in [
+            MeasureWidth::MinContent,
+            MeasureWidth::MaxContent,
+            MeasureWidth::Definite(350.0),
+            MeasureWidth::Definite(480.0),
+        ] {
+            black_box(shape.measure(black_box(width))?);
+        }
+        Ok::<_, zest_text::raster::RasterError>(())
+    };
+    measure()?;
+    let region = Region::new(ALLOCATOR);
+    for _ in 0..samples {
+        measure()?;
+    }
+    let total = region.change();
+    report("Repeated text measurements", total, samples);
+    assert_eq!((total.allocations, total.reallocations), (0, 0));
+    Ok(())
+}
+
 fn row_heights(samples: usize) -> Result<(), &'static str> {
     let mut list =
         ListLayout::dynamic(std::iter::repeat_n(25., 100_000)).ok_or("invalid row heights")?;
@@ -302,6 +334,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     declarations(&keys, samples)?;
     commands(samples)?;
     projection(&keys, samples)?;
+    text_measurements(samples)?;
     row_heights(samples)?;
     virtual_rows(&keys, samples)?;
     for case in [

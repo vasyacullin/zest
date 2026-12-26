@@ -22,3 +22,8 @@ workspace = true
 [[bench]]
 name = "navigation"
 harness = false
+
+[[bench]]
+name = "measurement"
+harness = false
+required-features = ["raster"]

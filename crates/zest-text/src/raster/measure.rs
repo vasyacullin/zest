@@ -1,5 +1,6 @@
 use super::*;
 use parley::{FontFamilyName, StyleProperty};
+use std::sync::{Mutex, OnceLock};
 
 /// Logical font size and physical pixels per logical unit, independent of width.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -94,13 +95,97 @@ pub struct TextMeasurement {
     /// Number of displayed lines after wrapping.
     pub lines: usize,
 }
-/// Immutable font-resolved glyph shaping. Measurement reflows a copy of the
-/// layout without reshaping or producing glyph masks/bitmaps. Retains its font
-/// data; registering more fallback fonts does not alter an existing shape.
+
+// Keep the resident cache small. A paragraph contains at most 64 KiB of
+// UTF-8. Check the conversion anyway so caching never truncates a line count.
+#[derive(Clone, Copy, Default)]
+struct CachedSize {
+    width: f32,
+    height: f32,
+    lines: u32,
+}
+
+impl CachedSize {
+    fn new(size: TextMeasurement) -> Option<Self> {
+        Some(Self {
+            width: size.width,
+            height: size.height,
+            lines: size.lines.try_into().ok()?,
+        })
+    }
+
+    fn measurement(self) -> TextMeasurement {
+        TextMeasurement {
+            width: self.width,
+            height: self.height,
+            lines: self.lines as usize,
+        }
+    }
+}
+
+// Widths are validated physical constraints. Scale, fonts and text are fixed
+// for one shape. Both signed zeros use the min-content slot, so a wrapped
+// entry with the default width of zero can never match a real lookup.
+#[derive(Default)]
+struct Measurements {
+    min_content: OnceLock<CachedSize>,
+    max_content: OnceLock<CachedSize>,
+    wrapped: Mutex<[(f32, CachedSize); 2]>,
+}
+
+impl Measurements {
+    fn get_or_measure(
+        &self,
+        width: Option<f32>,
+        measure: impl FnOnce() -> Result<TextMeasurement, RasterError>,
+    ) -> Result<TextMeasurement, RasterError> {
+        let intrinsic = match width {
+            None => &self.max_content,
+            Some(0.0) => &self.min_content,
+            Some(width) => return self.measure_wrapped(width, measure),
+        };
+        if let Some(size) = intrinsic.get() {
+            return Ok(size.measurement());
+        }
+        let value = measure()?;
+        if let Some(size) = CachedSize::new(value) {
+            let _ = intrinsic.set(size);
+        }
+        Ok(value)
+    }
+
+    fn measure_wrapped(
+        &self,
+        width: f32,
+        measure: impl FnOnce() -> Result<TextMeasurement, RasterError>,
+    ) -> Result<TextMeasurement, RasterError> {
+        // The lock only protects two small records. Contending readers
+        // can measure independently without waiting for another reflow.
+        if let Ok(entries) = self.wrapped.try_lock()
+            && let Some((_, size)) = entries.iter().find(|(w, _)| *w == width)
+        {
+            return Ok(size.measurement());
+        }
+        let value = measure()?;
+        if let Some(size) = CachedSize::new(value)
+            && let Ok(mut entries) = self.wrapped.try_lock()
+            && !entries.iter().any(|(w, _)| *w == width)
+        {
+            entries.rotate_right(1);
+            entries[0] = (width, size);
+        }
+        Ok(value)
+    }
+}
+
+/// Immutable font-resolved glyph shaping with bounded measurement storage.
+/// The shape retains its font data. Registering more fallback fonts has no
+/// effect on existing shapes.
 pub struct ShapedText {
     pub(super) text: String,
     pub(super) layout: Layout<()>,
     pub(super) scale: f32,
+    measurements: Measurements,
 }
 impl ShapedText {
     /// Borrow the original UTF-8 input before line breaking.
@@ -123,8 +208,15 @@ impl ShapedText {
     }
     /// Measure at an intrinsic or definite width without allocating a bitmap.
     /// A definite width can be zero. An unbreakable segment may exceed the constraint.
+    /// The shape keeps both intrinsic sizes and up to two positive wrapping
+    /// widths. A miss reflows a copy of the layout without reshaping the text.
     pub fn measure(&self, width: MeasureWidth) -> Result<TextMeasurement, RasterError> {
         let width = width.physical(self.scale)?;
+        self.measurements
+            .get_or_measure(width, || self.measure_uncached(width))
+    }
+
+    fn measure_uncached(&self, width: Option<f32>) -> Result<TextMeasurement, RasterError> {
         let mut layout = self.layout.clone();
         layout.break_all_lines(width);
         layout.align(Alignment::Start, AlignmentOptions::default());
@@ -195,6 +287,7 @@ impl Rasterizer {
             text: text.to_owned(),
             layout: builder.build(text),
             scale: options.scale,
+            measurements: Measurements::default(),
         })
     }
 }
