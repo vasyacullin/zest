@@ -243,6 +243,86 @@ fn outer_scrollers_use_only_the_part_visible_through_an_inner_clip() {
 }
 
 #[test]
+fn fractional_scroll_cannot_reveal_a_button_ending_on_the_top_edge() {
+    let mut scene = Scene::default();
+    scene
+        .update(|ui| {
+            ui.container("centered", |ui| {
+                ui.button("before", "Before");
+                ui.button("body", "Body");
+            });
+        })
+        .unwrap();
+    let root = &scene.roots()[0];
+    let children = scene.children(root).unwrap();
+    let mut tree = LayoutTree::default();
+    tree.sync(&scene, |id| Style {
+        width: Length::Px(100.0),
+        height: Length::Px(if id == root {
+            129.75
+        } else if id == &children[0] {
+            43.25
+        } else {
+            173.0
+        }),
+        justify: Justify::Center,
+        clip_children: id == root,
+        shrink: 0.0,
+        scroll_offset: Point::new(0.0, 38.0 / 3.0),
+        ..Style::default()
+    })
+    .unwrap();
+    let frame = tree.compute(Size::new(196., 131.)).unwrap().snapshot;
+    assert_eq!(frame.scroll(root).unwrap().offset.y, 38.0 / 3.0);
+    assert!(!frame.can_reveal(&children[0]));
+    assert!(frame.reveal_plan(&children[0]).is_none());
+    assert!(frame.can_reveal(&children[1]));
+}
+
+#[test]
+fn eligibility_matches_full_plans_for_nested_and_partly_offscreen_scrollers() {
+    let f = fixture();
+    let mut tree = LayoutTree::default();
+    let mut seed = 0xd63b_1234_u32;
+    let mut sample = |limit| {
+        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+        (seed >> 8) % limit
+    };
+    for case in 0..512 {
+        tree.sync(&f.scene, |id| {
+            let mut style = f.style(id, &[]);
+            style.axis = if sample(2) == 0 {
+                Axis::Row
+            } else {
+                Axis::Column
+            };
+            style.justify = match sample(3) {
+                0 => Justify::End,
+                1 => Justify::Center,
+                _ => Justify::Start,
+            };
+            style.clip_children &= sample(4) != 0;
+            style.width = Length::Px(sample(500) as f32 / 4.0);
+            style.height = Length::Px(sample(500) as f32 / 4.0);
+            style.scroll_offset =
+                Point::new(f64::from(sample(360)) / 3.0, f64::from(sample(360)) / 3.0);
+            style
+        })
+        .unwrap();
+        let viewport = Size::new(f64::from(sample(120)), f64::from(sample(120)));
+        let frame = tree.compute(viewport).unwrap().snapshot;
+        for node in frame.boxes() {
+            assert_eq!(
+                frame.can_reveal(&node.id),
+                frame.reveal_plan(&node.id).is_some(),
+                "case {case}, target {:?}",
+                node.id
+            );
+        }
+    }
+}
+
+#[test]
 fn empty_unknown_and_unreachable_targets_return_no_plan() {
     let f = fixture();
     let mut tree = LayoutTree::default();
@@ -262,8 +342,10 @@ fn empty_unknown_and_unreachable_targets_return_no_plan() {
         })
         .unwrap();
         let frame = tree.compute(Size::new(100.0, 80.0)).unwrap().snapshot;
+        assert!(!frame.can_reveal(&other.roots()[0]));
         assert!(frame.reveal_plan(&other.roots()[0]).is_none());
         if empty {
+            assert!(!frame.can_reveal(&f.target));
             assert!(frame.reveal_plan(&f.target).is_none());
         }
     }
@@ -291,6 +373,7 @@ fn fixed_viewport_clipping_can_prevent_reveal_even_when_an_inner_scroll_range_ex
     })
     .unwrap();
     let frame = tree.compute(Size::new(100.0, 50.0)).unwrap().snapshot;
+    assert!(!frame.can_reveal(&f.target));
     assert!(frame.reveal_plan(&f.target).is_none());
 }
 

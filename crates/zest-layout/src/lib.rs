@@ -21,6 +21,7 @@
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 mod diff;
+mod hierarchy;
 mod hit_test;
 mod reveal;
 mod scroll;
@@ -183,8 +184,7 @@ struct SnapshotData {
     viewport: Size<Logical>,
     boxes: Vec<LayoutBox>,
     index: HashMap<WidgetId, usize>,
-    parents: Vec<Option<usize>>,
-    clipping: Vec<bool>,
+    hierarchy: hierarchy::Hierarchy,
 }
 /// An immutable computed scene, in parent-before-child declaration order. Old
 /// snapshots stay valid after sync/recompute; use the current one for input.
@@ -200,13 +200,18 @@ impl LayoutSnapshot {
     /// Whether this node clips its own descendants, including when its
     /// current contents fit and no scroll is needed.
     pub fn clips_children(&self, id: &WidgetId) -> bool {
-        self.0.index.get(id).is_some_and(|&i| self.0.clipping[i])
+        self.0
+            .index
+            .get(id)
+            .is_some_and(|&i| self.0.hierarchy.clips_children(i))
     }
     /// Visit a box and its ancestors up to its root, innermost first.
     /// An unknown widget yields an empty iterator.
     pub fn path_to_root(&self, id: &WidgetId) -> impl Iterator<Item = &LayoutBox> {
-        std::iter::successors(self.0.index.get(id).copied(), |&i| self.0.parents[i])
-            .map(|i| &self.0.boxes[i])
+        std::iter::successors(self.0.index.get(id).copied(), |&i| {
+            self.0.hierarchy.parent(i)
+        })
+        .map(|i| &self.0.boxes[i])
     }
     pub fn local_point(&self, id: &WidgetId, p: Point<Logical>) -> Point<Logical> {
         self.0
@@ -659,8 +664,7 @@ impl LayoutTree {
         }
         let mut boxes: Vec<LayoutBox> = Vec::with_capacity(self.order.len());
         let mut index: HashMap<WidgetId, usize> = HashMap::with_capacity(self.order.len());
-        let mut parents = Vec::with_capacity(self.order.len());
-        let mut clipping = Vec::with_capacity(self.order.len());
+        let mut hierarchy = hierarchy::Hierarchy::with_capacity(self.order.len());
         let scroll_metrics = match self.scroll_metrics() {
             Ok(metrics) => metrics,
             Err(error) => {
@@ -751,8 +755,13 @@ impl LayoutTree {
             } else {
                 Arc::clone(inherited)
             };
-            parents.push(parent);
-            clipping.push(entry.style.clip_children);
+            hierarchy.push(
+                parent,
+                entry.style.clip_children,
+                bounds,
+                viewport_clip,
+                &boxes,
+            );
             index.insert(id.clone(), boxes.len());
             boxes.push(LayoutBox {
                 transform,
@@ -774,8 +783,7 @@ impl LayoutTree {
             viewport,
             boxes,
             index,
-            parents,
-            clipping,
+            hierarchy,
         }));
         self.snapshot = Some(snapshot.clone());
         Ok(ComputedLayout {

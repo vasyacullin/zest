@@ -1,8 +1,11 @@
 use crate::{Node, Scene, WidgetId, WidgetState};
 
+/// Direction in declaration order, including wraparound at the ends.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FocusDirection {
+    /// Visit the following eligible widget (Tab).
     Forward,
+    /// Visit the preceding eligible widget (Shift+Tab).
     Backward,
 }
 
@@ -84,50 +87,83 @@ impl Scene {
     /// end. The predicate supplies viewport/visibility or application eligibility.
     /// Non-interactive groups are skipped. If the old focus is excluded, start at the first
     /// (or last) eligible node; an empty order clears focus. Returns whether focus
-    /// changed. No cached order can outlive a reconciliation.
+    /// changed. The predicate runs once per enabled, focusable widget, in
+    /// preorder for both directions. Traversal uses constant auxiliary space.
     /// When a modal scope is open, traversal stays inside its innermost root.
     pub fn focus_next(
         &mut self,
         direction: FocusDirection,
         mut accepts: impl FnMut(&WidgetId) -> bool,
     ) -> bool {
-        let mut pending: Vec<_> = match self.modal_root() {
-            Some(root) => vec![root.clone()],
-            None => self.roots().iter().rev().cloned().collect(),
-        };
-        let mut order = Vec::new();
-        while let Some(id) = pending.pop() {
-            let state = self.state(&id).unwrap();
-            if !state.enabled() {
-                continue;
+        let mut siblings = self
+            .modal_root()
+            .map_or_else(|| self.roots(), std::slice::from_ref);
+        let (mut first, mut last, mut previous, mut next) = (None, None, None, None);
+        while let Some((id, rest)) = siblings.split_first() {
+            let enabled = self.state(id).is_some_and(WidgetState::enabled);
+            if enabled && id.role().focusable() && accepts(id) {
+                first.get_or_insert(id);
+                if self.focused() == Some(id) {
+                    previous = last;
+                }
+                if last.is_some() && self.focused() == last {
+                    next = Some(id);
+                }
+                last = Some(id);
             }
-            if id.role().focusable() && accepts(&id) {
-                order.push(id.clone());
-            }
-            if let Some(children) = self.children.get(&Some(id)) {
-                pending.extend(children.iter().rev().cloned());
+            if enabled
+                && id.kind().is_container()
+                && let Some(children) = self.children.get(&Some(id.clone()))
+                && !children.is_empty()
+            {
+                siblings = children;
+            } else if rest.is_empty() {
+                siblings = self.after_sibling_group(id).unwrap_or_default();
+            } else {
+                siblings = rest;
             }
         }
-        let current = order.iter().position(|id| Some(id) == self.focused());
-        let target = if order.is_empty() {
-            None
-        } else {
-            let index = match direction {
-                FocusDirection::Forward => current.map_or(0, |index| (index + 1) % order.len()),
-                FocusDirection::Backward => current.map_or(order.len() - 1, |index| {
-                    (index + order.len() - 1) % order.len()
-                }),
-            };
-            Some(order[index].clone())
+        let target = match direction {
+            FocusDirection::Forward => next.or(first),
+            FocusDirection::Backward => previous.or(last),
         };
-        if self.focused() == target.as_ref() {
+        if self.focused() == target {
             return false;
         }
-        if let Some(target) = target {
+        if let Some(target) = target.cloned() {
             self.focus(&target);
         } else {
             self.clear_focus();
         }
         true
+    }
+
+    // A sibling slice handles the common flat case. On the last sibling use
+    // retained parent links and ordinals to resume after the enclosing group.
+    // Each edge is followed at most once in each direction, without recursion.
+    fn after_sibling_group<'a>(&'a self, mut id: &'a WidgetId) -> Option<&'a [WidgetId]> {
+        let scope = self.modal_root();
+        while Some(id) != scope {
+            let node = self.world.get::<Node>(*self.entities.get(id)?)?;
+            let parent = node.parent.as_ref()?;
+            if Some(parent) == scope {
+                break;
+            }
+            let group = self.world.get::<Node>(*self.entities.get(parent)?)?;
+            let siblings = self.children.get(&group.parent)?;
+            // Replacing a builder inside a container can restart its ordinal
+            // counter. Never resume at the same group in that case.
+            let position = if siblings.get(group.order) == Some(parent) {
+                group.order
+            } else {
+                siblings.iter().position(|sibling| sibling == parent)?
+            };
+            let rest = siblings.get(position + 1..)?;
+            if !rest.is_empty() {
+                return Some(rest);
+            }
+            id = parent;
+        }
+        None
     }
 }

@@ -26,6 +26,22 @@ per widget. A label can change text metrics without changing the hierarchy.
 When all inputs match, sync allocates no internal storage and computing at
 the same viewport reuses the previous snapshot.
 
+## Keyboard focus
+
+Run `cargo bench -p zest-layout --bench focus --locked` for 250 alternating
+Tab and Shift+Tab traversals over 256 and 4,096 buttons in nested scroll
+containers. The [benchmark](../crates/zest-layout/benches/focus.rs) checks
+the candidate count and focus change on each pass. It excludes scene
+construction, layout, applying the final scroll offsets and drawing.
+
+`Scene::focus_next` walks enabled controls in preorder, bounded by the
+current modal scope. Use `|id| snapshot.can_reveal(id)` to include controls
+that scrolling can bring into view. The snapshot records the reachable
+part of each clipping ancestor once. The predicate visits only enclosing
+clips and the traversal needs no temporary vectors. Call `reveal_plan`
+for the destination to obtain any required scroll adjustments. Both APIs
+work in logical layout coordinates, independently of rounded paint masks.
+
 ## Plot frames
 
 Run `cargo bench -p zest-extras --bench plot --locked` to compare 300,

@@ -67,6 +67,20 @@ impl Fixture {
 }
 
 #[test]
+fn invalid_boundary_does_not_read_pending_input() {
+    let f = fixture();
+    let (_, frame) = f.tree(&[]);
+    let mut calls = 0;
+    let plan =
+        frame.scroll_plan_with_offsets(&f.leaf, Point::new(0., 30.), Some(&f.footer), |_| {
+            calls += 1;
+            None
+        });
+    assert!(plan.is_none());
+    assert_eq!(calls, 0);
+}
+
+#[test]
 fn inner_consumption_and_outer_remainder_are_independent_per_axis_and_cache_only() {
     let f = fixture();
     let (mut tree, old) = f.tree(&[]);

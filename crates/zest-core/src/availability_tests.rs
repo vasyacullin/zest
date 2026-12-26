@@ -222,6 +222,90 @@ fn focus_traversal_is_preorder_wraps_and_filters_disabled_subtrees_and_visibilit
 }
 
 #[test]
+fn focus_predicate_sees_each_eligible_node_once_even_across_group_boundaries() {
+    use semantics::SemanticRole;
+
+    let mut scene = Scene::default();
+    let mut order = Vec::new();
+    scene
+        .update(|ui| {
+            ui.container("empty", |_| {});
+            ui.container("hidden", |ui| {
+                ui.button("skipped", "Skipped");
+            });
+            ui.region_with("card", SemanticRole::Button, "Card", |ui, card| {
+                order.push(card.clone());
+                ui.push_id("actions", |ui| {
+                    ui.container("nested", |ui| {
+                        ui.container("deep", |ui| {
+                            order.push(ui.button("inner", "Inner"));
+                        });
+                    });
+                });
+                order.push(ui.button("end", "End"));
+            });
+            order.push(ui.button("outside", "Outside"));
+            ui.overlay("overlay", |ui| {
+                ui.container("popover", |ui| {
+                    order.push(ui.button("tip", "Tip"));
+                });
+            });
+        })
+        .unwrap();
+    let hidden = scene.roots()[1].clone();
+    scene.set_enabled(&hidden, false);
+    for modal in [false, true] {
+        if modal {
+            assert!(scene.push_modal(&order[0]));
+        }
+        let eligible = if modal { &order[..3] } else { &order[..] };
+        for direction in [FocusDirection::Forward, FocusDirection::Backward] {
+            for (i, start) in eligible.iter().enumerate() {
+                assert!(scene.focus(start));
+                let mut visited = Vec::new();
+                assert!(scene.focus_next(direction, |id| {
+                    visited.push(id.clone());
+                    true
+                }));
+                assert_eq!(visited, eligible);
+                let count = eligible.len();
+                let target = match direction {
+                    FocusDirection::Forward => (i + 1) % count,
+                    FocusDirection::Backward => (i + count - 1) % count,
+                };
+                assert_eq!(scene.focused(), Some(&eligible[target]));
+            }
+        }
+    }
+}
+
+#[test]
+fn traversal_uses_the_reconciled_siblings_after_builder_replacement() {
+    let mut scene = Scene::default();
+    scene
+        .update(|ui| {
+            ui.container("discard", |ui| {
+                *ui = Ui::default();
+                ui.button("first", "First");
+                ui.button("second", "Second");
+            });
+            ui.container("group", |ui| {
+                ui.button("child", "Child");
+            });
+            ui.button("last", "Last");
+        })
+        .unwrap();
+    let mut visits = 0;
+    assert!(scene.focus_next(FocusDirection::Backward, |_| {
+        visits += 1;
+        assert!(visits <= 4);
+        true
+    }));
+    assert_eq!(visits, 4);
+    assert_eq!(scene.focused(), scene.roots().last());
+}
+
+#[test]
 fn focus_traversal_follows_reconciled_order_and_handles_a_removed_focus() {
     let (mut scene, panel, a, b, outside) = fixture();
     scene.focus(&a);

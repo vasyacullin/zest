@@ -403,7 +403,7 @@ impl Input {
             } else {
                 FocusDirection::Forward
             };
-            scene.focus_next(direction, |id| layout.reveal_plan(id).is_some());
+            scene.focus_next(direction, |id| layout.can_reveal(id));
             self.activation.cancel(scene);
             self.keyboard_focus = true;
             self.reveal = true;

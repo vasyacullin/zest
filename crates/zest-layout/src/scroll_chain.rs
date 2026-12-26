@@ -86,28 +86,18 @@ impl LayoutSnapshot {
             return None;
         }
         let start = *self.0.index.get(target)?;
-        let stop = match boundary {
-            Some(id) => Some(*self.0.index.get(id)?),
-            None => None,
+        let path = std::iter::successors(Some(start), |&i| self.0.hierarchy.parent(i));
+        // Validate a requested boundary before consulting pending input.
+        let length = if let Some(id) = boundary {
+            let stop = *self.0.index.get(id)?;
+            path.clone().position(|i| i == stop)? + 1
+        } else {
+            self.0.boxes.len()
         };
-        let mut path = Vec::new();
-        let mut current = Some(start);
-        let mut reached = stop.is_none();
-        while let Some(index) = current {
-            path.push(index);
-            if Some(index) == stop {
-                reached = true;
-                break;
-            }
-            current = self.0.parents[index];
-        }
-        if !reached {
-            return None;
-        }
         let mut remaining = delta;
         let mut adjustments = Vec::new();
-        for index in path {
-            if self.0.clipping[index] {
+        for index in path.take(length) {
+            if self.0.hierarchy.clips_children(index) {
                 let node = &self.0.boxes[index];
                 let mut metrics = node.scroll;
                 if let Some(offset) = pending(&node.id) {

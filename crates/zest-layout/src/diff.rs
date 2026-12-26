@@ -71,10 +71,19 @@ impl LayoutSnapshot {
                 changes.added.push(node.id.clone());
                 continue;
             };
-            let parent = self.0.parents[index].map(|index| &self.0.boxes[index].id);
-            let old_parent = previous.0.parents[old_index].map(|index| &previous.0.boxes[index].id);
+            let parent = self
+                .0
+                .hierarchy
+                .parent(index)
+                .map(|index| &self.0.boxes[index].id);
+            let old_parent = previous
+                .0
+                .hierarchy
+                .parent(old_index)
+                .map(|index| &previous.0.boxes[index].id);
             if node != &previous.0.boxes[old_index]
-                || self.0.clipping[index] != previous.0.clipping[old_index]
+                || self.0.hierarchy.clips_children(index)
+                    != previous.0.hierarchy.clips_children(old_index)
                 || parent != old_parent
             {
                 changes.changed.push(node.id.clone());

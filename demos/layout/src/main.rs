@@ -1,5 +1,5 @@
 use zest::{
-    Scene,
+    FocusDirection, Scene,
     geometry::{Point, Size},
     layout::{Axis, Edges, LayoutTree, Length, Style},
     semantics::{SemanticQuery, SemanticRole},
@@ -49,6 +49,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let cached = tree.compute(viewport)?;
     assert!(!cached.stats.performed && initial.snapshot.same_snapshot(&cached.snapshot));
     assert!(cached.snapshot.changes_since(&initial.snapshot).is_empty());
+    // Test eligibility without constructing a scroll plan for every button.
+    assert!(scene.focus_next(FocusDirection::Forward, |id| cached.snapshot.can_reveal(id)));
+    assert_eq!(scene.focused(), Some(&second));
+    assert!(scene.focus_next(FocusDirection::Backward, |id| {
+        cached.snapshot.can_reveal(id)
+    }));
+    assert_eq!(scene.focused(), Some(&first));
     scene.update_children(&toolbar, |ui| {
         assert_eq!(ui.button("two", "Second"), second);
         assert_eq!(ui.button("one", "First"), first);

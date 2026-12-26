@@ -22,3 +22,7 @@ workspace = true
 [[bench]]
 name = "sync"
 harness = false
+
+[[bench]]
+name = "focus"
+harness = false
