@@ -1,3 +1,5 @@
+mod support;
+
 use zest_widgets::{
     prelude::*,
     testing::{Harness, Query},
@@ -24,7 +26,7 @@ fn material_can_be_edited() {
         cache: vec![],
     };
     let mut app = Harness::new(
-        Context::new(),
+        support::context(),
         FrameInput::new(700., 800.),
         data,
         |m, ui| {
@@ -53,7 +55,7 @@ fn string_selection_survives_frames_and_external_edits_replace_history() {
         tag: String,
     }
     let mut app = Harness::new(
-        Context::new(),
+        support::context(),
         FrameInput::new(640., 480.),
         Document {
             title: "hello".into(),

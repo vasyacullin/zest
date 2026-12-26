@@ -1,7 +1,9 @@
+mod support;
+
 use zest_widgets::prelude::*;
 #[test]
 fn embedded_tree_excludes_its_own_rows() {
-    let mut ctx = Context::new();
+    let mut ctx = support::context();
     let mut previous = None;
     for i in 0..8 {
         let frame = ctx
@@ -25,7 +27,7 @@ fn screen(ui: &mut Ui<'_>, count: &mut usize) {
 }
 #[test]
 fn inspect_and_record() {
-    let mut ctx = Context::new();
+    let mut ctx = support::context();
     let mut count = 0;
     let input = FrameInput::new(1000., 700.);
     ctx.start_recording();
@@ -39,7 +41,7 @@ fn inspect_and_record() {
     let recording = ctx.stop_recording().unwrap();
     let mut other = 0;
     recording
-        .replay(&mut Context::new(), |ui| screen(ui, &mut other))
+        .replay(&mut support::context(), |ui| screen(ui, &mut other))
         .unwrap();
     assert_eq!(other, 1);
     assert!(ctx.handle_event(Event::Shortcut(Shortcut::function(12))));
@@ -66,7 +68,7 @@ fn live_recording_preserves_delays_and_allows_cancellation() {
     use std::time::Duration;
     use zest_widgets::testing::{Harness, Query};
     let mut app = Harness::new(
-        Context::new(),
+        support::context(),
         FrameInput::new(1100., 820.),
         0,
         |count, ui| screen(ui, count),
@@ -107,7 +109,7 @@ fn live_recording_preserves_delays_and_allows_cancellation() {
 fn picking_reaches_covered_widgets_and_moves_the_inspector_aside() {
     use zest_widgets::testing::{Harness, Query};
     let mut app = Harness::new(
-        Context::new(),
+        support::context(),
         FrameInput::new(1024., 720.),
         0,
         |count, ui| {
@@ -145,7 +147,7 @@ fn picking_reaches_covered_widgets_and_moves_the_inspector_aside() {
 
 #[test]
 fn damage_detects_paint_changes_without_layout_and_clears_when_stable() {
-    let mut ctx = Context::new();
+    let mut ctx = support::context();
     ctx.inspector_mut().open = true;
     ctx.inspector_mut().damage = true;
     let render = |ctx: &mut Context, color| {
@@ -177,7 +179,7 @@ fn damage_detects_paint_changes_without_layout_and_clears_when_stable() {
 #[test]
 fn picked_outline_uses_the_current_transform_instead_of_a_bounding_box() {
     use zest_paint::Primitive;
-    let mut ctx = Context::new();
+    let mut ctx = support::context();
     ctx.inspector_mut().open = true;
     let render = |ctx: &mut Context, angle| {
         ctx.frame(FrameInput::new(940., 760.), |ui| {
