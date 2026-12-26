@@ -367,7 +367,7 @@ impl Inspector {
                 .absolute(0., 0.)
                 .padding(6.)
                 .background(ui.theme().colors.surface);
-            let (id, _) = ui.panel_with("zest-inspector", panel, |ui, _| {
+            let (id, _) = ui.panel_with_ref("zest-inspector", panel, |ui, _| {
                 ui.caption("Pick a widget · Escape to cancel");
             });
             self.overlay = Some(id);
@@ -410,7 +410,7 @@ impl Inspector {
             .gap(6.)
             .padding(12.)
             .scroll();
-        let (id, _) = ui.panel_with("zest-inspector", panel, |ui, _| {
+        let (id, _) = ui.panel_with_ref("zest-inspector", panel, |ui, _| {
             ui.row(|ui| {
                 ui.heading("Inspector");
                 if ui.button("Close").clicked() {
@@ -591,7 +591,7 @@ impl Ui<'_> {
             stats.rasterized
         ));
         let panel = Panel::column().scroll().height(230.).gap(self.theme().gap);
-        self.panel_with("inspector-hierarchy", panel, |ui, tree| {
+        self.panel_with_ref("inspector-hierarchy", panel, |ui, tree| {
             let mut depth = HashMap::new();
             // An embedded inspector can itself be below the inspected root.
             // Exclude its rows so each frame cannot describe the preceding rows.

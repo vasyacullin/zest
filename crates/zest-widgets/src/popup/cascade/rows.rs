@@ -73,8 +73,8 @@ impl Ui<'_> {
                 }
                 let key = format!("{index}:{}:{:?}", entry.label, entry.key);
                 let (response, ()) = self.enabled(entry.enabled, |ui| {
-                    ui.region(
-                        key,
+                    ui.region_ref(
+                        &key,
                         row,
                         SemanticRole::MenuItem,
                         item.properties(expanded),
@@ -131,7 +131,7 @@ impl Ui<'_> {
 
     pub(super) fn menu_back(&mut self, name: &str) -> WidgetId {
         let theme = self.theme();
-        self.region(
+        self.region_ref(
             "back",
             row(theme),
             SemanticRole::MenuItem,

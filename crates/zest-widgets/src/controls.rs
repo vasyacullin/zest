@@ -596,7 +596,7 @@ impl Ui<'_> {
         title: impl Into<String>,
         body: impl FnOnce(&mut Ui<'_>) -> R,
     ) -> Option<R> {
-        self.push_id(crate::ui::call_site(), |ui| {
+        self.push_id_ref(&crate::ui::call_site(), |ui| {
             ui.disclosure(expanded, title);
             (*expanded).then(|| {
                 ui.panel(
@@ -611,7 +611,7 @@ impl Ui<'_> {
     }
     #[track_caller]
     fn toggle(&mut self, role: Role, value: &mut bool, text: String) -> Response {
-        self.push_id(crate::ui::call_site(), |ui| {
+        self.push_id_ref(&crate::ui::call_site(), |ui| {
             let mut response = ui.interact(role, &text);
             let before = *value;
             if role == Role::Radio {

@@ -292,7 +292,7 @@ impl Ui<'_> {
         let items: Vec<_> = items.into_iter().collect();
         let enabled = items.iter().any(MenuItem::available);
         let name = name.into();
-        self.push_id(crate::ui::call_site(), |ui| {
+        self.push_id_ref(&crate::ui::call_site(), |ui| {
             ui.enabled(enabled, |ui| {
                 let response = ui.interact(SemanticRole::Button, &name);
                 let (expanded, chosen) = ui.actions(&response, Kind::Button, items);
@@ -490,12 +490,8 @@ impl Ui<'_> {
             return self.show_actions(menu);
         };
         let panel = menu_panel(menu.rect, self.content_rect(), self.theme(), items.len());
-        let (panel, items) = self.panel_node(
-            "choice-list".into(),
-            panel,
-            None,
-            SemanticRole::Group,
-            |ui, _| {
+        let (panel, items) =
+            self.panel_node("choice-list", panel, None, SemanticRole::Group, |ui, _| {
                 items
                     .into_iter()
                     .enumerate()
@@ -510,8 +506,7 @@ impl Ui<'_> {
                         (option.id, entry)
                     })
                     .collect()
-            },
-        );
+            });
         self.build.popup = Some(Popup {
             owner: menu.owner,
             panel,
@@ -536,7 +531,7 @@ impl Ui<'_> {
         } else {
             (top - height - 6.0).max(4.0)
         };
-        self.panel_with(
+        self.panel_with_ref(
             "hint",
             Panel::column()
                 .width(width as f32)

@@ -523,10 +523,56 @@ pub struct Ui<'a> {
     pub(crate) enabled: bool,
 }
 
+// Keep the spelling of existing widget paths, including any path remapping
+// applied by rustc. Very long source paths still participate in full.
+pub(crate) enum CallSite {
+    Inline(arrayvec::ArrayString<128>),
+    Long(String),
+}
+
+impl CallSite {
+    fn new(file: &str, line: u32, column: u32) -> Self {
+        use std::fmt::Write;
+        let mut key = arrayvec::ArrayString::new();
+        if write!(key, "{file}:{line}:{column}").is_ok() {
+            Self::Inline(key)
+        } else {
+            Self::Long(format!("{file}:{line}:{column}"))
+        }
+    }
+}
+
+impl std::ops::Deref for CallSite {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        match self {
+            Self::Inline(key) => key,
+            Self::Long(key) => key,
+        }
+    }
+}
+
+#[test]
+fn source_keys_keep_the_full_file_and_both_coordinates() {
+    let short = CallSite::new("src/панели.rs", 123, 4);
+    assert!(matches!(short, CallSite::Inline(_)));
+    assert_eq!(&*short, "src/панели.rs:123:4");
+
+    // Exactly full, then overflow in the final digits or the file itself.
+    let path = "б".repeat(62);
+    assert!(matches!(CallSite::new(&path, 1, 1), CallSite::Inline(_)));
+    for file in [&path, &"длинный/".repeat(50)] {
+        let key = CallSite::new(file, 12, u32::MAX);
+        assert!(matches!(key, CallSite::Long(_)));
+        assert_eq!(&*key, format!("{file}:12:4294967295"));
+    }
+}
+
 #[track_caller]
-pub(crate) fn call_site() -> String {
+pub(crate) fn call_site() -> CallSite {
     let here = Location::caller();
-    format!("{}:{}:{}", here.file(), here.line(), here.column())
+    CallSite::new(here.file(), here.line(), here.column())
 }
 
 impl Ui<'_> {
@@ -574,7 +620,7 @@ impl Ui<'_> {
                 theme: self.theme,
                 enabled: self.enabled,
             };
-            ui.panel_with("backdrop", overlay, |ui, id| {
+            ui.panel_with_ref("backdrop", overlay, |ui, id| {
                 if ui.build.modal.replace(id.clone()).is_some() {
                     ui.build.error = Some(UiError::InvalidWidget(
                         id.clone(),
@@ -853,9 +899,11 @@ impl Ui<'_> {
         self.enabled(enabled, |ui| ui.add_keyed_ref(&key, widget))
     }
 
+    /// Group children under a panel identified by the caller’s source location.
     #[track_caller]
     pub fn panel<R>(&mut self, panel: Panel, build: impl FnOnce(&mut Ui<'_>) -> R) -> R {
-        self.panel_with(call_site(), panel, |ui, _| build(ui)).1
+        self.panel_with_ref(&call_site(), panel, |ui, _| build(ui))
+            .1
     }
 
     /// Composite the panel, shadow, children and scrollbars as one [Layer].
@@ -868,7 +916,7 @@ impl Ui<'_> {
         layer: Layer,
         build: impl FnOnce(&mut Ui<'_>) -> R,
     ) -> R {
-        let (id, result) = self.panel_with(call_site(), panel, |ui, _| build(ui));
+        let (id, result) = self.panel_with_ref(&call_site(), panel, |ui, _| build(ui));
         self.set_layer(&id, layer);
         result
     }
@@ -895,7 +943,7 @@ impl Ui<'_> {
         build: impl FnOnce(&mut Ui<'_>) -> R,
     ) -> R {
         self.panel_node(
-            call_site(),
+            &call_site(),
             panel,
             Some(gradient),
             SemanticRole::Group,
@@ -904,13 +952,26 @@ impl Ui<'_> {
         .1
     }
 
+    /// Declare a keyed panel and expose its identity to the child builder.
+    /// For an existing string key, [Self::panel_with_ref] avoids copying it.
     pub fn panel_with<R>(
         &mut self,
         key: impl ToString,
         panel: Panel,
         build: impl FnOnce(&mut Ui<'_>, &WidgetId) -> R,
     ) -> (WidgetId, R) {
-        self.panel_node(key.to_string(), panel, None, SemanticRole::Group, build)
+        self.panel_with_ref(&key.to_string(), panel, build)
+    }
+
+    /// Borrow the string key for [Self::panel_with] for the duration of this call.
+    /// The ID and child identities are the same for equal key text.
+    pub fn panel_with_ref<R>(
+        &mut self,
+        key: &str,
+        panel: Panel,
+        build: impl FnOnce(&mut Ui<'_>, &WidgetId) -> R,
+    ) -> (WidgetId, R) {
+        self.panel_node(key, panel, None, SemanticRole::Group, build)
     }
 
     /// Let this focusable control receive move samples during its own pointer
@@ -933,7 +994,20 @@ impl Ui<'_> {
         properties: SemanticProperties,
         build: impl FnOnce(&mut Ui<'_>, &Response) -> R,
     ) -> (Response, R) {
-        self.panel_node(key.to_string(), panel, None, role, |ui, id| {
+        self.region_ref(&key.to_string(), panel, role, properties, build)
+    }
+
+    /// Declare a [region](Self::region) using an existing string key.
+    /// The key may be reused or dropped as soon as this call returns.
+    pub fn region_ref<R>(
+        &mut self,
+        key: &str,
+        panel: Panel,
+        role: SemanticRole,
+        properties: SemanticProperties,
+        build: impl FnOnce(&mut Ui<'_>, &Response) -> R,
+    ) -> (Response, R) {
+        self.panel_node(key, panel, None, role, |ui, id| {
             ui.semantics(id, properties);
             let response = ui.response(id.clone());
             let result = build(ui, &response);
@@ -944,13 +1018,13 @@ impl Ui<'_> {
 
     pub(crate) fn panel_node<R>(
         &mut self,
-        key: String,
+        key: &str,
         mut panel: Panel,
         gradient: Option<&Gradient>,
         role: SemanticRole,
         build: impl FnOnce(&mut Ui<'_>, &WidgetId) -> R,
     ) -> (WidgetId, R) {
-        self.tree.region_with(key, role, "", |tree, id| {
+        self.tree.region_with_ref(key, role, "", |tree, id| {
             if panel.style.clip_children
                 && let Some(offset) = self.previous.offsets.get(id)
             {
@@ -1015,7 +1089,9 @@ impl Ui<'_> {
 
     #[track_caller]
     pub fn separator(&mut self) {
-        let id = self.tree.leaf(SemanticRole::Separator, call_site(), "");
+        let id = self
+            .tree
+            .leaf_ref(SemanticRole::Separator, &call_site(), "");
         self.install(
             &id,
             Style {
@@ -1054,7 +1130,7 @@ impl Ui<'_> {
         role: SemanticRole,
         name: impl Into<String>,
     ) -> Response {
-        let id = self.tree.leaf(role, call_site(), name);
+        let id = self.tree.leaf_ref(role, &call_site(), &name.into());
         self.response(id)
     }
 

@@ -381,7 +381,7 @@ impl ListLayout {
             if next < index {
                 spacer(
                     ui,
-                    format!("gap:{index}"),
+                    &format!("gap:{index}"),
                     self.position(index) - self.position(next),
                 );
             }
@@ -398,7 +398,7 @@ impl ListLayout {
             let key = row_key(index);
             let mut name = key.to_string();
             name.insert_str(0, "row:");
-            ui.panel_node(name, row, None, SemanticRole::Group, |ui, _| {
+            ui.panel_node(&name, row, None, SemanticRole::Group, |ui, _| {
                 build(ui, index, key)
             });
             next = index + 1;
@@ -407,9 +407,9 @@ impl ListLayout {
     }
 }
 
-fn spacer(ui: &mut Ui<'_>, name: impl Into<String>, height: f64) {
+fn spacer(ui: &mut Ui<'_>, name: &str, height: f64) {
     ui.panel_node(
-        name.into(),
+        name,
         Panel::column().height(height as f32),
         None,
         SemanticRole::Group,

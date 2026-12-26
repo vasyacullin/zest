@@ -430,7 +430,7 @@ impl Ui<'_> {
         } else {
             (Panel::column().gap(2.), SemanticRole::Menu)
         };
-        let (_, headers) = self.panel_node(crate::ui::call_site(), panel, None, role, |ui, _| {
+        let (_, headers) = self.panel_node(&crate::ui::call_site(), panel, None, role, |ui, _| {
             ui.menu_rows(&items, horizontal, None)
         });
         if !self.enabled || self.build.blurred {

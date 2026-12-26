@@ -262,7 +262,7 @@ impl ColorPicker {
 impl Widget for &mut ColorPicker {
     fn ui(self, ui: &mut Ui<'_>) -> Response {
         let before = self.color;
-        let (mut response, editor) = ui.region(
+        let (mut response, editor) = ui.region_ref(
             "picker",
             Panel::column().gap(3.),
             SemanticRole::Group,

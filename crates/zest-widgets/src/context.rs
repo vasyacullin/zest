@@ -456,7 +456,7 @@ impl Context {
         use zest_core::frame_trace::{self, Phase};
         {
             let _view = frame_trace::span(Phase::View);
-            ui.panel_with("window", root, |ui, _| build_ui(ui));
+            ui.panel_with_ref("window", root, |ui, _| build_ui(ui));
         }
         if ui.build.modal.is_none() {
             ui.finish_overlays(None);

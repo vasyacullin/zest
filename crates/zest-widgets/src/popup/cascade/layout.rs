@@ -205,12 +205,8 @@ impl Ui<'_> {
         );
         let compact = plan[0].depth != 0;
         let root = Panel::column().absolute(0., 0.).fill();
-        let (panel, columns) = self.panel_node(
-            "action-menu".into(),
-            root,
-            None,
-            SemanticRole::Menu,
-            |ui, _| {
+        let (panel, columns) =
+            self.panel_node("action-menu", root, None, SemanticRole::Menu, |ui, _| {
                 plan.into_iter()
                     .map(|Placement { depth, panel }| {
                         let key = format!(
@@ -218,32 +214,37 @@ impl Ui<'_> {
                             open.trail.root,
                             &open.trail.path[..depth]
                         );
-                        let (id, (viewport, rows, back)) = ui.panel_with(key, panel, |ui, _| {
-                            let back = compact.then(|| {
-                                let parent = &open.level(depth - 1)[open.trail.path[depth - 1]];
-                                ui.menu_back(&parent.entry.label)
-                            });
-                            let items = open.level(depth);
-                            // Keep Back outside the scrolling list so a touch user
-                            // can always leave a long submenu at the bottom.
-                            let (viewport, rows) = ui.panel_with(
-                                "rows",
-                                Panel::column().height(0.).grow().scroll(),
-                                |ui, _| {
-                                    ui.menu_rows(items, false, open.trail.path.get(depth).copied())
+                        let (id, (viewport, rows, back)) =
+                            ui.panel_with_ref(&key, panel, |ui, _| {
+                                let back = compact.then(|| {
+                                    let parent = &open.level(depth - 1)[open.trail.path[depth - 1]];
+                                    ui.menu_back(&parent.entry.label)
+                                });
+                                let items = open.level(depth);
+                                // Keep Back outside the scrolling list so a touch user
+                                // can always leave a long submenu at the bottom.
+                                let (viewport, rows) = ui.panel_with_ref(
+                                    "rows",
+                                    Panel::column().height(0.).grow().scroll(),
+                                    |ui, _| {
+                                        ui.menu_rows(
+                                            items,
+                                            false,
+                                            open.trail.path.get(depth).copied(),
+                                        )
                                         .into_iter()
                                         .map(|r| r.map(|r| r.id))
                                         .collect::<Vec<_>>()
-                                },
-                            );
-                            if let Some((d, index)) = open.focus
-                                && d == depth
-                                && let Some(id) = &rows[index]
-                            {
-                                ui.request_focus(id);
-                            }
-                            (viewport, rows, back)
-                        });
+                                    },
+                                );
+                                if let Some((d, index)) = open.focus
+                                    && d == depth
+                                    && let Some(id) = &rows[index]
+                                {
+                                    ui.request_focus(id);
+                                }
+                                (viewport, rows, back)
+                            });
                         Column {
                             id,
                             viewport,
@@ -253,8 +254,7 @@ impl Ui<'_> {
                         }
                     })
                     .collect()
-            },
-        );
+            });
         self.build.popup = Some(Popup {
             owner: menu.owner,
             anchor: menu.anchor,

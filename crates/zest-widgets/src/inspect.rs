@@ -10,7 +10,7 @@ pub trait Inspect {
 impl Ui<'_> {
     #[track_caller]
     pub fn inspect(&mut self, value: &mut impl Inspect) -> bool {
-        self.push_id(crate::ui::call_site(), |ui| value.inspect_field(ui, ""))
+        self.push_id_ref(&crate::ui::call_site(), |ui| value.inspect_field(ui, ""))
     }
 }
 impl Inspect for bool {

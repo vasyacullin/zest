@@ -140,7 +140,7 @@ fn build_row(ui: &mut Ui<'_>, number: usize, open: bool, compact: bool) -> Respo
         .named(name)
         .value(SemanticValue::Selected(open))
         .described(workflow);
-    ui.region(
+    ui.region_ref(
         "build",
         Panel::column(),
         SemanticRole::Selectable,

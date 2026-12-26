@@ -5544,6 +5544,7 @@ dependencies = [
 name = "zest-widgets"
 version = "0.3.0"
 dependencies = [
+ "arrayvec",
  "hashbrown 0.17.1",
  "image",
  "resvg",

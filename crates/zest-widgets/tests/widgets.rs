@@ -53,6 +53,40 @@ fn borrowed_keys_keep_focus_and_pending_activation_across_reordering() {
 }
 
 #[test]
+fn borrowing_panel_and_region_keys_preserves_semantic_targets() {
+    let mut ctx = Context::new();
+    let pane = Panel::column().width(180.).height(36.);
+    let props = SemanticProperties::default().named("Details");
+    show(&mut ctx, |ui| {
+        ui.panel_with(42, pane, |ui, _| {
+            ui.region("действие", pane, Role::Button, props.clone(), |_, _| {});
+        });
+    });
+    let details = target(&ctx, "Details");
+    assert!(ctx.focus(&details));
+    assert!(ctx.activate(&details));
+    let frame = show(&mut ctx, |ui| {
+        let mut key = String::from("42");
+        let (parent, child) = ui.panel_with_ref(&key, pane, |ui, parent| {
+            let mut name = String::from("действие");
+            let (response, id) = ui.region_ref(&name, pane, Role::Button, props, |_, child| {
+                assert!(child.id.is_descendant_of(parent));
+                assert!(child.has_focus() && child.clicked());
+                child.id.clone()
+            });
+            name.clear();
+            assert_eq!(response.id, id);
+            id
+        });
+        key.clear();
+        assert!(child.is_descendant_of(&parent));
+        assert_eq!(&child, details.id());
+    });
+    assert_eq!(frame.stats.scene, zest_core::UpdateStats::default());
+    assert_eq!(target(&ctx, "Details"), details);
+}
+
+#[test]
 fn panel_weights_limits_and_outer_spacing_apply_to_real_regions() -> Result<(), UiError> {
     let mut ctx = Context::new();
     ctx.root = Panel::row().fill().align(Align::Start).gap(8.);

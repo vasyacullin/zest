@@ -13,6 +13,7 @@ enum Case {
     Labels,
     Buttons,
     Panels,
+    AutoPanels,
     ClippedButtons,
 }
 
@@ -174,11 +175,15 @@ fn frames(case: Case, keys: &[String], samples: usize) -> Result<(), UiError> {
                     Case::Buttons | Case::ClippedButtons => {
                         ui.add_keyed_ref(key, Button::new("Show details"));
                     }
-                    Case::Panels => {
+                    Case::Panels | Case::AutoPanels => {
                         let panel = Panel::row()
                             .height(28.)
                             .background(ui.theme().colors.surface);
-                        ui.panel_with(key, panel, |_, _| {});
+                        if matches!(case, Case::Panels) {
+                            ui.panel_with_ref(key, panel, |_, _| {});
+                        } else {
+                            ui.push_id_ref(key, |ui| ui.panel(panel, |_| {}));
+                        }
                     }
                 }
             }
@@ -201,6 +206,11 @@ fn frames(case: Case, keys: &[String], samples: usize) -> Result<(), UiError> {
         black_box(previous.replace(frame));
     }
     report(&format!("{case:?}"), total, samples);
+    if matches!(case, Case::Panels)
+        || (matches!(case, Case::AutoPanels) && file!().len() + 22 <= 128)
+    {
+        assert_eq!((total.allocations, total.reallocations), (0, 0));
+    }
     Ok(())
 }
 
@@ -217,6 +227,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Case::Labels,
         Case::Buttons,
         Case::Panels,
+        Case::AutoPanels,
         Case::ClippedButtons,
     ] {
         frames(case, &keys, samples)?;

@@ -193,7 +193,7 @@ impl Dashboard {
             ui.panel(Panel::grid(columns, &[]).gap(12.), |ui| {
                 let labels = ["Average", "Peak", "Over 90 ms"];
                 for (label, value) in labels.into_iter().zip(&self.data.readings) {
-                    ui.panel_with(label, surface(tile), |ui, _| {
+                    ui.panel_with_ref(label, surface(tile), |ui, _| {
                         ui.caption(label);
                         ui.add(Label::new(value).heading().ellipsize());
                     });

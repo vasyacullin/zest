@@ -188,8 +188,12 @@ of 256 rows with nested rounded clips and the previous snapshot alive.
 The other cases measure whole CPU frames while
 holding the previous frame alive. They use 256 labels, buttons or panels,
 or a clipped column of 256 buttons in a 530-pixel viewport. They check
-that repeated frames reuse layout and text. Use `-- --smoke` to reduce
-the measured frames from 72 to four.
+that repeated frames reuse layout and text. Both panel cases check for
+zero allocations, using borrowed keys or a separate scope for each
+automatically keyed panel. Automatic keys up to 128 bytes fit on the
+stack. Longer source locations use the full string on the heap and skip
+the automatic-key allocation assertion. Use `-- --smoke` to reduce the
+measured frames from 72 to four.
 
 Natural text measurement, menu sizing and painting use the same shape
 cache. Lookup borrows the label and includes font size and weight. A scale
