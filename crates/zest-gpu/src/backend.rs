@@ -11,7 +11,7 @@ use std::sync::{
     atomic::{AtomicU64, Ordering},
 };
 use zest_core::{geometry::ScaleFactor, resource::ResourceArena};
-use zest_paint::{DisplayList, ImageId, ImageResource, Primitive, RoundedClipSpan};
+use zest_paint::{DisplayList, ImageId, ImageResource, Primitive};
 
 mod images;
 mod layers;
@@ -377,26 +377,22 @@ impl NativeRenderer {
         self.check()?;
         let limits = self.device.limits();
         let needs_table = !list.rounded_clips().is_empty() || !list.gradients().is_empty();
-        let table = if needs_table {
-            if limits.max_storage_buffers_per_shader_stage == 0 || limits.max_bind_groups < 2 {
-                return Err(error(
-                    "clips and gradients",
-                    "requires two bind groups and one fragment storage buffer",
-                ));
-            }
-            let limit = masks::limit(&limits);
-            let bytes = masks::encode(primitives.len(), list.rounded_clips(), scale, limit)?;
-            batch::PaintTable::new(list.gradients(), bytes, limit)
-        } else {
-            batch::PaintTable::default()
-        };
+        if needs_table
+            && (limits.max_storage_buffers_per_shader_stage == 0 || limits.max_bind_groups < 2)
+        {
+            return Err(error(
+                "clips and gradients",
+                "requires two bind groups and one fragment storage buffer",
+            ));
+        }
         batch::prepare_into(
             batch,
             primitives,
             scale,
             size,
             limits.max_buffer_size,
-            table,
+            list,
+            masks::limit(&limits),
         )?;
         for draw in batch.plan.passes().iter().flat_map(|pass| &pass.draws) {
             if let batch::Source::Texture(Some(id)) = draw.source
@@ -406,10 +402,14 @@ impl NativeRenderer {
             }
         }
         if needs_table {
-            self.clipped.get_or_init(|| masks::Pipeline::new(self));
+            self.clip_pipeline();
             self.check()?;
         }
         self.prepare_targets(&batch.plan, needs_table)
+    }
+
+    fn clip_pipeline(&self) -> &masks::Pipeline {
+        self.clipped.get_or_init(|| masks::Pipeline::new(self))
     }
 
     fn prepare_frame(
@@ -516,7 +516,11 @@ impl NativeRenderer {
         let masks = if batch.table.is_empty() {
             None
         } else {
-            Some(self.clipped.get().unwrap().write(
+            let pipeline = self
+                .clipped
+                .get()
+                .ok_or_else(|| error("clips and gradients", "missing pipeline"))?;
+            Some(pipeline.write(
                 &self.device,
                 &self.queue,
                 &mut self.mask_slots[self.slot],
@@ -567,7 +571,9 @@ impl NativeRenderer {
                 ..Default::default()
             });
             if bytes > 0 {
-                let buffer = self.instances[self.slot].as_ref().unwrap();
+                let buffer = self.instances[self.slot]
+                    .as_ref()
+                    .ok_or_else(|| error("instances", "missing upload buffer"))?;
                 let root = &batch.plan.passes()[0];
                 self.record(
                     &mut pass,
@@ -633,7 +639,7 @@ impl NativeRenderer {
                     contents: &batch.table,
                     usage: wgpu::BufferUsages::STORAGE,
                 });
-            self.clipped.get().unwrap().bind(&self.device, &buffer)
+            self.clip_pipeline().bind(&self.device, &buffer)
         });
         self.record_bundle(&batch.plan, instances.as_ref(), masks.as_ref())
     }

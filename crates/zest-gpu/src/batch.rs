@@ -1,9 +1,10 @@
 use crate::{RenderError, error};
+use std::collections::HashMap;
 use zest_core::geometry::{Logical, Point, Rect, ScaleFactor};
-use zest_paint::{GradientDirection, ImageId, Primitive};
+use zest_paint::{DisplayList, GradientDirection, ImageId, Primitive};
 
+mod clip;
 mod gradient;
-pub(crate) use gradient::PaintTable;
 mod plan;
 pub(crate) use plan::{Pass, Plan};
 
@@ -26,6 +27,8 @@ pub(crate) struct Batch {
     pub plan: Plan,
     pub table: Vec<u8>,
     pub clip_bytes: usize,
+    links: clip::ClipLinks,
+    addresses: HashMap<usize, u32>,
 }
 
 pub(crate) fn prepare_into(
@@ -34,7 +37,8 @@ pub(crate) fn prepare_into(
     scale: ScaleFactor,
     [width, height]: [u32; 2],
     max_bytes: u64,
-    mut table: PaintTable<'_>,
+    list: &DisplayList,
+    table_limit: u64,
 ) -> Result<(), RenderError> {
     if width == 0 || height == 0 {
         return Err(error("batch", "nonzero target dimensions are required"));
@@ -49,13 +53,30 @@ pub(crate) fn prepare_into(
                 "instance data exceeds adapter buffer or draw limits",
             )
         })?;
+    if list.rounded_clips().is_empty() && list.gradients().is_empty() {
+        batch.table.clear();
+    } else {
+        batch.links.encode(
+            &mut batch.table,
+            primitives.len(),
+            list.rounded_clips(),
+            scale,
+            table_limit,
+        )?;
+    }
+    batch.clip_bytes = batch.table.len();
+    let mut table = gradient::PaintTable::new(
+        list.gradients(),
+        &mut batch.table,
+        &mut batch.addresses,
+        table_limit,
+    );
     let bytes = &mut batch.bytes;
     bytes.clear();
     bytes
         .try_reserve(len)
         .map_err(|e| error("instance allocation", e))?;
     let mut plan = plan::Planner::new(&mut batch.plan, primitives.len(), [width, height]);
-    let clip_bytes = table.bytes.len();
     let dpi = scale.get();
     let ndc_x = |x| (2.0 * x / f64::from(width) - 1.0) as f32;
     let ndc_y = |y| (1.0 - 2.0 * y / f64::from(height)) as f32;
@@ -330,10 +351,7 @@ pub(crate) fn prepare_into(
             bytes,
         );
     }
-    plan.finish()?;
-    batch.table = table.bytes;
-    batch.clip_bytes = clip_bytes;
-    Ok(())
+    plan.finish()
 }
 
 #[cfg(test)]
@@ -351,7 +369,8 @@ pub(crate) fn prepare(
         scale,
         [width, height],
         max_bytes,
-        PaintTable::default(),
+        &DisplayList::default(),
+        0,
     )?;
     Ok(batch)
 }
@@ -394,6 +413,60 @@ mod tests {
             bounds: Rect::from_xywh(0.0, 0.0, 100.0, 50.0),
             color: [1.0, 0.5, 0.0, 0.5],
         })
+    }
+
+    #[test]
+    fn table_reuses_storage_but_rebuilds_heads_and_stop_addresses() {
+        let fill = zest_paint::Gradient::angled(0., [(0., [1.; 4]), (1., [0.; 4])]);
+        let bounds = Rect::from_xywh(0., 0., 64., 64.);
+        let scene = |count| {
+            DisplayList::build(|p| {
+                p.with_rounded_clip(bounds, 4., |p| {
+                    for _ in 0..count {
+                        p.fill_gradient(bounds, 0., &fill)?;
+                    }
+                    Ok(())
+                })
+            })
+            .unwrap()
+        };
+        let many = scene(12);
+        let few = scene(2);
+        let mut batch = Batch::default();
+        let pack = |batch: &mut Batch, list: &DisplayList, limit| {
+            prepare_into(
+                batch,
+                list.primitives(),
+                ScaleFactor::default(),
+                [64; 2],
+                4096,
+                list,
+                limit,
+            )
+        };
+        pack(&mut batch, &many, 4096).unwrap();
+        let initial = batch.table.clone();
+        let storage = batch.table.as_ptr();
+        let capacity = batch.addresses.capacity();
+        assert!(capacity > 0);
+        assert_eq!(batch.clip_bytes, 12 * 4 + 40);
+        assert_eq!(batch.table.len(), batch.clip_bytes + 44);
+        assert_eq!(batch.plan.draw_calls(), 1);
+        assert!(pack(&mut batch, &few, 48 + 43).is_err());
+        pack(&mut batch, &few, 48 + 44).unwrap();
+        assert_eq!(batch.clip_bytes, 48);
+        assert_eq!(batch.table.len(), 48 + 44);
+        assert_eq!(batch.table.as_chunks::<4>().0[..2], [2u32.to_ne_bytes(); 2]);
+        assert_eq!(batch.addresses.values().copied().next(), Some(12));
+        assert_eq!(batch.table.as_ptr(), storage);
+
+        pack(&mut batch, &DisplayList::default(), 0).unwrap();
+        assert!(batch.table.is_empty());
+        assert_eq!(batch.clip_bytes, 0);
+        pack(&mut batch, &many, 4096).unwrap();
+        assert_eq!(batch.table, initial);
+        assert_eq!(batch.table.as_ptr(), storage);
+        assert_eq!(batch.addresses.capacity(), capacity);
     }
 
     #[test]
@@ -465,7 +538,8 @@ mod tests {
                 ScaleFactor::default(),
                 size,
                 4096,
-                PaintTable::default(),
+                &DisplayList::default(),
+                0,
             )
         };
         pack(&mut batch, &nested, [128; 2]).unwrap();

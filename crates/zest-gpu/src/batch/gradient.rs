@@ -5,14 +5,13 @@ use zest_paint::{Gradient, GradientKind, GradientSpread, GradientStop};
 
 /// All geometry stays in the usual 88-byte instance. Only the variable-length
 /// color ramp goes into the storage buffer shared with the clip chains.
-#[derive(Default)]
-pub(crate) struct PaintTable<'a> {
+pub(super) struct PaintTable<'a> {
     gradients: &'a [Gradient],
-    pub(super) bytes: Vec<u8>,
+    bytes: &'a mut Vec<u8>,
     limit: u64,
     // The borrowed snapshot keeps every stop allocation alive throughout
     // this batch. Only identity matters, even when geometry differs.
-    addresses: HashMap<*const GradientStop, u32>,
+    addresses: &'a mut HashMap<usize, u32>,
     last: Option<Projection>,
 }
 
@@ -20,6 +19,7 @@ pub(crate) struct PaintTable<'a> {
 // Resolve the projection and the address once, even for a single-entry list.
 struct Projection {
     index: usize,
+    address: u32,
     bounds: Rect<Logical>,
     dpi: f64,
     transform: Affine<Logical, Logical>,
@@ -28,12 +28,20 @@ struct Projection {
 }
 
 impl<'a> PaintTable<'a> {
-    pub(crate) fn new(gradients: &'a [Gradient], bytes: Vec<u8>, limit: u64) -> Self {
+    pub(super) fn new(
+        gradients: &'a [Gradient],
+        bytes: &'a mut Vec<u8>,
+        addresses: &'a mut HashMap<usize, u32>,
+        limit: u64,
+    ) -> Self {
+        // Stop identity is valid only while this display list is borrowed.
+        // Retain the allocation but never resolve an address from an older frame.
+        addresses.clear();
         Self {
             gradients,
             bytes,
             limit,
-            addresses: HashMap::new(),
+            addresses,
             last: None,
         }
     }
@@ -64,12 +72,17 @@ impl<'a> PaintTable<'a> {
             GradientSpread::Reflect => 2,
         };
         let stops = gradient.stops();
-        let address = if let Some(&address) = self.addresses.get(&stops.as_ptr()) {
+        let key = stops.as_ptr().addr();
+        let address = if let Some(last) = &self.last
+            && last.index == index
+        {
+            last.address
+        } else if let Some(&address) = self.addresses.get(&key) {
             address
         } else {
             let address = self.append(stops)?;
             if self.gradients.len() > 1 {
-                self.addresses.insert(stops.as_ptr(), address);
+                self.addresses.insert(key, address);
             }
             address
         };
@@ -86,6 +99,7 @@ impl<'a> PaintTable<'a> {
         let geometry = [axes.origin[0], axes.origin[1], axes.u[0], axes.u[1]];
         self.last = Some(Projection {
             index,
+            address,
             bounds,
             dpi,
             transform,
@@ -198,6 +212,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn projecting_one_fill_in_two_boxes_shares_one_stop_record() {
+        let gradients = [Gradient::angled(0., [(0., [1.; 4]), (1., [0.; 4])])];
+        let mut bytes = vec![0; 8];
+        let mut addresses = HashMap::new();
+        let mut table = PaintTable::new(&gradients, &mut bytes, &mut addresses, 8 + 44);
+        let bounds = Rect::from_xywh(0., 0., 16., 16.);
+        let (first, _) = table.encode(0, bounds, 1., Affine::IDENTITY).unwrap();
+        let (second, _) = table.encode(0, bounds, 2., Affine::IDENTITY).unwrap();
+        assert_eq!(first[1], 2.);
+        assert_eq!(first[1], second[1]);
+        assert_eq!(bytes.len(), 52);
+        assert_eq!(addresses.capacity(), 0);
+    }
+
+    #[test]
     fn shared_stops_fit_once_and_addresses_preserve_high_bits() {
         let fill = Gradient::angled(0., [(0., [1., 0.5, 0., 0.5]), (1., [1.; 4])]);
         let mut radial = fill.clone().spread(GradientSpread::Reflect);
@@ -210,7 +239,9 @@ mod tests {
         let gradients = [fill, radial, changed];
         let prefix = (65536 + 7) * 4;
         let limit = prefix + 4 + 2 * 20;
-        let mut table = PaintTable::new(&gradients, vec![0; prefix], limit as u64);
+        let mut bytes = vec![0; prefix];
+        let mut addresses = HashMap::new();
+        let mut table = PaintTable::new(&gradients, &mut bytes, &mut addresses, limit as u64);
         let b = Rect::from_xywh(12., 8., 64., 32.);
         let (params, _) = table.encode(0, b, 1., Affine::IDENTITY).unwrap();
         assert_eq!(params, [1., 7., 0., 0.]);
@@ -238,7 +269,9 @@ mod tests {
             [(0., [1.; 4]), (1., [0.; 4])],
         );
         let gradients = [fill];
-        let mut table = PaintTable::new(&gradients, Vec::new(), 4096);
+        let mut bytes = Vec::new();
+        let mut addresses = HashMap::new();
+        let mut table = PaintTable::new(&gradients, &mut bytes, &mut addresses, 4096);
         assert!(
             table
                 .encode(0, Rect::from_xywh(0., 0., 1., 1.), 1., Affine::IDENTITY)

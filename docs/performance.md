@@ -37,6 +37,12 @@ Prepared render bundles have independent storage and can be replayed in
 any order. Call `Renderer::trim_memory()` under memory pressure or after
 closing a large scene to release the retained space.
 
+Rounded clips and multi-stop gradients share a CPU buffer. Its capacity and
+the hash tables for repeated masks and color stops are reused. Each new
+display list rebuilds its own mask links and stop addresses. Frames without
+these effects upload no table. The `clip_bytes` and `gradient_bytes` counters
+report the two parts of the upload separately.
+
 The GPU still alternates two instance buffers. `FrameStats::uploaded_bytes`
 measures the current payload and `vertex_capacity` reports GPU capacity
 for the active slot. Neither value measures CPU allocation traffic.

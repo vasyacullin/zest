@@ -127,7 +127,7 @@ impl NativeRenderer {
                     self.format,
                     self.samples,
                     &self.image_layout,
-                    table.then(|| &self.clipped.get().unwrap().layout),
+                    table.then(|| &self.clip_pipeline().layout),
                     true,
                 )
             });
@@ -313,7 +313,7 @@ impl NativeRenderer {
             let start = u64::from(marker) * INSTANCE_BYTES as u64 + 48;
             pass.set_vertex_buffer(1, Some(buffer.slice(start..start + 32)));
         } else if masks.is_some() {
-            pass.set_pipeline(&self.clipped.get().unwrap().pipeline);
+            pass.set_pipeline(&self.clip_pipeline().pipeline);
         } else {
             pass.set_pipeline(&self.pipeline);
         }
