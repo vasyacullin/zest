@@ -37,7 +37,10 @@ fn preview_save_and_detect_external_change() {
 
 #[test]
 fn a_save_supersedes_pending_reads_and_an_immediate_external_revert_is_seen() {
-    use std::{sync::mpsc, time::Duration};
+    use std::{
+        sync::mpsc,
+        time::{Duration, Instant},
+    };
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("theme.json");
     let original = Theme::light().to_json().unwrap();
@@ -58,8 +61,23 @@ fn a_save_supersedes_pending_reads_and_an_immediate_external_revert_is_seen() {
     assert_eq!(editor.draft, Theme::dark());
     assert!(!editor.is_dirty());
     std::fs::write(&path, original).unwrap();
-    rx.recv_timeout(Duration::from_secs(8)).unwrap();
-    assert!(editor.poll());
+    // An in-place writer can wake us twice, first on truncate, then on
+    // completion. Reset the coalescing signal before polling in the frame
+    // so a concurrent completion always reaches this frame or the next.
+    let deadline = Instant::now() + Duration::from_secs(8);
+    loop {
+        rx.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .unwrap();
+        let mut changed = false;
+        ctx.frame(Size::new(100., 100.), |_| changed = editor.poll())
+            .unwrap();
+        if changed {
+            break;
+        }
+        assert!(editor.error().is_some());
+        assert_eq!(editor.draft, Theme::dark());
+        assert!(!editor.is_dirty());
+    }
     assert_eq!(editor.draft, Theme::light());
     assert!(!editor.is_dirty());
     assert!(editor.error().is_none());
@@ -114,19 +132,44 @@ fn new_file_never_overwrites_a_theme_and_bad_reload_preserves_the_draft() {
     assert_eq!(editor.draft, Theme::light());
 }
 
+fn wait_for(editor: &mut ThemeEditor, ready: impl Fn(&ThemeEditor) -> bool) {
+    let start = std::time::Instant::now();
+    loop {
+        editor.poll();
+        if ready(editor) {
+            return;
+        }
+        assert!(start.elapsed().as_secs() < 8, "theme watcher timed out");
+        std::thread::sleep(std::time::Duration::from_millis(15));
+    }
+}
+
+#[test]
+fn a_partial_external_write_preserves_the_saved_theme_and_recovers() {
+    use std::io::Write;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("partial.json");
+    let ctx = Context::new();
+    let mut editor = ThemeEditor::new(Theme::dark());
+    editor.save_as(&path, ctx.repaint_signal()).unwrap();
+
+    // Force a read between truncation and the first byte of JSON.
+    let mut writer = std::fs::File::create(&path).unwrap();
+    wait_for(&mut editor, |e| e.error().is_some());
+    assert_eq!(editor.draft, Theme::dark());
+    assert!(!editor.is_dirty());
+
+    writer
+        .write_all(Theme::light().to_json().unwrap().as_bytes())
+        .unwrap();
+    drop(writer);
+    wait_for(&mut editor, |e| e.draft == Theme::light());
+    assert!(editor.error().is_none());
+    assert!(!editor.is_dirty());
+}
+
 #[test]
 fn watcher_applies_clean_changes_and_protects_dirty_edits() {
-    fn wait_for(editor: &mut ThemeEditor, ready: impl Fn(&ThemeEditor) -> bool) {
-        let start = std::time::Instant::now();
-        loop {
-            editor.poll();
-            if ready(editor) {
-                return;
-            }
-            assert!(start.elapsed().as_secs() < 8, "theme watcher timed out");
-            std::thread::sleep(std::time::Duration::from_millis(15));
-        }
-    }
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("watch.json");
     let ctx = Context::new();

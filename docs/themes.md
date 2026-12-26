@@ -115,8 +115,9 @@ fallback fonts.
 For one read use `Theme::read_json(path)`. For a live file keep a
 `ThemeWatcher` alongside the context. Only the watcher starts a worker.
 It reads at startup and every 350 ms. A change in file contents or read error
-wakes the view. Call `poll` at a frame boundary to publish the most recent
-result. This example works with any host.
+wakes the view. Call `poll` inside the frame callback. The host has then
+cleared the previous wakeup, so newer changes can request another frame.
+A changed theme takes effect on the next frame.
 
 ```no_run
 use zest::prelude::*;
@@ -124,10 +125,10 @@ use zest::prelude::*;
 let mut ctx = Context::new();
 let mut source = ThemeWatcher::watch("theme.json", ctx.theme, ctx.repaint_signal())?;
 # fn render(ctx: &mut Context, source: &mut ThemeWatcher) -> Result<(), UiError> {
-if source.poll() {
-    ctx.theme = source.theme();
-}
 ctx.frame(Size::new(640.0, 480.0), |ui| {
+    if source.poll() {
+        ui.set_theme(source.theme());
+    }
     if let Some(message) = source.error() {
         ui.caption(message);
     }
@@ -168,6 +169,13 @@ updates automatically. If both versions change, the editor keeps the local
 draft and reports the conflict. Choose **Reload** to discard local edits or
 **Save as** in Studio to keep a separate copy. Failed reads preserve the draft.
 Only an explicit save writes to disk.
+
+A writer that truncates a file before writing JSON can trigger two wakeups.
+The first may report an incomplete file. Call `editor.poll()` inside each
+frame, as `editor.show(ui)` does. The return value indicates a change to
+the accepted theme. Check `editor.error()` for read errors even when
+`poll()` returns false. If the draft is clean, the next valid update
+clears the error.
 
 The editor coordinates saves and reloads with its own background reader.
 Polling a frame only collects a completed update. A successful save records

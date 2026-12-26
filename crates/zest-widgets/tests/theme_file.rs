@@ -63,36 +63,36 @@ fn background_reload_preserves_last_valid_values_and_recovers_from_deletion() {
     ctx.set_repaint_callback(move || {
         let _ = tx.send(());
     });
-    let path = std::env::temp_dir().join(format!(
-        "zest-theme-{}-{}.json",
-        std::process::id(),
-        std::time::UNIX_EPOCH.elapsed().unwrap().as_nanos()
-    ));
-    fs::File::create_new(&path).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("theme.json");
     fs::write(&path, Theme::dark().to_json().unwrap()).unwrap();
     let mut watch =
         ThemeWatcher::watch(path.clone(), Theme::light(), ctx.repaint_signal()).unwrap();
     let mut receive = |watch: &mut ThemeWatcher| {
         rx.recv_timeout(Duration::from_secs(8)).unwrap();
-        assert!(watch.poll());
-        assert!(!watch.poll());
-        ctx.frame(Size::new(200., 160.), |_| {}).unwrap();
+        ctx.frame(Size::new(200., 160.), |_| {
+            assert!(watch.poll());
+            assert!(!watch.poll());
+        })
+        .unwrap();
     };
     receive(&mut watch);
     assert_eq!(watch.theme(), Theme::dark());
     assert!(watch.error().is_none());
-    fs::write(&path, "invalid").unwrap();
+    // Each step publishes just one observable state. The editor tests
+    // exercise writes whose truncated and complete states are both visible.
+    fs::write(&path, "").unwrap();
     receive(&mut watch);
     assert_eq!(watch.theme(), Theme::dark());
-    assert!(watch.error().is_some());
+    let parse_error = watch.error().unwrap().to_owned();
     fs::remove_file(&path).unwrap();
     receive(&mut watch);
-    assert!(watch.error().is_some());
+    assert_ne!(watch.error().unwrap(), parse_error);
     assert_eq!(watch.theme(), Theme::dark());
-    fs::write(&path, Theme::high_contrast().to_json().unwrap()).unwrap();
+    let replacement = dir.path().join("ready.json");
+    fs::write(&replacement, Theme::high_contrast().to_json().unwrap()).unwrap();
+    fs::rename(replacement, &path).unwrap();
     receive(&mut watch);
     assert_eq!(watch.theme(), Theme::high_contrast());
     assert!(watch.error().is_none());
-    drop(watch);
-    fs::remove_file(path).unwrap();
 }
