@@ -6,7 +6,9 @@ use super::{SemanticSnapshot, WidgetId};
 /// Read old/new node data from their respective snapshots to publish updates.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SemanticChanges {
+    /// Paths present only in the new snapshot, in new declaration order.
     pub added: Vec<WidgetId>,
+    /// Paths present only in the previous snapshot, in previous declaration order.
     pub removed: Vec<WidgetId>,
     /// Retained instances with different role, metadata, parent/children or state.
     pub changed: Vec<WidgetId>,
@@ -15,11 +17,13 @@ pub struct SemanticChanges {
     pub replaced: Vec<WidgetId>,
     /// The full node sequence differs, including additions/removals.
     pub order_changed: bool,
+    /// Whether the ordered sequence of root paths changed.
     pub roots_changed: bool,
     /// Innermost modal root path or its instance changed, including an empty scope.
     pub modal_changed: bool,
 }
 impl SemanticChanges {
+    /// Whether all node lists are empty and order, roots and modal scope are unchanged.
     pub fn is_empty(&self) -> bool {
         self.added.is_empty()
             && self.removed.is_empty()

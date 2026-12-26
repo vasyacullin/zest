@@ -26,6 +26,7 @@ impl fmt::Debug for SemanticTarget {
     }
 }
 impl SemanticTarget {
+    /// Borrow the captured widget path. Use [Self::is_live] to check its generation.
     pub fn id(&self) -> &WidgetId {
         &self.id
     }
@@ -33,6 +34,8 @@ impl SemanticTarget {
     pub fn is_live(&self, scene: &Scene) -> bool {
         self.world == scene.world.id() && scene.entities.get(&self.id) == Some(&self.entity)
     }
+    /// Check that the original instance is live, enabled and inside the current
+    /// modal scope. This check is independent of layout visibility.
     pub fn input_allowed(&self, scene: &Scene) -> bool {
         self.is_live(scene) && scene.input_allowed(&self.id)
     }
