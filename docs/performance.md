@@ -71,6 +71,14 @@ The forward pass clamps offsets and projects geometry. Scrolling, changing
 corner radii or moving a transform only needs the forward pass. A transformed
 clip affects painting and hit tests while scroll ranges stay in layout space.
 
+The tree keeps the current snapshot and at most one spare. This lets the
+host retain the previous frame during projection. Boxes, hierarchy links,
+scrollports and rounded clip chains can all reuse their storage. A saved
+snapshot or separate mask handle remains immutable. Keeping more frames,
+growing the tree or changing mask depths can require fresh allocations.
+Use `LayoutTree::trim_memory()` or `Context::trim_memory()` under memory
+pressure to release spare storage without invalidating the current layout.
+
 ## Keyboard focus
 
 Run `cargo bench -p zest-layout --bench focus --locked` for 250 alternating
@@ -158,7 +166,9 @@ memory. Timing benchmarks run separately with the normal allocator.
 The first case checks zero heap allocations for a warmed low-level scene
 of 256 borrowed buttons. The same bound applies to marking, checking and
 acknowledging one dirty widget on a stable tree and to recording 10,000
-quads again. The other cases measure whole CPU frames while
+quads again. The scroll case checks zero allocations for sync and projection
+of 256 rows with nested rounded clips and the previous snapshot alive.
+The other cases measure whole CPU frames while
 holding the previous frame alive. They use 256 labels, buttons or panels,
 or a clipped column of 256 buttons in a 530-pixel viewport. They check
 that repeated frames reuse layout and text. Use `-- --smoke` to reduce

@@ -23,6 +23,7 @@
 mod diff;
 mod hierarchy;
 mod hit_test;
+mod projection;
 mod reveal;
 mod scroll;
 mod scroll_chain;
@@ -341,7 +342,7 @@ pub struct LayoutTree {
     structure: Option<StructureRevision>,
     changes: Vec<(usize, Style, NodeContent)>,
     viewport: Option<Size<Logical>>,
-    snapshot: Option<LayoutSnapshot>,
+    snapshots: projection::Snapshots,
 }
 impl Default for LayoutTree {
     fn default() -> Self {
@@ -361,7 +362,7 @@ impl Default for LayoutTree {
             structure: None,
             changes: Vec::new(),
             viewport: None,
-            snapshot: None,
+            snapshots: projection::Snapshots::default(),
         }
     }
 }
@@ -374,7 +375,19 @@ impl LayoutTree {
     }
     /// Latest snapshot, or None after a successful sync changes layout inputs.
     pub fn snapshot(&self) -> Option<&LayoutSnapshot> {
-        self.snapshot.as_ref()
+        self.snapshots.current()
+    }
+
+    /// Drop spare snapshot storage and release excess capacity on memory
+    /// pressure. The current snapshot, retained styles and measurement caches
+    /// remain valid. Previously returned snapshots keep their own storage.
+    pub fn trim_memory(&mut self) {
+        self.snapshots.trim_memory();
+        self.entries.shrink_to_fit();
+        self.roots.shrink_to_fit();
+        self.order.shrink_to_fit();
+        self.changes.shrink_to_fit();
+        self.scroll_ranges.shrink_to_fit();
     }
     /// Projects the whole scene. Styles (including intrinsic leaf sizes) are
     /// supplied by the caller; hover/focus/labels alone do not dirty layout.
@@ -426,7 +439,7 @@ impl LayoutTree {
             }
             let mut stats = SyncStats::default();
             if !changes.is_empty() {
-                self.snapshot = None;
+                self.snapshots.invalidate();
                 for (index, style, content) in changes.drain(..) {
                     let id = &self.order[index];
                     let entry = self
@@ -560,7 +573,7 @@ impl LayoutTree {
             self.order = declarations.into_iter().map(|d| d.id).collect();
             self.index = Arc::new(index);
             self.scroll_ranges.clear();
-            self.snapshot = None;
+            self.snapshots.invalidate();
         }
         self.structure = Some(revision);
         Ok(stats)
@@ -574,7 +587,7 @@ impl LayoutTree {
         if !style::valid_size(viewport) {
             return Err(LayoutError::InvalidViewport);
         }
-        if let Some(snapshot) = &self.snapshot
+        if let Some(snapshot) = self.snapshot()
             && self.viewport == Some(viewport)
         {
             return Ok(ComputedLayout {
@@ -582,7 +595,7 @@ impl LayoutTree {
                 stats: ComputeStats::default(),
             });
         }
-        self.snapshot = None;
+        self.snapshots.invalidate();
         if self.viewport != Some(viewport) {
             let style = Style {
                 width: Length::Px(viewport.width as f32),
@@ -682,117 +695,7 @@ impl LayoutTree {
                 .map_err(|error| LayoutError::Engine(error.to_string()))?;
             return Err(error);
         }
-        let mut boxes: Vec<LayoutBox> = Vec::with_capacity(self.order.len());
-        let mut hierarchy = hierarchy::Hierarchy::with_capacity(self.order.len());
-        let viewport_clip = Rect::from_xywh(0.0, 0.0, viewport.width, viewport.height);
-        let no_masks: Arc<[RoundedClip]> = Arc::from([]);
-        for (id, &max_offset) in self.order.iter().zip(&self.scroll_ranges) {
-            let entry = &self.entries[id];
-            let layout = self
-                .tree
-                .layout(entry.node)
-                .map_err(|error| LayoutError::Engine(error.to_string()))?;
-            let parent = entry.parent;
-            let (x, y, layout_x, layout_y) = parent
-                .map(|i| {
-                    let parent = &boxes[i];
-                    (
-                        parent.bounds.origin.x - parent.scroll.offset.x,
-                        parent.bounds.origin.y - parent.scroll.offset.y,
-                        parent.layout_bounds.origin.x,
-                        parent.layout_bounds.origin.y,
-                    )
-                })
-                .unwrap_or((0.0, 0.0, 0.0, 0.0));
-            let bounds = Rect::from_xywh(
-                x + f64::from(layout.location.x),
-                y + f64::from(layout.location.y),
-                f64::from(layout.size.width),
-                f64::from(layout.size.height),
-            );
-            if ![
-                bounds.origin.x,
-                bounds.origin.y,
-                bounds.size.width,
-                bounds.size.height,
-            ]
-            .into_iter()
-            .all(f64::is_finite)
-                || bounds.size.width < 0.0
-                || bounds.size.height < 0.0
-            {
-                self.tree
-                    .mark_dirty(self.root)
-                    .expect("owned viewport node");
-                return Err(LayoutError::InvalidGeometry(id.clone()));
-            }
-            let clip = parent.map_or(viewport_clip, |i| {
-                let node = &boxes[i];
-                if hierarchy.clips_children(i) {
-                    node.clip
-                        .intersection(&node.transformed_bounds())
-                        .unwrap_or(Rect::from_xywh(0.0, 0.0, 0.0, 0.0))
-                } else {
-                    node.clip
-                }
-            });
-            let inherited = parent.map_or(Affine::IDENTITY, |i| boxes[i].transform);
-            let transform = if entry.style.transform == Affine::IDENTITY {
-                inherited
-            } else {
-                let x = bounds.origin.x + bounds.size.width * 0.5;
-                let y = bounds.origin.y + bounds.size.height * 0.5;
-                Affine::translation(-x, -y)
-                    .then(entry.style.transform)
-                    .then(Affine::translation(x, y))
-                    .then(inherited)
-            };
-            if transform != Affine::IDENTITY && transform.inverse().is_none() {
-                return Err(LayoutError::InvalidGeometry(id.clone()));
-            }
-            let inherited = parent.map_or(&no_masks, |i| &boxes[i].rounded_clips);
-            let rounds_children = entry.style.clip_children
-                && (entry.style.clip_radius > 0.0 || transform != Affine::IDENTITY)
-                && !bounds.is_empty();
-            let rounded_clips = if rounds_children {
-                let mut masks = Vec::with_capacity(inherited.len() + 1);
-                masks.extend_from_slice(inherited);
-                masks
-                    .push(RoundedClip::new(bounds, entry.style.clip_radius).transformed(transform));
-                masks.into()
-            } else {
-                Arc::clone(inherited)
-            };
-            hierarchy.push(
-                parent,
-                entry.style.clip_children,
-                bounds,
-                viewport_clip,
-                &boxes,
-            );
-            boxes.push(LayoutBox {
-                transform,
-                id: id.clone(),
-                bounds,
-                layout_bounds: Rect::from_xywh(
-                    layout_x + f64::from(layout.location.x),
-                    layout_y + f64::from(layout.location.y),
-                    bounds.size.width,
-                    bounds.size.height,
-                ),
-                scroll: ScrollMetrics::clamped(entry.style.scroll_offset, max_offset),
-                clip,
-                rounded_clips,
-                rounds_children,
-            });
-        }
-        let snapshot = LayoutSnapshot(Arc::new(SnapshotData {
-            viewport,
-            boxes,
-            index: Arc::clone(&self.index),
-            hierarchy,
-        }));
-        self.snapshot = Some(snapshot.clone());
+        let snapshot = self.project(viewport)?;
         Ok(ComputedLayout {
             snapshot,
             stats: ComputeStats {

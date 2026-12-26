@@ -243,6 +243,7 @@ impl Context {
     pub fn trim_memory(&mut self) {
         self.buffers = None;
         self.scene.trim_memory();
+        self.layout.trim_memory();
         self.cache.trim_memory();
         self.paragraphs.shrink_to_fit();
         for text in self.paragraphs.values_mut() {

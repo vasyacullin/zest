@@ -36,18 +36,22 @@ impl ScrollPort {
 }
 
 /// Preorder parent links and the reachable scrollports of one snapshot.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub(super) struct Hierarchy {
     links: Vec<Links>,
     ports: Vec<ScrollPort>,
 }
 
 impl Hierarchy {
-    pub(super) fn with_capacity(nodes: usize) -> Self {
-        Self {
-            links: Vec::with_capacity(nodes),
-            ports: Vec::new(),
-        }
+    pub(super) fn reset(&mut self, nodes: usize) {
+        self.links.clear();
+        self.links.reserve(nodes);
+        self.ports.clear();
+    }
+
+    pub(super) fn trim_memory(&mut self) {
+        self.links.shrink_to_fit();
+        self.ports.shrink_to_fit();
     }
 
     #[cfg(test)]

@@ -69,7 +69,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     assert!(changes.order_changed && !changes.viewport_changed);
     assert_eq!(changes.changed, [second.clone(), first.clone()]);
     assert!(changes.added.is_empty() && changes.removed.is_empty());
-    scene.take_paint_invalidation();
+    // Memory pressure can drop spare projection data even while the host
+    // holds earlier frames for hit tests and damage tracking.
+    tree.trim_memory();
+    assert!(
+        tree.compute(viewport)?
+            .snapshot
+            .same_snapshot(&reordered.snapshot)
+    );
+    scene.clear_paint_invalidation();
     for id in &changes.changed {
         scene.invalidate_paint(id);
     }

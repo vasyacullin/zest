@@ -62,6 +62,54 @@ fn declarations(keys: &[String], samples: usize) -> Result<(), zest_core::Reconc
     Ok(())
 }
 
+fn projection(keys: &[String], samples: usize) -> Result<(), Box<dyn std::error::Error>> {
+    use zest_core::geometry::{Point, Size};
+    use zest_layout::{LayoutTree, Length, Style};
+    let mut scene = Scene::default();
+    scene.update(|ui| {
+        ui.container_ref("list", |ui| {
+            for key in keys {
+                ui.button_ref(key, "Row");
+            }
+        });
+    })?;
+    let root = &scene.roots()[0];
+    let mut tree = LayoutTree::default();
+    let mut previous = None;
+    let mut pass = |step: usize| -> Result<(), zest_layout::LayoutError> {
+        let offset = (step % 101) as f64 * 1.25;
+        tree.sync(&scene, |id| {
+            let list = id == root;
+            Style {
+                width: Length::Px(240.),
+                height: Length::Px(if list { 120. } else { 24. }),
+                shrink: 0.,
+                clip_children: true,
+                clip_radius: if list { 10. } else { 3. },
+                scroll_offset: Point::new(0., if list { offset } else { 0. }),
+                ..Style::default()
+            }
+        })?;
+        let frame = tree.compute(Size::new(300., 200.))?;
+        assert_eq!(frame.snapshot.boxes()[1].bounds.origin.y, -offset);
+        assert_eq!(frame.snapshot.boxes()[1].rounded_clips.len(), 2);
+        assert_eq!(frame.stats.performed, step == 0);
+        black_box(previous.replace(frame.snapshot));
+        Ok(())
+    };
+    for i in 0..8 {
+        pass(i)?;
+    }
+    let region = Region::new(ALLOCATOR);
+    for i in 8..8 + samples {
+        pass(i)?;
+    }
+    let total = region.change();
+    report("Scroll with rounded clips", total, samples);
+    assert_eq!((total.allocations, total.reallocations), (0, 0));
+    Ok(())
+}
+
 fn commands(samples: usize) -> Result<(), zest_paint::PaintError> {
     use zest_paint::{DisplayList, Painter, Quad};
     let draw = |p: &mut Painter<'_>| {
@@ -145,6 +193,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("Mean per pass, {} controls, {samples} samples", keys.len());
     declarations(&keys, samples)?;
     commands(samples)?;
+    projection(&keys, samples)?;
     for case in [
         Case::Labels,
         Case::Buttons,
