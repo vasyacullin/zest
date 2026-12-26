@@ -70,6 +70,69 @@ mod tests {
         }));
         (snapshot, a, b)
     }
+
+    fn detached_box() -> LayoutBox {
+        let bounds = Rect::from_xywh(0.0, 0.0, 20.0, 20.0);
+        let (frame, _, _) = snapshot([bounds; 2], bounds.size);
+        frame.boxes()[0].clone()
+    }
+
+    #[test]
+    fn detached_box_rejects_singular_or_nonfinite_transforms() {
+        let mut node = detached_box();
+        for transform in [
+            Affine::scale(0.0, 1.0),
+            Affine::new([1.0, 1.0, 2.0, 2.0, 0.0, 0.0]),
+            Affine::translation(f64::NAN, 0.0),
+            Affine::scale(f64::INFINITY, 1.0),
+            Affine::scale(f64::MAX, f64::MAX),
+        ] {
+            node.transform = transform;
+            assert!(node.local_clip().is_empty());
+            assert_eq!(node.local_visible_bounds(), None);
+            assert_eq!(node.visible_bounds(), None);
+            assert!(!node.contains(Point::new(5.0, 5.0)));
+        }
+    }
+
+    #[test]
+    fn detached_box_cannot_hit_when_a_diagonal_collapses_to_a_line() {
+        let mut node = detached_box();
+        node.transform = Affine::new([1.0, 1.0, 2.0, 2.0, 0.0, 0.0]);
+        let point = Point::new(5.0, 5.0);
+        assert!(node.transformed_bounds().contains(point));
+        assert!(!node.contains(point));
+    }
+
+    #[test]
+    fn detached_box_tolerates_an_absent_child_mask() {
+        let mut node = detached_box();
+        node.rounds_children = true;
+        assert!(node.ancestor_clips().is_empty());
+        let parent = RoundedClip::new(node.bounds, 5.0);
+        node.rounded_clips = Arc::from([parent, RoundedClip::new(node.bounds, 2.0)]);
+        assert_eq!(node.ancestor_clips(), &[parent]);
+        node.rounds_children = false;
+        assert_eq!(node.ancestor_clips(), &*node.rounded_clips);
+    }
+
+    #[test]
+    fn detached_box_maps_hits_and_clips_through_a_reflection() {
+        let mut node = detached_box();
+        node.transform = Affine::scale(-1.0, 1.0).then(Affine::translation(25.0, 0.0));
+        assert_eq!(node.local_clip(), Rect::from_xywh(5.0, 0.0, 20.0, 20.0));
+        let visible = Rect::from_xywh(5.0, 0.0, 15.0, 20.0);
+        assert_eq!(node.visible_bounds(), Some(visible));
+        assert_eq!(node.local_visible_bounds(), Some(visible));
+        assert_eq!(
+            node.local_point(Point::new(8.0, 4.0)),
+            Point::new(17.0, 4.0)
+        );
+        assert!(!node.contains(Point::new(5.0, 4.0)));
+        assert!(node.contains(Point::new(5.5, 4.0)));
+        assert!(!node.contains(Point::new(20.0, 4.0)));
+    }
+
     #[test]
     fn reverse_paint_order_and_interactivity_filter_choose_one_topmost_box() {
         let (frame, a, b) = snapshot(

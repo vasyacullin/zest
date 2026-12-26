@@ -133,20 +133,25 @@ pub struct LayoutBox {
 }
 impl LayoutBox {
     /// Conservative screen-space extent for accessibility, picking and damage.
+    /// A manually supplied transform without a finite inverse has no visible area.
     pub fn visible_bounds(&self) -> Option<Rect<Logical>> {
+        if self.transform != Affine::IDENTITY {
+            self.transform.inverse()?;
+        }
         self.transformed_bounds().intersection(&self.clip)
     }
 
     /// Conservative local-space culling rectangle. The painter also applies
     /// the exact screen-space masks after transforming the geometry.
+    /// An invalid transform yields an empty clip.
     pub fn local_clip(&self) -> Rect<Logical> {
         if self.transform == Affine::IDENTITY {
             return self.clip;
         }
-        self.transform
-            .inverse()
-            .expect("validated transform")
-            .map_rect(self.clip)
+        self.transform.inverse().map_or_else(
+            || Rect::from_xywh(0.0, 0.0, 0.0, 0.0),
+            |inverse| inverse.map_rect(self.clip),
+        )
     }
 
     pub fn local_visible_bounds(&self) -> Option<Rect<Logical>> {
@@ -155,20 +160,39 @@ impl LayoutBox {
 
     /// Effective masks for painting the node's own background and border.
     pub fn ancestor_clips(&self) -> &[RoundedClip] {
-        &self.rounded_clips[..self.rounded_clips.len() - usize::from(self.rounds_children)]
+        if self.rounds_children
+            && let Some((_, ancestors)) = self.rounded_clips.split_last()
+        {
+            ancestors
+        } else {
+            &self.rounded_clips
+        }
     }
 
+    /// Test a window position against the transformed bounds and all clip masks.
+    /// A transform without a finite inverse cannot receive input.
     pub fn contains(&self, point: Point<Logical>) -> bool {
         self.clip.contains(point)
-            && self.bounds.contains(self.local_point(point))
+            && self
+                .try_local_point(point)
+                .is_some_and(|p| self.bounds.contains(p))
             && self.rounded_clips.iter().all(|mask| mask.contains(point))
     }
+
+    /// Map a window point into the coordinate space of [Self::bounds].
+    /// If a manually modified box has no inverse, return the supplied point
+    /// unchanged. Use [Self::contains] to decide whether to deliver input.
     pub fn local_point(&self, point: Point<Logical>) -> Point<Logical> {
-        if self.transform == Affine::IDENTITY {
-            return point;
-        }
-        self.transform.inverse().map_or(point, |m| m.map(point))
+        self.try_local_point(point).unwrap_or(point)
     }
+
+    fn try_local_point(&self, point: Point<Logical>) -> Option<Point<Logical>> {
+        if self.transform == Affine::IDENTITY {
+            return Some(point);
+        }
+        Some(self.transform.inverse()?.map(point))
+    }
+
     pub fn transformed_bounds(&self) -> Rect<Logical> {
         if self.transform == Affine::IDENTITY {
             return self.bounds;
