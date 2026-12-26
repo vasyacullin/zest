@@ -43,6 +43,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     assert_eq!(buffer.text(), "本語 e\u{301} 🇯🇵 שלום");
     buffer.undo()?;
     assert_eq!(buffer.text(), committed);
+    let previous = buffer.selection();
+    let incoming = "Local · 東京";
+    let native = Selection::new(incoming.len(), "Local · ".len());
+    buffer.replace_all(incoming, native)?;
+    assert_eq!(buffer.selected_text(), "東京");
+    buffer.undo()?;
+    assert_eq!(buffer.selection(), previous);
+    buffer.redo()?;
+    assert_eq!(buffer.selection(), native);
     println!("History: {:?}", buffer.history_stats());
     println!(
         "Text model smoke passed: graphemes, Unicode word motion/deletion, directional selection, IME commit/cancel and undo/redo."

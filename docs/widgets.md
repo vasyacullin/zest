@@ -325,6 +325,8 @@ cross axis. A column stretches them. Use `.grow()` for leftover space,
 axes. Wheel movement left over at an inner edge reaches the parent. In a
 desktop window Shift+wheel moves horizontally.
 
+Use `Label::new(title).single_line()` to flatten hard line breaks to spaces,
+or `.no_wrap()` to keep explicit breaks and disable soft wrapping.
 Use `Label::new(title).ellipsize()` for a shrinking, single-line label.
 The shaped text fits its assigned width without splitting a grapheme cluster.
 The full name stays in the semantic tree. `response.truncated()` reports the
@@ -623,6 +625,22 @@ replacement. An insertion exceeding the limit is rejected in full. The
 shaper accepts at most 64 KiB of UTF-8 per paragraph, including initial text.
 Selection-only edits reuse existing bitmaps. Large reflowed paragraphs retain
 their full geometry and rasterize just the visible tiles.
+
+Single-line labels and committed single-line input turn CRLF, CR, LF,
+vertical tab, form feed, next line (U+0085), line separator (U+2028) and
+paragraph separator (U+2029) into one space per break. Multiline editors
+normalize CRLF and CR to LF and preserve the remaining characters. Byte
+limits apply to this result. Initial application text stays unchanged, and
+IME preedit keeps its original offsets until commit.
+
+`Context::native_edit` accepts a replacement and a directional selection in
+UTF-8 bytes. For UIKit, Android and web fields use `native_edit_utf16` with
+UTF-16 offsets. The editor maps both endpoints through line normalization
+and rejects the complete edit if a new endpoint would split a grapheme.
+For a direct buffer update, `TextBuffer::replace_all(text, selection)` uses
+the supplied text verbatim. Undo and redo restore the corresponding selection.
+Run `cargo run --example reply_editor --features desktop` to load a template,
+type over a selected name and copy the edited subject and message.
 
 The widget defaults include Noto Sans and Noto Sans Arabic. To choose other
 fonts, use `Context::with_fonts(&[font_bytes, fallback_bytes])` with trusted

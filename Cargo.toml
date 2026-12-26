@@ -93,3 +93,8 @@ workspace = true
 name = "dashboard"
 required-features = ["desktop", "extras"]
 test = true
+
+[[example]]
+name = "reply_editor"
+required-features = ["desktop"]
+test = true

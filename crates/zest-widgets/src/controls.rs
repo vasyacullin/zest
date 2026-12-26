@@ -1,4 +1,9 @@
-use crate::{input::Action, text::Run, ui::Visual, *};
+use crate::{
+    input::Action,
+    text::{Run, lines},
+    ui::Visual,
+    *,
+};
 use std::ops::RangeInclusive;
 use zest_core::semantics::{
     SemanticProperties, SemanticRange, SemanticRole as Role, SemanticValue as Value,
@@ -18,6 +23,7 @@ fn control(height: f32, horizontal: f32) -> Style {
     }
 }
 
+/// A text label that wraps to the assigned width by default.
 #[derive(Clone, Debug)]
 #[must_use]
 pub struct Label {
@@ -32,6 +38,7 @@ pub struct Label {
     align: Align,
 }
 impl Label {
+    /// Display a UTF-8 string using the theme's body font and text color.
     pub fn new(text: impl Into<String>) -> Self {
         Self {
             text: text.into(),
@@ -51,20 +58,25 @@ impl Label {
         self.name = Some(name.into());
         self
     }
+    /// Override the size and weight of the label's font.
     pub fn font(mut self, font: Font) -> Self {
         self.font = Some(font);
         self
     }
+    /// Override the text color.
     pub fn color(mut self, color: Color) -> Self {
         self.color = Some(color);
         self
     }
+    /// Use heading semantics and the theme's heading style.
     pub fn heading(mut self) -> Self {
         self.heading = true;
         self
     }
+    /// Replace hard line breaks with spaces and disable soft wrapping.
+    /// CRLF becomes a single space. Use [Self::no_wrap] to retain breaks.
     pub fn single_line(mut self) -> Self {
-        self.text = self.text.replace("\r\n", " ").replace(['\r', '\n'], " ");
+        self.text = lines::single_line(self.text);
         self.no_wrap()
     }
     /// Fit a single line to the assigned width, replacing the hidden suffix
@@ -79,10 +91,12 @@ impl Label {
         self.wrap = false;
         self
     }
+    /// Share available space with other growing siblings.
     pub fn grow(mut self) -> Self {
         self.grow = true;
         self
     }
+    /// Align the text horizontally inside the label.
     pub fn align(mut self, align: Align) -> Self {
         self.align = align;
         self
@@ -96,14 +110,8 @@ impl Widget for Label {
             (Role::Label, ui.theme.body)
         };
         let response = ui.interact(role, self.name.as_deref().unwrap_or(&self.text));
-        let string = if self.ellipsis
-            && self
-                .text
-                .contains(['\n', '\r', '\u{85}', '\u{2028}', '\u{2029}'])
-        {
-            self.text
-                .replace("\r\n", " ")
-                .replace(['\n', '\r', '\u{85}', '\u{2028}', '\u{2029}'], " ")
+        let string = if self.ellipsis {
+            lines::single_line(self.text)
         } else {
             self.text
         };

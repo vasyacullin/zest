@@ -1,6 +1,6 @@
 use crate::{
     input::Action,
-    text::{Positioned, Run},
+    text::{Positioned, Run, lines},
     ui::Visual,
     *,
 };
@@ -27,6 +27,8 @@ pub struct TextEdit<'a> {
     byte_limit: usize,
 }
 impl<'a> TextEdit<'a> {
+    /// Edit a buffer on one line. Committed line breaks become spaces.
+    /// Application-supplied text and in-progress IME offsets are preserved.
     pub fn new(buffer: &'a mut TextBuffer) -> Self {
         Self {
             buffer,
@@ -39,31 +41,39 @@ impl<'a> TextEdit<'a> {
             byte_limit: MAX_TEXT_BYTES,
         }
     }
+    /// Set the accessible name, independent of the current value.
     pub fn named(mut self, name: impl Into<String>) -> Self {
         self.name = name.into();
         self
     }
+    /// Display a hint while the field is empty.
     pub fn placeholder(mut self, placeholder: impl Into<String>) -> Self {
         self.placeholder = placeholder.into();
         self
     }
+    /// Enable wrapping, internal vertical scrolling and newline insertion.
+    /// The height is in logical pixels.
     pub fn multiline(mut self, height: f32) -> Self {
         self.height = Some(height);
         self
     }
+    /// Set the field width in logical pixels.
     pub fn width(mut self, width: f32) -> Self {
         self.width = Some(width);
         self
     }
+    /// Share available space with other growing siblings.
     pub fn grow(mut self) -> Self {
         self.grow = true;
         self
     }
+    /// Set the stable identifier used by semantic test queries.
     pub fn test_id(mut self, id: impl Into<String>) -> Self {
         self.test_id = Some(id.into());
         self
     }
-    /// Limit UTF-8 bytes after replacement, up to the shaping budget (64 KiB).
+    /// Limit UTF-8 bytes after line normalization and selection replacement,
+    /// up to the shaping budget (64 KiB).
     /// A paste or IME commit is accepted in full or rejected as a unit.
     /// Existing application text is never truncated. Check [Response::input_rejected].
     pub fn byte_limit(mut self, bytes: usize) -> Self {
@@ -269,7 +279,7 @@ fn edit_key(
 
 impl EditorVisual {
     fn accepts(&self, buffer: &TextBuffer, action: &Action, limit: usize) -> bool {
-        let retained = if matches!(action, Action::ReplaceAll(_)) {
+        let retained = if matches!(action, Action::ReplaceAll(..)) {
             0
         } else {
             buffer.text().len() - buffer.selection().range().len()
@@ -279,11 +289,8 @@ impl EditorVisual {
             Action::SelectText(expected, _) => {
                 buffer.preedit().is_none() && buffer.text() == expected
             }
-            Action::Text(s) | Action::Commit(s) | Action::ReplaceAll(s) => {
-                // CRLF normalizes to one byte in either editor mode.
-                s.len() <= available
-                    || (s.len() <= 2 * available
-                        && s.len() - s.matches("\r\n").count() <= available)
+            Action::Text(s) | Action::Commit(s) | Action::ReplaceAll(s, _) => {
+                lines::fits(s, self.multiline, available)
             }
             Action::Preedit(s, _) => s.len() <= available,
             Action::Key(Key::Enter, _) if self.multiline => available > 0,
@@ -297,15 +304,9 @@ impl EditorVisual {
         action: &Action,
         old: Option<&Positioned>,
         submitted: &mut bool,
+        rejected: &mut bool,
     ) -> Result<(), EditError> {
         self.reveal = true;
-        let normalize = |s: &str| {
-            if self.multiline {
-                s.replace("\r\n", "\n").replace('\r', "\n")
-            } else {
-                s.replace("\r\n", " ").replace(['\r', '\n'], " ")
-            }
-        };
         if let Action::Scroll(delta) = action {
             self.scroll.x += delta.x;
             self.scroll.y += delta.y;
@@ -319,20 +320,31 @@ impl EditorVisual {
         if let Action::Preedit(s, cursor) = action {
             buffer.set_preedit(s, *cursor)?;
         } else if let Action::Commit(s) = action {
-            buffer.commit_preedit(&normalize(s));
+            buffer.commit_preedit(&lines::normalize(s, self.multiline));
         } else if matches!(action, Action::Key(Key::Escape, ..)) {
             buffer.cancel_preedit();
         } else if buffer.preedit().is_some() {
             // The IME owns the document until commit or cancellation.
             return Ok(());
-        } else if let Action::ReplaceAll(s) = action {
-            buffer.select_all()?;
-            buffer.insert(&normalize(s))?;
+        } else if let Action::ReplaceAll(s, selection) = action {
+            let (text, selection) = lines::replacement(s, self.multiline, *selection);
+            // A combining mark after a hard break can join the replacement
+            // space. Validate before touching the document or its history.
+            let after = selection.unwrap_or_else(|| Selection::caret(text.len()));
+            match buffer.replace_all(&text, after) {
+                Err(EditError::InvalidBoundary { .. }) => {
+                    *rejected = true;
+                    return Ok(());
+                }
+                result => {
+                    result?;
+                }
+            }
         } else if let Action::SelectText(_, selection) = action {
             buffer.set_selection(*selection)?;
         } else if let Action::Text(s) = action {
             if !s.is_empty() {
-                buffer.insert(&normalize(s))?;
+                buffer.insert(&lines::normalize(s, self.multiline))?;
             }
         } else {
             let current = old.filter(|t| t.paragraph.text() == buffer.text());
@@ -415,7 +427,13 @@ impl Widget for TextEdit<'_> {
                 response.input_rejected = true;
                 continue;
             }
-            if let Err(error) = visual.apply(buffer, action, previous, &mut response.submitted) {
+            if let Err(error) = visual.apply(
+                buffer,
+                action,
+                previous,
+                &mut response.submitted,
+                &mut response.input_rejected,
+            ) {
                 ui.build.error = Some(UiError::Edit(response.id.clone(), error));
             }
             if buffer.text().len() > MAX_TEXT_BYTES {

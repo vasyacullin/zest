@@ -166,6 +166,74 @@ fn multiline_tile_cache_is_bounded_by_the_viewport_and_selection_stays_live() {
 }
 
 #[test]
+fn normalized_paste_commit_and_replace_check_the_final_byte_budget() {
+    let mut ctx = Context::new();
+    let mut text = TextBuffer::new("old");
+    frame(&mut ctx, &mut text, false, 3);
+    assert!(ctx.replace_text(&note(&ctx), "a\u{2028}b"));
+    let (_, response) = frame(&mut ctx, &mut text, false, 3);
+    assert!(response.changed() && !response.input_rejected());
+    assert_eq!(text.text(), "a b");
+    ctx.handle_event(Event::key(Key::SelectAll, true));
+    ctx.handle_event(Event::Text("\u{2029}\u{2028}\u{2029}".into()));
+    let (_, response) = frame(&mut ctx, &mut text, false, 3);
+    assert!(!response.input_rejected());
+    assert_eq!(text.text(), "   ");
+    ctx.handle_event(Event::key(Key::SelectAll, true));
+    ctx.handle_event(Event::Commit("a\u{85}b!".into()));
+    let (_, response) = frame(&mut ctx, &mut text, false, 3);
+    assert!(response.input_rejected() && !response.changed());
+    assert_eq!(text.selected_text(), "   ");
+    ctx.handle_event(Event::Commit("c\u{85}d".into()));
+    let (_, response) = frame(&mut ctx, &mut text, false, 3);
+    assert!(response.changed() && !response.input_rejected());
+    assert_eq!(text.text(), "c d");
+}
+
+#[test]
+fn native_utf16_replacements_preserve_direction_across_normalization_and_history() {
+    for (multiline, expected) in [(false, "a 🚀 б"), (true, "a\n🚀\u{2028}б")] {
+        let mut ctx = Context::new();
+        let mut text = TextBuffer::new("seed");
+        let original = Selection::new(3, 1);
+        text.set_selection(original).unwrap();
+        frame(&mut ctx, &mut text, multiline, expected.len());
+        let target = note(&ctx);
+        let source = "a\r\n🚀\u{2028}б";
+        assert!(!ctx.native_edit_utf16(&target, source.into(), 4, 3)); // inside rocket
+        assert!(!ctx.native_edit_utf16(&target, source.into(), 2, 3)); // inside CRLF
+        assert!(ctx.native_edit_utf16(&target, source.into(), 6, 3));
+        let (_, response) = frame(&mut ctx, &mut text, multiline, expected.len());
+        assert!(response.changed() && !response.input_rejected());
+        assert_eq!(text.text(), expected);
+        let after = Selection::new(expected.len() - "б".len(), 2);
+        assert_eq!(text.selection(), after);
+        assert_eq!(
+            ctx.editor_snapshot(target.id()).unwrap().selection_utf16(),
+            [5, 2]
+        );
+        assert!(text.undo().unwrap());
+        assert_eq!((text.text(), text.selection()), ("seed", original));
+        assert!(text.redo().unwrap());
+        assert_eq!((text.text(), text.selection()), (expected, after));
+    }
+}
+
+#[test]
+fn a_normalized_native_edit_cannot_split_a_new_grapheme_or_partially_replace_text() {
+    let mut ctx = Context::new();
+    let mut text = TextBuffer::new("seed");
+    let selected = Selection::new(3, 1);
+    text.set_selection(selected).unwrap();
+    frame(&mut ctx, &mut text, false, 16);
+    assert!(ctx.native_edit(&note(&ctx), "a\n\u{301}b".into(), Selection::caret(2)));
+    let (_, response) = frame(&mut ctx, &mut text, false, 16);
+    assert!(response.input_rejected() && !response.changed());
+    assert_eq!((text.text(), text.selection()), ("seed", selected));
+    assert!(!text.undo().unwrap());
+}
+
+#[test]
 fn large_paste_and_ime_commit_are_atomic_and_respect_selection_bytes() {
     let mut ctx = Context::new();
     let mut text = TextBuffer::new("x");

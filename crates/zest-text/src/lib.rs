@@ -55,7 +55,18 @@ impl Selection {
     }
     /// Both UTF-8 endpoints lie on extended grapheme boundaries in this text.
     pub fn is_valid_for(self, text: &str) -> bool {
-        boundary(text, self.anchor) && (self.is_caret() || boundary(text, self.head))
+        self.validate(text).is_ok()
+    }
+    fn validate(self, text: &str) -> Result<(), EditError> {
+        if !boundary(text, self.anchor) {
+            return Err(EditError::InvalidBoundary {
+                offset: self.anchor,
+            });
+        }
+        if !self.is_caret() && !boundary(text, self.head) {
+            return Err(EditError::InvalidBoundary { offset: self.head });
+        }
+        Ok(())
     }
 }
 
@@ -193,11 +204,7 @@ impl TextBuffer {
     }
     pub fn set_selection(&mut self, selection: Selection) -> Result<bool, EditError> {
         self.ensure_editable()?;
-        for offset in [selection.anchor, selection.head] {
-            if !boundary(&self.text, offset) {
-                return Err(EditError::InvalidBoundary { offset });
-            }
-        }
+        selection.validate(&self.text)?;
         let changed = self.selection != selection;
         self.selection = selection;
         Ok(changed)
@@ -239,6 +246,16 @@ impl TextBuffer {
     pub fn insert(&mut self, text: &str) -> Result<bool, EditError> {
         self.ensure_editable()?;
         Ok(self.replace(self.selection.range(), text))
+    }
+    /// Replace the document and its selection as one edit. The new selection
+    /// uses UTF-8 byte offsets into `text` and must respect grapheme boundaries.
+    /// An invalid selection or active composition leaves all state unchanged.
+    /// Undo and redo restore both directional selections. Moving the selection
+    /// alone does not add a history entry.
+    pub fn replace_all(&mut self, text: &str, selection: Selection) -> Result<bool, EditError> {
+        self.ensure_editable()?;
+        selection.validate(text)?;
+        Ok(self.replace_with_selection(0..self.text.len(), text, Some(selection)))
     }
     pub fn backspace(&mut self) -> Result<bool, EditError> {
         self.ensure_editable()?;
@@ -338,18 +355,29 @@ impl TextBuffer {
         }
     }
     fn replace(&mut self, range: Range<usize>, text: &str) -> bool {
+        self.replace_with_selection(range, text, None)
+    }
+    fn replace_with_selection(
+        &mut self,
+        range: Range<usize>,
+        text: &str,
+        after: Option<Selection>,
+    ) -> bool {
         let before = self.selection;
         let text_changed = &self.text[range.clone()] != text;
         let removed = if text_changed {
-            self.text[range.clone()].to_owned()
+            let removed = self.text[range.clone()].to_owned();
+            self.text.replace_range(range.clone(), text);
+            removed
         } else {
             String::new()
         };
-        self.text.replace_range(range.clone(), text);
         // Insertion/deletion can merge clusters across either join (combining
         // marks, regional indicators, ZWJ). Re-segment the complete new document
         // and use forward affinity instead of keeping an interior byte offset.
-        self.selection = Selection::caret(snap_forward(&self.text, range.start + text.len()));
+        self.selection = after.unwrap_or_else(|| {
+            Selection::caret(snap_forward(&self.text, range.start + text.len()))
+        });
         if text_changed {
             self.history.record(Edit {
                 start: range.start,

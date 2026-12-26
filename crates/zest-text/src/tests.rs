@@ -1,6 +1,39 @@
 use super::*;
 
 #[test]
+fn replace_all_validates_new_graphemes_before_changing_document_or_history() {
+    let mut doc = TextBuffer::new("abc");
+    let before = Selection::new(2, 1);
+    doc.set_selection(before).unwrap();
+    let after = Selection::new("e\u{301}🌍".len(), "e\u{301}".len());
+    assert!(doc.replace_all("e\u{301}🌍", after).unwrap());
+    assert_eq!(doc.selected_text(), "🌍");
+    assert!(doc.undo().unwrap());
+    assert_eq!((doc.text(), doc.selection()), ("abc", before));
+    let history = doc.history_stats();
+    for selection in [Selection::caret(1), Selection::new(0, usize::MAX)] {
+        assert!(matches!(
+            doc.replace_all("e\u{301}", selection),
+            Err(EditError::InvalidBoundary { .. })
+        ));
+        assert_eq!((doc.text(), doc.selection()), ("abc", before));
+        assert_eq!(doc.history_stats(), history);
+    }
+    doc.set_preedit("xy", None).unwrap();
+    assert_eq!(
+        doc.replace_all("", Selection::caret(0)),
+        Err(EditError::CompositionActive)
+    );
+    assert!(doc.cancel_preedit());
+    assert!(doc.redo().unwrap());
+    assert_eq!((doc.text(), doc.selection()), ("e\u{301}🌍", after));
+    let history = doc.history_stats();
+    assert!(doc.replace_all("e\u{301}🌍", Selection::caret(0)).unwrap());
+    assert_eq!(doc.history_stats(), history);
+    assert!(!doc.replace_all("e\u{301}🌍", Selection::caret(0)).unwrap());
+}
+
+#[test]
 fn logical_word_steps_keep_unicode_words_punctuation_and_emoji() {
     let units = [
         "can't",

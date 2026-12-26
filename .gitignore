@@ -26,5 +26,6 @@ examples
 !/examples/
 /examples/*
 !/examples/dashboard.rs
+!/examples/reply_editor.rs
 !demos/gallery/examples/
 plan.md

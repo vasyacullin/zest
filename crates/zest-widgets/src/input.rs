@@ -137,7 +137,7 @@ pub(crate) enum Action {
     SetValue(f64),
     CanvasKey(char),
     Text(String),
-    ReplaceAll(String),
+    ReplaceAll(String, Option<Selection>),
     SelectText(String, Selection),
     Preedit(String, Option<Selection>),
     Commit(String),
@@ -982,7 +982,7 @@ impl Context {
             return false;
         }
         self.input
-            .action(target.id(), Action::ReplaceAll(text.into()));
+            .action(target.id(), Action::ReplaceAll(text.into(), None));
         true
     }
 
@@ -1011,8 +1011,10 @@ impl Context {
         self.native_edit(target, text, Selection { anchor, head })
     }
 
-    /// Apply a native editor update and its selection together. The selection
-    /// is validated against the new text again when the editor processes it.
+    /// Apply a native editor update and its directional selection together.
+    /// The editor remaps both byte offsets through line-ending normalization.
+    /// A size violation or a selection that would split a normalized grapheme
+    /// rejects the entire update when the editor processes it.
     pub fn native_edit(
         &mut self,
         target: &SemanticTarget,
@@ -1028,11 +1030,11 @@ impl Context {
         {
             return self.select_text(target, selection);
         }
-        if !self.replace_text(target, text.clone()) {
+        if target.id().role() != Role::TextField || !self.focus(target) {
             return false;
         }
         self.input
-            .action(target.id(), Action::SelectText(text, selection));
+            .action(target.id(), Action::ReplaceAll(text, Some(selection)));
         true
     }
     /// Focus a field and queue a directional selection in committed UTF-8 bytes.

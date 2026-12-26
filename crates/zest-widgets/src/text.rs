@@ -1,3 +1,5 @@
+pub(crate) mod lines;
+
 use crate::{
     editor::EditorLayout,
     ui::{Node, Visual},

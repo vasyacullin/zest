@@ -48,6 +48,31 @@ fn fits_visible_graphemes_and_keeps_complete_semantic_name() {
 }
 
 #[test]
+fn hard_line_breaks_are_flattened_without_joining_adjacent_words() {
+    let mut ctx = Context::new();
+    let mut responses = Vec::new();
+    let raw = "a\r\nб\u{85}c\u{2028}d\u{2029}e\x0bf\x0cg\r\n\nh";
+    let plain = "a б c d e f g  h";
+    let frame = ctx
+        .frame(FrameInput::new(620., 180.), |ui| {
+            responses.push(ui.add(Label::new(raw).single_line()));
+            responses.push(ui.add(Label::new(raw).ellipsize()));
+        })
+        .unwrap();
+    for r in &responses {
+        assert_eq!(ctx.displayed_label(&r.id), Some(plain));
+    }
+    assert_eq!(frame.stats.shaped, 1);
+    assert_eq!(
+        ctx.semantics()
+            .find(SemanticQuery::new().named(raw))
+            .unwrap()
+            .id,
+        responses[1].id
+    );
+}
+
+#[test]
 fn width_and_mode_are_part_of_the_cache_key() {
     let mut ctx = Context::new();
     ctx.root = Panel::column().fill();
