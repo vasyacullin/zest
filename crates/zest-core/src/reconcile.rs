@@ -3,6 +3,58 @@
 use super::*;
 use std::{collections::HashSet, sync::Weak};
 
+/// Only declarations use offsets. Committed nodes own their text and never
+/// reference mutable scratch storage, even when a builder is dropped.
+pub(super) enum Label {
+    Owned(String),
+    Buffered(std::ops::Range<usize>),
+}
+
+impl Label {
+    pub(super) fn stage(buffer: &mut String, label: Cow<'_, str>) -> Self {
+        match label {
+            Cow::Owned(text) => Self::Owned(text),
+            Cow::Borrowed(text) => {
+                let start = buffer.len();
+                buffer.push_str(text);
+                Self::Buffered(start..buffer.len())
+            }
+        }
+    }
+
+    pub(super) fn rebase(&mut self, offset: usize) {
+        if let Self::Buffered(range) = self {
+            range.start += offset;
+            range.end += offset;
+        }
+    }
+
+    fn text<'a>(&'a self, buffer: &'a str) -> &'a str {
+        match self {
+            Self::Owned(text) => text,
+            Self::Buffered(range) => &buffer[range.clone()],
+        }
+    }
+}
+
+impl Node<Label> {
+    fn into_stored(self, buffer: &str, mut storage: String) -> Node {
+        let label = match self.label {
+            Label::Owned(text) => text,
+            Label::Buffered(range) => {
+                buffer[range].clone_into(&mut storage);
+                storage
+            }
+        };
+        Node {
+            label,
+            parent: self.parent,
+            order: self.order,
+            semantics: self.semantics,
+        }
+    }
+}
+
 /// A record of the last successful full declaration, in builder order.
 /// A small subtree update must not scan the full scene to retire old keys.
 /// Weak references let the paths of removed widgets go immediately.
@@ -17,7 +69,7 @@ impl Previous {
         self.entries.get(index)?.0.upgrade().map(WidgetId)
     }
 
-    pub(super) fn scope(&self, index: usize, depth: usize, key: String) -> Segment {
+    pub(super) fn scope(&self, index: usize, depth: usize, key: &str) -> Segment {
         if let Some(next) = self.get(index)
             && let Some(Segment::Scope(old)) = next.0.path.get(depth)
             && old.as_ref() == key
@@ -62,18 +114,23 @@ impl Previous {
 }
 
 impl Scene {
-    fn replace_node(&mut self, entity: Entity, node: Node) -> bool {
+    fn replace_node(&mut self, entity: Entity, node: Node<Label>, labels: &str) -> bool {
         let Some(previous) = self.world.get::<Node>(entity) else {
             return false;
         };
-        if *previous == node {
-            return false;
-        }
-        let paint_changed = previous.label != node.label
+        let paint_changed = previous.label != node.label.text(labels)
             || previous.parent != node.parent
             || previous.order != node.order;
+        if !paint_changed && previous.semantics == node.semantics {
+            return false;
+        }
         if let Some(mut current) = self.world.get_mut::<Node>(entity) {
-            *current = node;
+            if paint_changed {
+                let storage = std::mem::take(&mut current.label);
+                *current = node.into_stored(labels, storage);
+            } else {
+                current.semantics = node.semantics;
+            }
         }
         if paint_changed && let Some(mut state) = self.world.get_mut::<WidgetState>(entity) {
             state.set(WidgetState::PAINT_DIRTY, true);
@@ -83,6 +140,7 @@ impl Scene {
 
     fn recycle(&mut self, mut ui: Ui) {
         ui.path.clear();
+        ui.labels.clear();
         ui.parent = None;
         ui.order = 0;
         ui.previous.revision = Some(self.structure_revision());
@@ -104,7 +162,7 @@ impl Scene {
         if scope.is_none() && ui.previous.matches(self, &ui.declarations) {
             let mut stats = UpdateStats::default();
             for ((_, entity), d) in ui.previous.entries.iter().zip(ui.declarations.drain(..)) {
-                stats.updated += usize::from(self.replace_node(*entity, d.node));
+                stats.updated += usize::from(self.replace_node(*entity, d.node, &ui.labels));
             }
             self.recycle(ui);
             self.reconcile_modals();
@@ -181,7 +239,7 @@ impl Scene {
                         .entries
                         .push((Arc::downgrade(&canonical.0), entity));
                 }
-                stats.updated += usize::from(self.replace_node(entity, node));
+                stats.updated += usize::from(self.replace_node(entity, node, &ui.labels));
             } else {
                 let mut state = WidgetState(WidgetState::PAINT_DIRTY);
                 if node
@@ -191,6 +249,7 @@ impl Scene {
                 {
                     state.set(WidgetState::DISABLED, true);
                 }
+                let node = node.into_stored(&ui.labels, String::new());
                 let entity = self.world.spawn((node, state)).id();
                 if full {
                     ui.previous.entries.push((Arc::downgrade(&id.0), entity));

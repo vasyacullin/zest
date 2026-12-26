@@ -803,8 +803,15 @@ impl Ui<'_> {
         })
     }
 
+    /// Create a stable identity scope for repeated controls.
     pub fn push_id<R>(&mut self, key: impl ToString, build: impl FnOnce(&mut Ui<'_>) -> R) -> R {
-        self.tree.push_id(key.to_string(), |tree| {
+        self.push_id_ref(&key.to_string(), build)
+    }
+
+    /// Enter a scope using an existing string key without formatting a copy.
+    /// Interchangeable with [Self::push_id] for the same string.
+    pub fn push_id_ref<R>(&mut self, key: &str, build: impl FnOnce(&mut Ui<'_>) -> R) -> R {
+        self.tree.push_id_ref(key, |tree| {
             build(&mut Ui {
                 cache: self.cache,
                 tree,
@@ -820,7 +827,7 @@ impl Ui<'_> {
     /// Use a source location in a static screen and explicit keys in a loop.
     #[track_caller]
     pub fn add(&mut self, widget: impl Widget) -> Response {
-        self.add_keyed(call_site(), widget)
+        self.add_keyed_ref(&call_site(), widget)
     }
     #[track_caller]
     pub fn transformed(&mut self, widget: impl Widget, t: Affine<Logical, Logical>) -> Response {
@@ -830,13 +837,20 @@ impl Ui<'_> {
         }
         r
     }
+    /// Declare a control under a stable key, for example a row ID.
     pub fn add_keyed(&mut self, key: impl ToString, widget: impl Widget) -> Response {
-        self.push_id(key, |ui| widget.ui(ui))
+        self.add_keyed_ref(&key.to_string(), widget)
+    }
+
+    /// Declare a control under an existing string key. The key is borrowed
+    /// only for this call. Use [Self::add_keyed] for numeric or formatted IDs.
+    pub fn add_keyed_ref(&mut self, key: &str, widget: impl Widget) -> Response {
+        self.push_id_ref(key, |ui| widget.ui(ui))
     }
     #[track_caller]
     pub fn add_enabled(&mut self, enabled: bool, widget: impl Widget) -> Response {
         let key = call_site();
-        self.enabled(enabled, |ui| ui.add_keyed(key, widget))
+        self.enabled(enabled, |ui| ui.add_keyed_ref(&key, widget))
     }
 
     #[track_caller]
@@ -1078,7 +1092,7 @@ impl Ui<'_> {
         }
     }
     pub(crate) fn interact(&mut self, role: SemanticRole, label: &str) -> Response {
-        let id = self.tree.leaf(role, "control", label);
+        let id = self.tree.leaf_ref(role, "control", label);
         self.response(id)
     }
     pub(crate) fn semantics(&mut self, id: &WidgetId, properties: SemanticProperties) {

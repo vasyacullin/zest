@@ -10,9 +10,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         // Use the previous scene while preparing a complete declaration.
         let mut ui = scene.begin_update();
         let before = scene.structure_revision();
-        toolbar = Some(ui.container("toolbar", |ui| {
+        toolbar = Some(ui.container_ref("toolbar", |ui| {
             for key in keys {
-                ui.push_id(key, |ui| {
+                ui.push_id_ref(key, |ui| {
                     let id = ui.button("action", format!("Action {key}"));
                     ui.set_semantics(
                         &id,
@@ -32,7 +32,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .named("Tools")
                 .test_id("toolbar"),
         );
-        status = Some(ui.button("status", "Ready"));
+        status = Some(ui.button_ref("status", "Ready"));
         let stats = scene.commit(ui)?;
         if before == scene.structure_revision() {
             assert_eq!(stats, Default::default());
@@ -46,7 +46,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     scene.set_hovered(&retained, true);
     let stats = scene.update_children(&toolbar.unwrap(), |ui| {
         ui.push_id("one", |ui| {
-            assert_eq!(ui.button("action", "Updated action"), retained);
+            assert_eq!(ui.button_ref("action", "Updated action"), retained);
             ui.set_semantics(
                 &retained,
                 SemanticProperties::default()

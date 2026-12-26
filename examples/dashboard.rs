@@ -218,7 +218,7 @@ impl Dashboard {
                             }
                         }
                         let switch = if self.show_rows { "Chart" } else { "Samples" };
-                        if ui.add_keyed("view", Button::new(switch)).clicked() {
+                        if ui.add_keyed_ref("view", Button::new(switch)).clicked() {
                             self.show_rows = !self.show_rows;
                             ui.request_repaint();
                             if self.show_rows {

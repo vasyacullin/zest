@@ -17,6 +17,7 @@ pub use focus::FocusDirection;
 
 use bevy_ecs::prelude::{Component, Entity, World};
 use std::{
+    borrow::Cow,
     collections::HashMap,
     fmt,
     hash::{DefaultHasher, Hash, Hasher},
@@ -34,6 +35,13 @@ pub enum NodeKind {
 }
 
 impl NodeKind {
+    fn leaf(role: semantics::SemanticRole) -> Self {
+        match role {
+            semantics::SemanticRole::Button => Self::Button,
+            _ => Self::Leaf(role),
+        }
+    }
+
     /// Whether this role can contain other declarations.
     pub fn is_container(self) -> bool {
         matches!(self, Self::Container | Self::Region(_))
@@ -166,15 +174,15 @@ impl WidgetState {
 }
 
 #[derive(Component, Clone, Debug, PartialEq, Eq)]
-struct Node {
-    label: String,
+struct Node<L = String> {
+    label: L,
     parent: Option<WidgetId>,
     order: usize,
     semantics: Option<Box<semantics::SemanticProperties>>,
 }
 struct Declaration {
     id: WidgetId,
-    node: Node,
+    node: Node<reconcile::Label>,
 }
 
 /// Immediate builder with explicit keys. Obtain one from [Scene::begin_update]
@@ -186,6 +194,7 @@ pub struct Ui {
     order: usize,
     declarations: Vec<Declaration>,
     overlays: Vec<Declaration>,
+    labels: String,
     previous: reconcile::Previous,
 }
 impl Ui {
@@ -208,14 +217,23 @@ impl Ui {
         let mut layer = Self::default();
         layer.path.push(Segment::Overlay(Arc::from(key.into())));
         let result = build(&mut layer);
-        self.overlays.extend(layer.declarations);
-        self.overlays.extend(layer.overlays);
+        let offset = self.labels.len();
+        self.labels.push_str(&layer.labels);
+        for mut declaration in layer.declarations.into_iter().chain(layer.overlays) {
+            declaration.node.label.rebase(offset);
+            self.overlays.push(declaration);
+        }
         result
     }
 
     /// Identity scope only; does not create a scene node.
     pub fn push_id<R>(&mut self, key: impl Into<String>, build: impl FnOnce(&mut Self) -> R) -> R {
-        let key = key.into();
+        self.push_id_ref(&key.into(), build)
+    }
+
+    /// Enter an identity-only scope using an existing key. The key is only
+    /// borrowed for this call and has the same identity as [Self::push_id].
+    pub fn push_id_ref<R>(&mut self, key: &str, build: impl FnOnce(&mut Self) -> R) -> R {
         let scope = self
             .previous
             .scope(self.declarations.len(), self.path.len(), key);
@@ -226,8 +244,16 @@ impl Ui {
     }
     /// Declares a button; returns identity, not a click response.
     pub fn button(&mut self, key: impl Into<String>, label: impl Into<String>) -> WidgetId {
-        self.declare(NodeKind::Button, key.into(), label.into())
+        self.declare(NodeKind::Button, &key.into(), Cow::Owned(label.into()))
     }
+
+    /// Declare a button from borrowed strings. Repeating a stable list with
+    /// [Scene::update] reuses key paths and one buffer for all labels.
+    /// The strings may be modified or dropped immediately after the call.
+    pub fn button_ref(&mut self, key: &str, label: &str) -> WidgetId {
+        self.declare(NodeKind::Button, key, Cow::Borrowed(label))
+    }
+
     /// Declare a typed leaf. Changing its role replaces its identity and drops
     /// any captured input. Button leaves share the identity of [Self::button].
     pub fn leaf(
@@ -236,15 +262,24 @@ impl Ui {
         key: impl Into<String>,
         label: impl Into<String>,
     ) -> WidgetId {
-        let kind = match role {
-            semantics::SemanticRole::Button => NodeKind::Button,
-            _ => NodeKind::Leaf(role),
-        };
-        self.declare(kind, key.into(), label.into())
+        self.declare(NodeKind::leaf(role), &key.into(), Cow::Owned(label.into()))
+    }
+
+    /// Declare a typed leaf with the same identity as [Self::leaf], borrowing
+    /// its key and copying the label into the shared declaration buffer.
+    pub fn leaf_ref(&mut self, role: semantics::SemanticRole, key: &str, label: &str) -> WidgetId {
+        self.declare(NodeKind::leaf(role), key, Cow::Borrowed(label))
     }
     /// Declare a group and populate it with children in their display order.
     pub fn container(&mut self, key: impl Into<String>, build: impl FnOnce(&mut Self)) -> WidgetId {
         self.container_with(key, |ui, _| build(ui)).0
+    }
+
+    /// Borrow the group key for [Self::container] without constructing an
+    /// owned string for an already known identity.
+    pub fn container_ref(&mut self, key: &str, build: impl FnOnce(&mut Self)) -> WidgetId {
+        self.region_with_ref(key, semantics::SemanticRole::Group, "", |ui, _| build(ui))
+            .0
     }
 
     /// Access the parent's stable path before declaring its children. This
@@ -266,16 +301,39 @@ impl Ui {
         label: impl Into<String>,
         build: impl FnOnce(&mut Self, &WidgetId) -> R,
     ) -> (WidgetId, R) {
+        self.region(&key.into(), role, Cow::Owned(label.into()), build)
+    }
+
+    /// Borrow the key and label of a semantic region. The returned identity
+    /// and child order are identical to [Self::region_with].
+    pub fn region_with_ref<R>(
+        &mut self,
+        key: &str,
+        role: semantics::SemanticRole,
+        label: &str,
+        build: impl FnOnce(&mut Self, &WidgetId) -> R,
+    ) -> (WidgetId, R) {
+        self.region(key, role, Cow::Borrowed(label), build)
+    }
+
+    fn region<R>(
+        &mut self,
+        key: &str,
+        role: semantics::SemanticRole,
+        label: Cow<'_, str>,
+        build: impl FnOnce(&mut Self, &WidgetId) -> R,
+    ) -> (WidgetId, R) {
         let kind = if role == semantics::SemanticRole::Group {
             NodeKind::Container
         } else {
             NodeKind::Region(role)
         };
-        let id = self.declare(kind, key.into(), label.into());
+        let id = self.declare(kind, key, label);
         let parent = self.parent.replace(id.clone());
         let order = self.order;
         self.order = 0;
-        self.path.push(id.0.path.last().unwrap().clone());
+        // The ID was just built from the current path and one node segment.
+        self.path.push(id.0.path[self.path.len()].clone());
         let result = build(self, &id);
         self.path.pop();
         self.parent = parent;
@@ -320,15 +378,15 @@ impl Ui {
             (properties != semantics::SemanticProperties::default()).then(|| Box::new(properties));
         true
     }
-    fn declare(&mut self, kind: NodeKind, key: String, label: String) -> WidgetId {
+    fn declare(&mut self, kind: NodeKind, key: &str, label: Cow<'_, str>) -> WidgetId {
         let id = self
             .previous
-            .identity(self.declarations.len(), &self.path, kind, &key)
+            .identity(self.declarations.len(), &self.path, kind, key)
             .unwrap_or_else(|| WidgetId::child(&self.path, Segment::Node(kind, key.into())));
         self.declarations.push(Declaration {
             id: id.clone(),
             node: Node {
-                label,
+                label: reconcile::Label::stage(&mut self.labels, label),
                 parent: self.parent.clone(),
                 order: self.order,
                 semantics: None,

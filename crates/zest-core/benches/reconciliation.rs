@@ -9,6 +9,7 @@ use zest_core::{Scene, Ui, UpdateStats, WidgetId};
 #[derive(Clone, Copy, Debug)]
 enum Scenario {
     Unchanged,
+    Borrowed,
     Reorder,
     OneLabel,
     InsertRemove,
@@ -16,7 +17,7 @@ enum Scenario {
 
 fn declare(ui: &mut Ui, keys: &[String], scenario: Scenario, alternate: bool) -> WidgetId {
     let mut retained = None;
-    ui.container("list", |ui| {
+    let build = |ui: &mut Ui| {
         for index in 0..keys.len() {
             let index = if matches!(scenario, Scenario::Reorder) && alternate {
                 keys.len() - 1 - index
@@ -28,7 +29,12 @@ fn declare(ui: &mut Ui, keys: &[String], scenario: Scenario, alternate: bool) ->
             } else {
                 "Item"
             };
-            let id = ui.button(keys[index].as_str(), label);
+            let key = keys[index].as_str();
+            let id = if matches!(scenario, Scenario::Borrowed) {
+                ui.button_ref(key, label)
+            } else {
+                ui.button(key, label)
+            };
             if index == 0 {
                 retained = Some(id);
             }
@@ -36,13 +42,18 @@ fn declare(ui: &mut Ui, keys: &[String], scenario: Scenario, alternate: bool) ->
         if matches!(scenario, Scenario::InsertRemove) && alternate {
             ui.button("extra", "Extra");
         }
-    });
+    };
+    if matches!(scenario, Scenario::Borrowed) {
+        ui.container_ref("list", build);
+    } else {
+        ui.container("list", build);
+    }
     retained.expect("nonempty benchmark scene")
 }
 
 fn expected(scenario: Scenario, alternate: bool, nodes: usize) -> UpdateStats {
     match scenario {
-        Scenario::Unchanged => UpdateStats::default(),
+        Scenario::Unchanged | Scenario::Borrowed => UpdateStats::default(),
         Scenario::Reorder => UpdateStats {
             updated: nodes - nodes % 2,
             ..UpdateStats::default()
@@ -206,6 +217,7 @@ fn main() {
     for &nodes in sizes {
         for scenario in [
             Scenario::Unchanged,
+            Scenario::Borrowed,
             Scenario::Reorder,
             Scenario::OneLabel,
             Scenario::InsertRemove,

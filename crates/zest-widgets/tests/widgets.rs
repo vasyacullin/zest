@@ -26,6 +26,33 @@ fn show(ctx: &mut Context, ui: impl FnOnce(&mut Ui<'_>)) -> Frame {
 }
 
 #[test]
+fn borrowed_keys_keep_focus_and_pending_activation_across_reordering() {
+    let mut ctx = Context::new();
+    show(&mut ctx, |ui| {
+        ui.push_id("reports", |ui| {
+            ui.add_keyed(42, Button::new("Report"));
+            ui.add_keyed(43, Button::new("Archive"));
+        });
+    });
+    let report = target(&ctx, "Report");
+    assert!(ctx.focus(&report));
+    assert!(ctx.activate(&report));
+    show(&mut ctx, |ui| {
+        let mut key = String::from("43");
+        ui.push_id_ref("reports", |ui| {
+            let archive = ui.add_keyed_ref(&key, Button::new("Archive"));
+            assert!(!archive.clicked() && !archive.has_focus());
+            key.clear();
+            key.push_str("42");
+            let renamed = ui.add_keyed_ref(&key, Button::new("Сводка"));
+            assert_eq!(&renamed.id, report.id());
+            assert!(renamed.clicked() && renamed.has_focus());
+        });
+    });
+    assert_eq!(&target(&ctx, "Сводка"), &report);
+}
+
+#[test]
 fn panel_weights_limits_and_outer_spacing_apply_to_real_regions() -> Result<(), UiError> {
     let mut ctx = Context::new();
     ctx.root = Panel::row().fill().align(Align::Start).gap(8.);

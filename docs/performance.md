@@ -30,6 +30,15 @@ strings immediately. Call `Scene::trim_memory()` or `Context::trim_memory()`
 to drop reusable storage without disturbing interaction state. Building
 owned keys, labels, overlays and semantic properties can still allocate.
 
+Compare the `Unchanged` and `Borrowed` rows of the benchmark. In the low-level
+scene builder, `button_ref`, `leaf_ref`, `container_ref`, `region_with_ref` and
+`push_id_ref` accept existing strings. Borrowed labels are packed into one
+reusable UTF-8 buffer. Unchanged labels stay in the scene, and edits reuse
+each existing label's capacity. After warmup a fixed list of buttons can be
+redeclared without heap allocations. Growing labels, new identities or
+hierarchy changes can allocate. The widget API uses this path for control
+labels automatically. A complete frame also builds layout and paint data.
+
 ## Retained layout synchronization
 
 Run `cargo bench -p zest-layout --bench sync --locked` to measure the CPU

@@ -7,6 +7,114 @@ use zest_core::{
 };
 
 #[test]
+fn borrowed_labels_survive_source_reuse_and_nested_overlay_merges() {
+    let mut scene = Scene::default();
+    let mut ids = Vec::new();
+    for prefix in ["☕", "Hello, 🐝", "", "б"] {
+        ids.clear();
+        let mut scratch = prefix.to_owned();
+        let mut ui = scene.begin_update();
+        let group = ui
+            .region_with_ref("group", Role::Group, prefix, |ui, _| {
+                scratch.clear();
+                scratch.push('📂');
+                ids.push(ui.button_ref("a", &scratch));
+                ui.overlay("menu", |ui| {
+                    let close = ui.leaf_ref(Role::Button, "close", "Закрыть");
+                    assert!(
+                        ui.set_semantics(&close, SemanticProperties::default().named("Dismiss"))
+                    );
+                    ids.push(close);
+                    ui.overlay("tip", |ui| {
+                        ids.push(ui.leaf_ref(Role::Label, "hint", "e\u{301}"));
+                    });
+                    ids.push(ui.button("file", "File"));
+                });
+                ids.push(ui.button_ref("end", "最後"));
+            })
+            .0;
+        scratch.clear();
+        ids.push(ui.overlay("other", |ui| ui.button_ref("ok", "OK")));
+        scene.commit(ui).unwrap();
+        assert_eq!(scene.label(&group), Some(prefix));
+        for (id, label) in ids
+            .iter()
+            .zip(["📂", "Закрыть", "e\u{301}", "File", "最後", "OK"])
+        {
+            assert_eq!(scene.label(id), Some(label));
+        }
+        assert_eq!(
+            scene.semantic_snapshot().node(&ids[1]).unwrap().name,
+            "Dismiss"
+        );
+        assert_eq!(
+            scene.roots(),
+            [
+                group,
+                ids[1].clone(),
+                ids[3].clone(),
+                ids[2].clone(),
+                ids[5].clone()
+            ]
+        );
+    }
+}
+
+#[test]
+fn borrowed_and_owned_declarations_are_interchangeable_across_partial_edits() {
+    let mut scene = Scene::default();
+    scene
+        .update(|ui| {
+            ui.container("root", |ui| {
+                ui.push_id("data", |ui| ui.button("item", "Original"));
+            });
+        })
+        .unwrap();
+    let root = scene.roots()[0].clone();
+    let id = scene.children(&root).unwrap()[0].clone();
+    let revision = scene.structure_revision();
+    assert!(scene.focus(&id));
+    scene.take_paint_invalidation();
+
+    let stats = scene
+        .update(|ui| {
+            assert_eq!(
+                ui.container_ref("root", |ui| {
+                    ui.push_id_ref("data", |ui| {
+                        assert_eq!(ui.button_ref("item", "Original"), id)
+                    });
+                }),
+                root
+            );
+        })
+        .unwrap();
+    assert_eq!(stats, Default::default());
+    assert!(!scene.needs_paint());
+
+    for label in ["", "An edited document", "x", "سريع 🚀"] {
+        let stats = scene
+            .update_children(&root, |ui| {
+                ui.push_id_ref("data", |ui| {
+                    assert_eq!(ui.leaf_ref(Role::Button, "item", label), id)
+                });
+            })
+            .unwrap();
+        assert_eq!(stats.updated, 1);
+        assert_eq!(scene.label(&id), Some(label));
+        assert_eq!(scene.focused(), Some(&id));
+        assert_eq!(scene.structure_revision(), revision);
+    }
+    let duplicate = scene.update_children(&root, |ui| {
+        ui.push_id_ref("data", |ui| {
+            ui.button_ref("item", "new");
+            ui.button("item", "duplicate");
+        });
+    });
+    assert_eq!(duplicate, Err(ReconcileError::DuplicateId(id.clone())));
+    assert_eq!(scene.label(&id), Some("سريع 🚀"));
+}
+
+#[test]
 fn overlays_are_separate_window_paths_and_follow_normal_content() {
     let mut scene = Scene::default();
     let mut ui = Ui::default();

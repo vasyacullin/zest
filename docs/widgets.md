@@ -100,6 +100,11 @@ focus. Reusing an ID twice under one parent fails reconciliation. Removing a
 node drops its retained interaction state. A `SemanticTarget` acquired before
 removal cannot act on a later instance with the same key.
 
+For a string identifier use `ui.add_keyed_ref(id, widget)` or
+`ui.push_id_ref(id, |ui| ...)` to skip formatting a new string. They share
+the same identity as the corresponding owned or numeric key with the same
+spelling. The key only needs to live for the duration of the call.
+
 ```rust
 use zest::prelude::*;
 
