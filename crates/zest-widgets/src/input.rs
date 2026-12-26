@@ -263,7 +263,7 @@ fn bar_at<'a>(
     scene: &Scene,
     point: Point<Logical>,
 ) -> Option<(&'a LayoutBox, ScrollbarGeometry)> {
-    layout.boxes().iter().rev().find_map(|node| {
+    layout.scrollable_boxes().rev().find_map(|node| {
         if !node.contains(point) {
             return None;
         }
@@ -405,18 +405,17 @@ impl Input {
         }
         if self.bar_drag.as_ref().is_some_and(|(id, axis, _)| {
             !scene.input_allowed(id)
-                || !layout
-                    .boxes()
-                    .iter()
-                    .any(|node| &node.id == id && scrollbar(node, *axis).is_some())
+                || layout
+                    .path_to_root(id)
+                    .next()
+                    .and_then(|node| scrollbar(node, *axis))
+                    .is_none()
         }) {
             self.bar_drag = None;
         }
         self.offsets.clear();
-        for node in layout.boxes() {
-            if node.scroll.max_offset.x > 0.0 || node.scroll.max_offset.y > 0.0 {
-                self.offsets.insert(node.id.clone(), node.scroll.offset);
-            }
+        for node in layout.scrollable_boxes() {
+            self.offsets.insert(node.id.clone(), node.scroll.offset);
         }
         self.hover(scene, layout);
     }
@@ -433,7 +432,7 @@ impl Input {
         let mut changed = self.hover(scene, layout)
             || scene.modal_root().is_some_and(|id| id.role() == Role::Menu);
         if let Some((id, axis, grab)) = &self.bar_drag {
-            if let Some(node) = layout.boxes().iter().find(|n| &n.id == id)
+            if let Some(node) = layout.path_to_root(id).next()
                 && let Some(offset) =
                     scrollbar(node, *axis).and_then(|b| b.drag_offset(node.local_point(p), *grab))
             {
@@ -801,7 +800,9 @@ impl Input {
                 self.pointer = Some(position);
                 self.press = Some(position);
                 self.hover(scene, layout);
-                if let Some((node, bar)) = bar_at(layout, scene, position) {
+                if self.bar.is_some()
+                    && let Some((node, bar)) = bar_at(layout, scene, position)
+                {
                     self.activation.cancel(scene);
                     let position = node.local_point(position);
                     if let Some(grab) = bar.grab_offset(position) {

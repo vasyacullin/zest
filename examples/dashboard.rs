@@ -292,6 +292,11 @@ mod tests {
         assert_eq!(app.state.table.selected(), Some(&peak));
         assert_eq!(app.state.rows.len(), 108_000);
         assert!(app.frame().layout.boxes().len() < 220);
+        // The mounted sample rows are a small window onto the full dataset.
+        // Check the actual scrolling container independently of its tree depth.
+        assert!(app.frame().layout.scrollable_boxes().any(|node| {
+            node.scroll.max_offset.y > 100_000. * f64::from(ROW_HEIGHT) && node.scroll.offset.y > 0.
+        }));
         app.find_visible(Query::new().named(&format!("Reading {peak}")))?
             .click()?;
         app.key(Key::End)?;

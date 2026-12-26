@@ -160,6 +160,13 @@ fn pooled_and_fresh_boxes_match_after_reorder_growth_and_clipping_changes() {
         let reused = build(&mut pooled);
         let fresh = build(&mut reference);
         assert_eq!(reused.boxes(), fresh.boxes());
+        assert!(
+            reused
+                .scrollable_boxes()
+                .eq(fresh.boxes().iter().filter(|node| {
+                    node.scroll.max_offset.x > 0. || node.scroll.max_offset.y > 0.
+                }))
+        );
         assert!(reused.changes_since(&fresh).is_empty());
         drop(previous.replace(reused));
     }

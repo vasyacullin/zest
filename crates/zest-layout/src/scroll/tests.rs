@@ -34,6 +34,44 @@ fn fixture() -> Fixture {
 }
 
 #[test]
+fn scrollable_boxes_match_the_full_range_scan_after_clipping_and_resize() {
+    let f = fixture();
+    let mut tree = LayoutTree::default();
+    let mut retained = Vec::new();
+    for clipped in [true, false, true] {
+        tree.sync(&f.scene, |id| f.style(id, zero(), clipped, zero()))
+            .unwrap();
+        for (w, h) in [
+            (100., 80.),
+            (240., 80.),
+            (100., 200.),
+            (240., 200.),
+            (0., 0.),
+        ] {
+            let frame = tree.compute(Size::new(w, h)).unwrap().snapshot;
+            if w == 100. && h == 80. && clipped {
+                assert!(
+                    frame
+                        .scrollable_boxes()
+                        .map(|b| &b.id)
+                        .eq([&f.root, &f.inner])
+                );
+            }
+            retained.push(frame);
+        }
+    }
+    tree.trim_memory();
+    for snapshot in retained {
+        let all = snapshot
+            .boxes()
+            .iter()
+            .filter(|node| node.scroll.max_offset.x > 0. || node.scroll.max_offset.y > 0.);
+        assert!(snapshot.scrollable_boxes().eq(all.clone()));
+        assert!(snapshot.scrollable_boxes().rev().eq(all.rev()));
+    }
+}
+
+#[test]
 fn transform_only_edits_move_hits_without_measuring_or_changing_ranges() {
     let f = fixture();
     let viewport = Size::new(100., 80.);

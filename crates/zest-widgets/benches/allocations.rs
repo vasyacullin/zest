@@ -119,6 +119,7 @@ fn projection(keys: &[String], samples: usize) -> Result<(), Box<dyn std::error:
         let frame = tree.compute(Size::new(300., 200.))?;
         assert_eq!(frame.snapshot.boxes()[1].bounds.origin.y, -offset);
         assert_eq!(frame.snapshot.boxes()[1].rounded_clips.len(), 2);
+        assert!(frame.snapshot.scrollable_boxes().map(|b| &b.id).eq([root]));
         assert_eq!(frame.stats.performed, step == 0);
         black_box(previous.replace(frame.snapshot));
         Ok(())

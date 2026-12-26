@@ -100,6 +100,10 @@ impl Hierarchy {
             .is_some_and(|p| self.ports[p.get() - 1].node == index)
     }
 
+    pub(super) fn ports(&self) -> &[ScrollPort] {
+        &self.ports
+    }
+
     pub(super) fn enclosing_port(&self, index: usize) -> Option<&ScrollPort> {
         let port = self.links[self.parent(index)?].port?;
         Some(&self.ports[port.get() - 1])

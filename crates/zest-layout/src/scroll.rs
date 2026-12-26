@@ -20,6 +20,7 @@ use super::*;
 /// })?;
 /// let frame = tree.compute(Size::new(200.0, 200.0))?.snapshot;
 /// assert_eq!(frame.scroll(&root).unwrap().max_offset.y, 80.0);
+/// assert!(frame.scrollable_boxes().map(|node| &node.id).eq([&root]));
 /// assert_eq!(frame.bounds(&child).unwrap().origin.y, -30.0);
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
@@ -58,6 +59,22 @@ fn overflow(extent: f64, size: f32) -> f64 {
         0.0
     } else {
         distance
+    }
+}
+
+impl LayoutSnapshot {
+    /// Iterate in declaration order over boxes with a positive scroll range
+    /// on either axis, including offscreen containers. Each appears once.
+    /// Check [LayoutBox::contains] before routing pointer input to a box.
+    ///
+    /// Uses the snapshot's clipping hierarchy, visiting only clipping boxes
+    /// and allocating no storage. Boxes remain valid for this snapshot.
+    pub fn scrollable_boxes(&self) -> impl DoubleEndedIterator<Item = &LayoutBox> {
+        self.0.hierarchy.ports().iter().filter_map(|port| {
+            let node = &self.0.boxes[port.node];
+            let max = node.scroll.max_offset;
+            (max.x > 0. || max.y > 0.).then_some(node)
+        })
     }
 }
 
