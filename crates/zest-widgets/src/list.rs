@@ -423,7 +423,7 @@ impl ListLayout {
                 .show_rows(ui, indices, &mut row_key, &mut build)
                 .is_err()
             {
-                ui.build.error = Some(UiError::InvalidWidget(id.clone(), "row key formatting"));
+                ui.report_invalid_widget(id, "row key formatting");
             }
             self.pins.clear();
             range

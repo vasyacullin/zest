@@ -172,6 +172,30 @@ fn command_slots_reuse_unique_storage_and_preserve_shared_and_weak_snapshots() {
 }
 
 #[test]
+fn reporting_a_custom_widget_error_aborts_before_reconciling_the_scene() {
+    let mut ctx = Context::new();
+    let input = FrameInput::new(360., 120.);
+    let mut draw = |fail| {
+        ctx.frame(input, |ui| {
+            let control = ui.button_ref("Apply");
+            if fail {
+                ui.report_invalid_widget(&control.id, "invalid preset");
+                ui.report_invalid_widget(&control.id, "second error");
+                ui.label_ref("Uncommitted");
+            }
+        })
+    };
+    let original = draw(false).unwrap();
+    let id = &original.layout.boxes()[1].id;
+    assert!(
+        matches!(draw(true), Err(UiError::InvalidWidget(widget, "invalid preset")) if &widget == id)
+    );
+    let recovered = draw(false).unwrap();
+    assert_eq!(recovered.stats.scene, UpdateStats::default());
+    assert_eq!(original.display_list, recovered.display_list);
+}
+
+#[test]
 fn failed_paint_drops_captures_and_keeps_the_last_successful_paragraph() {
     let calls = Rc::new(Cell::new(0));
     let mut ctx = Context::new();

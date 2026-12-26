@@ -645,10 +645,7 @@ impl Ui<'_> {
             };
             ui.panel_with_ref("backdrop", overlay, |ui, id| {
                 if ui.build.modal.replace(id.clone()).is_some() {
-                    ui.build.error = Some(UiError::InvalidWidget(
-                        id.clone(),
-                        "only one window modal may be open",
-                    ));
+                    ui.report_invalid_widget(id, "only one window modal may be open");
                 }
                 let result = ui.panel(dialog, build);
                 ui.finish_overlays(Some(id));
@@ -826,6 +823,18 @@ impl Ui<'_> {
     pub fn set_theme(&mut self, theme: Theme) {
         self.build.theme = Some(theme);
     }
+    /// Report an invalid parameter for a custom control or composite widget.
+    /// [Context::frame] returns [UiError::InvalidWidget] before committing
+    /// the scene. Use a response or panel ID to identify the affected control.
+    ///
+    /// This does not stop the UI closure or roll back application data.
+    /// Return from the widget builder after reporting the problem.
+    pub fn report_invalid_widget(&mut self, id: &WidgetId, reason: &'static str) {
+        self.build
+            .error
+            .get_or_insert_with(|| UiError::InvalidWidget(id.clone(), reason));
+    }
+
     pub fn request_repaint(&mut self) {
         self.request_repaint_after(Duration::ZERO);
     }

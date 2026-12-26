@@ -46,6 +46,41 @@ fn reject_overlapping_bindings_before_dispatch() {
 }
 
 #[test]
+fn invalid_control_height_keeps_the_palette_open_without_dispatching() -> Result<(), UiError> {
+    let registry = CommandRegistry::new([Command::new(Action::Save, "Save")]).unwrap();
+    let mut palette = CommandPalette::default();
+    let mut ctx = Context::new();
+    let input = FrameInput::new(550., 540.);
+    for height in [f32::NAN, -1., f32::INFINITY, f32::NEG_INFINITY] {
+        ctx.theme.control_height = height;
+        let result = ctx.frame(input, |ui| {
+            palette.open(ui);
+            assert_eq!(palette.show(ui, &registry), None);
+        });
+        assert!(matches!(
+            result,
+            Err(UiError::InvalidWidget(_, "command row height"))
+        ));
+        assert!(palette.is_open());
+        assert!(ctx.scene().modal_root().is_none());
+    }
+    ctx.theme = Theme::default();
+    ctx.frame(input, |ui| {
+        assert_eq!(palette.show(ui, &registry), None);
+    })?;
+    let save = ctx
+        .semantics()
+        .find_target(Query::new().named("Save"))
+        .unwrap();
+    assert!(ctx.activate(&save));
+    ctx.frame(input, |ui| {
+        assert_eq!(palette.show(ui, &registry), Some(&Action::Save));
+    })?;
+    assert!(!palette.is_open());
+    Ok(())
+}
+
+#[test]
 fn palette_uses_the_original_focus_and_rechecks_availability() {
     use Action::*;
     let mut registry = CommandRegistry::new([

@@ -84,14 +84,16 @@ impl Dashboard {
         })
     }
 
-    fn change_range(&mut self, minutes: usize) {
+    fn change_range(&mut self, minutes: usize) -> bool {
         let next = Readings::new(minutes);
-        if self.rows.resize_fixed(next.chart.values().len()) {
-            self.data = next;
-            self.table.select(None);
-            self.visible_selection_height = None;
-            self.rows.scroll_to(0);
+        if !self.rows.resize_fixed(next.chart.values().len()) {
+            return false;
         }
+        self.data = next;
+        self.table.select(None);
+        self.visible_selection_height = None;
+        self.rows.scroll_to(0);
+        true
     }
 
     fn reveal_selection(&mut self) {
@@ -166,8 +168,12 @@ impl Dashboard {
                 ui.panel(Panel::row().wrap().gap(6.), |ui| {
                     for (minutes, label) in [(1, "1 min"), (5, "5 min"), (15, "15 min")] {
                         let select = Button::borrowed(label).selected(self.data.minutes == minutes);
-                        if ui.add_keyed(minutes, select).clicked() && self.data.minutes != minutes {
-                            self.change_range(minutes);
+                        let response = ui.add_keyed(minutes, select);
+                        if response.clicked() && self.data.minutes != minutes {
+                            if !self.change_range(minutes) {
+                                ui.report_invalid_widget(&response.id, "sample list size");
+                                return;
+                            }
                             ui.request_repaint();
                         }
                     }

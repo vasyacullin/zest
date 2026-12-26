@@ -125,12 +125,13 @@ impl DataGrid {
         ui.push_id(key, |ui| {
             let h = ui.theme().control_height;
             let mut swap = None;
-            ui.panel(
+            let (filters, ()) = ui.panel_with_ref(
+                "filters",
                 Panel::row().height(h).edges(Edges {
                     right: 14.,
                     ..Default::default()
                 }),
-                |ui| {
+                |ui, _| {
                     for (i, col) in self.table.columns.iter().enumerate() {
                         let c = self.order[i];
                         ui.panel_with(c, col.panel(), |ui, _| {
@@ -179,7 +180,24 @@ impl DataGrid {
                 ui.request_repaint();
             }
             self.refresh();
-            let mut layout = ListLayout::fixed(self.visible.len(), h + 4.).unwrap();
+            let Some(mut layout) =
+                ListLayout::fixed(self.visible.len(), h + 4.).filter(|_| h >= 0.)
+            else {
+                // A finite height can still overflow the total. Leave the
+                // active editor untouched until a valid frame can be built.
+                ui.report_invalid_widget(&filters, "grid row height");
+                return TableResponse {
+                    range: ListRange {
+                        rows: 0..0,
+                        before: 0.,
+                        after: 0.,
+                        offset: 0.,
+                    },
+                    sort_changed: None,
+                    selection_changed: false,
+                    activated: None,
+                };
+            };
             let mut begin = None;
             // Losing focus to another control, filtering the row out or
             // scrolling it offscreen commits the edit. Never steal focus back.

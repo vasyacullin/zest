@@ -268,7 +268,14 @@ impl CommandPalette {
             let count = matches.len();
             let cancel = ui.escape_pressed() || ui.pressed_outside();
             let theme = ui.theme();
-            let step = f64::from(theme.control_height.clamp(1.0, 256.0) + 4.0);
+            let step = theme.control_height.clamp(1.0, 256.0) + 4.0;
+            let Some(mut rows) = ListLayout::fixed(count, step)
+                .filter(|_| theme.control_height.is_finite() && theme.control_height >= 0.)
+            else {
+                ui.report_invalid_widget(&search.id, "command row height");
+                return (false, None);
+            };
+            let step = f64::from(step);
             let visible = (((ui.viewport().height - 184.0) / step).floor() as usize)
                 .clamp(1, 7)
                 .min(registry.entries.len().max(1));
@@ -287,7 +294,6 @@ impl CommandPalette {
                 ui.caption("Esc to close");
                 return (cancel, None);
             }
-            let mut rows = ListLayout::fixed(count, step as f32).unwrap();
             self.selected = self.selected.min(count - 1);
             let current = self.selected;
             if search.key_pressed(Key::Down) {

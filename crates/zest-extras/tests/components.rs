@@ -6,6 +6,76 @@ use zest_widgets::{
 };
 
 #[test]
+fn grid_rejects_invalid_row_extents_and_recovers_with_the_same_data() -> Result<(), UiError> {
+    let mut ctx = Context::new();
+    let mut grid = DataGrid::new("cities", [Column::new("City")]);
+    grid.push(["Lisbon"]);
+    grid.push(["Tokyo"]);
+    let input = FrameInput::new(460., 320.);
+    let show = |grid: &mut DataGrid, ui: &mut Ui<'_>| grid.show(ui, "cities", 270.);
+    ctx.frame(input, |ui| {
+        assert_eq!(show(&mut grid, ui).range.rows, 0..2);
+    })?;
+    let cell = ctx
+        .semantics()
+        .find_target(Query::new().named("Cell 1 1"))
+        .unwrap();
+    // Start an edit and keep it uncommitted across the failed frames.
+    assert!(ctx.activate(&cell));
+    for _ in 0..2 {
+        ctx.frame(input, |ui| {
+            show(&mut grid, ui);
+        })?;
+    }
+    let editor = ctx
+        .semantics()
+        .find_target(Query::new().named("Cell 1 1"))
+        .unwrap();
+    assert!(ctx.replace_text(&editor, "Porto"));
+    ctx.frame(input, |ui| {
+        show(&mut grid, ui);
+    })?;
+    assert_eq!(ctx.editor_snapshot(editor.id()).unwrap().text(), "Porto");
+    for height in [
+        -5.,
+        -1.,
+        f32::NAN,
+        f32::INFINITY,
+        f32::NEG_INFINITY,
+        f32::MAX,
+    ] {
+        let result = ctx.frame(input, |ui| {
+            let theme = Theme {
+                control_height: height,
+                ..ui.theme()
+            };
+            let response = ui.with_theme(theme, |ui| show(&mut grid, ui));
+            assert!(response.range.rows.is_empty());
+            assert!(response.activated.is_none());
+            assert!(!response.selection_changed);
+        });
+        assert!(matches!(
+            result,
+            Err(UiError::InvalidWidget(_, "grid row height"))
+        ));
+        assert!(editor.is_live(ctx.scene()));
+        assert_eq!(ctx.scene().focused(), Some(editor.id()));
+        assert_eq!(grid.cell(0, 0), Some("Lisbon"));
+    }
+    ctx.frame(input, |ui| {
+        assert_eq!(show(&mut grid, ui).range.rows, 0..2);
+    })?;
+    assert!(editor.is_live(ctx.scene()));
+    assert_eq!(ctx.editor_snapshot(editor.id()).unwrap().text(), "Porto");
+    assert!(ctx.handle_event(Event::key(Key::Enter, true)));
+    ctx.frame(input, |ui| {
+        show(&mut grid, ui);
+    })?;
+    assert_eq!(grid.cell(0, 0), Some("Porto"));
+    Ok(())
+}
+
+#[test]
 fn grid_commits_on_focus_loss_and_cancels_on_escape() {
     let mut grid = DataGrid::new("data", [Column::new("City")]);
     grid.push(["London"]);

@@ -325,6 +325,14 @@ can arrive while the source application still has keyboard focus.
 
 ## Layout and custom widgets
 
+When a composite control cannot represent an input, call
+`ui.report_invalid_widget(&response.id, "row height")` and return from
+the control. For a panel, use the ID passed to `panel_with_ref`.
+The frame reports `UiError::InvalidWidget` before committing the new
+scene. The closure continues to run, so validate before changing your
+application model. The [dashboard](../examples/dashboard.rs) uses this
+pattern when changing the size of its sample list.
+
 Panels use logical pixels with Flexbox. A row centers its children on the
 cross axis. A column stretches them. Use `.grow()` for leftover space,
 `.wrap()` for flow across lines, `.scroll()` for a clipping scrollport and
