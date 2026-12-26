@@ -6,16 +6,20 @@ use super::{LayoutSnapshot, WidgetId};
 /// not entity generations, damage rectangles or cached paint commands.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LayoutChanges {
+    /// Paths with geometry only in the new snapshot.
     pub added: Vec<WidgetId>,
+    /// Paths with geometry only in the previous snapshot.
     pub removed: Vec<WidgetId>,
     /// Retained nodes whose bounds, layout bounds, effective clip, scroll
     /// metrics, parent or clip-children policy changed. Includes invisible nodes.
     pub changed: Vec<WidgetId>,
     /// The full declaration sequence differs, including additions/removals.
     pub order_changed: bool,
+    /// Whether the logical viewport dimensions differ.
     pub viewport_changed: bool,
 }
 impl LayoutChanges {
+    /// Whether geometry, membership, order and viewport all stayed the same.
     pub fn is_empty(&self) -> bool {
         self.added.is_empty()
             && self.removed.is_empty()

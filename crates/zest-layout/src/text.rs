@@ -8,9 +8,11 @@ use zest_text::raster::ShapedText;
 #[derive(Clone)]
 pub struct TextContent(pub(crate) Arc<ShapedText>);
 impl TextContent {
+    /// Take ownership of shaped text and assign a new measurement identity.
     pub fn new(text: ShapedText) -> Self {
         Self(Arc::new(text))
     }
+    /// Borrow the original shape for measurement or reflow.
     pub fn shaped(&self) -> &ShapedText {
         &self.0
     }

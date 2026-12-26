@@ -50,21 +50,32 @@ use zest_core::{
     geometry::{Affine, Logical, Point, Rect, RoundedClip, Size},
 };
 
+/// Failure while validating inputs, measuring content or computing a layout.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LayoutError {
+    /// A widget's style failed validation before synchronization.
     InvalidStyle {
+        /// Identity of the widget with the invalid style.
         widget: WidgetId,
+        /// Name of the rejected style field.
         field: &'static str,
     },
+    /// A viewport dimension is negative, nonfinite or outside the finite `f32` range.
     InvalidViewport,
+    /// A widget's computed bounds or composed transform cannot be projected safely.
     InvalidGeometry(WidgetId),
+    /// Measured text was supplied for a node with children.
     #[cfg(feature = "text")]
     TextOnContainer(WidgetId),
+    /// The text engine could not measure a leaf.
     #[cfg(feature = "text")]
     TextMeasurement {
+        /// Identity of the leaf being measured.
         widget: WidgetId,
+        /// Diagnostic from the text engine.
         reason: String,
     },
+    /// Diagnostic returned by the underlying layout engine.
     Engine(String),
 }
 impl fmt::Display for LayoutError {
@@ -96,25 +107,59 @@ impl fmt::Display for LayoutError {
 }
 impl std::error::Error for LayoutError {}
 
+/// Changes applied by one synchronization of a [LayoutTree] with a scene.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SyncStats {
+    /// New scene nodes inserted into the retained layout.
     pub created: usize,
+    /// Nodes removed from the previous layout.
     pub removed: usize,
+    /// Retained nodes whose style changed, including projection-only changes.
     pub restyled: usize,
     /// Retained nodes whose measured content identity changed.
     pub content_changed: usize,
     /// Updated child lists, including the private viewport root.
     pub children_changed: usize,
 }
+/// Layout and measurement work performed by one [LayoutTree::compute] call.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ComputeStats {
+    /// Whether the layout engine ran. Scrolling, transforms and clipping can
+    /// produce a new snapshot while this flag stays `false`.
+    ///
+    /// ```
+    /// use zest_core::{Scene, geometry::{Affine, Size}};
+    /// use zest_layout::{LayoutTree, Length, Style};
+    ///
+    /// let mut scene = Scene::default();
+    /// scene.update(|ui| { ui.button("retry", "Retry"); })?;
+    /// let mut tree = LayoutTree::default();
+    /// let style = |x| Style {
+    ///     width: Length::Px(60.0),
+    ///     height: Length::Px(24.0),
+    ///     transform: Affine::translation(x, 0.0),
+    ///     ..Style::default()
+    /// };
+    /// let size = Size::new(200.0, 80.0);
+    /// tree.sync(&scene, |_| style(0.0))?;
+    /// let first = tree.compute(size)?;
+    /// tree.sync(&scene, |_| style(12.5))?;
+    /// let shifted = tree.compute(size)?;
+    /// assert!(!shifted.stats.performed);
+    /// assert!(!shifted.snapshot.same_snapshot(&first.snapshot));
+    /// assert_eq!(shifted.snapshot.boxes()[0].transformed_bounds().origin.x, 12.5);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
     pub performed: bool,
     /// Calls to intrinsic content measurement; not total Taffy node visits.
     pub measured_leaves: usize,
 }
+/// Projected geometry of one widget in logical coordinates.
 #[derive(Clone, Debug, PartialEq)]
 pub struct LayoutBox {
+    /// Map the scrolled bounds into the window, including ancestor transforms.
     pub transform: Affine<Logical, Logical>,
+    /// Scene identity associated with this box.
     pub id: WidgetId,
     /// Absolute, unrounded logical bounds after ancestor scrolling, relative to
     /// the viewport origin. Used for painting, clipping and hit testing.
@@ -122,6 +167,7 @@ pub struct LayoutBox {
     /// Absolute bounds before scrolling. Sizes match `bounds`; positions remain
     /// stable when only clip/scroll properties change.
     pub layout_bounds: Rect<Logical>,
+    /// Applied content offset and maximum scroll distances for this node.
     pub scroll: ScrollMetrics,
     /// Rectangular intersection of the viewport and ancestor clips.
     pub clip: Rect<Logical>,
@@ -154,6 +200,8 @@ impl LayoutBox {
         )
     }
 
+    /// Intersect the box with the conservative local clip, returning `None`
+    /// when the intersection is empty.
     pub fn local_visible_bounds(&self) -> Option<Rect<Logical>> {
         self.bounds.intersection(&self.local_clip())
     }
@@ -193,6 +241,7 @@ impl LayoutBox {
         Some(self.transform.inverse()?.map(point))
     }
 
+    /// Return the axis-aligned window extent before clipping, including transforms.
     pub fn transformed_bounds(&self) -> Rect<Logical> {
         if self.transform == Affine::IDENTITY {
             return self.bounds;
@@ -212,9 +261,11 @@ struct SnapshotData {
 #[derive(Clone, Debug)]
 pub struct LayoutSnapshot(Arc<SnapshotData>);
 impl LayoutSnapshot {
+    /// Return the logical size of the viewport used to compute this snapshot.
     pub fn viewport(&self) -> Size<Logical> {
         self.0.viewport
     }
+    /// Borrow the projected boxes in parent-before-child declaration order.
     pub fn boxes(&self) -> &[LayoutBox] {
         &self.0.boxes
     }
@@ -234,12 +285,14 @@ impl LayoutSnapshot {
         })
         .map(|i| &self.0.boxes[i])
     }
+    /// Map a window point into a widget's layout space. Unknown IDs leave it unchanged.
     pub fn local_point(&self, id: &WidgetId, p: Point<Logical>) -> Point<Logical> {
         self.0
             .index
             .get(id)
             .map_or(p, |&i| self.0.boxes[i].local_point(p))
     }
+    /// Look up scrolled logical bounds before applying the widget's transform or clip.
     pub fn bounds(&self, id: &WidgetId) -> Option<Rect<Logical>> {
         self.0
             .index
@@ -254,19 +307,24 @@ impl LayoutSnapshot {
             .get(id)
             .and_then(|&index| self.0.boxes[index].visible_bounds())
     }
+    /// Return the node's scroll metrics, or `None` if it has no box.
     pub fn scroll(&self, id: &WidgetId) -> Option<ScrollMetrics> {
         self.0
             .index
             .get(id)
             .map(|&index| self.0.boxes[index].scroll)
     }
+    /// Check whether both handles share the very same snapshot storage.
     pub fn same_snapshot(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.0, &other.0)
     }
 }
+/// Published geometry and work counters for one [LayoutTree::compute] call.
 #[derive(Clone, Debug)]
 pub struct ComputedLayout {
+    /// Immutable geometry that remains readable across subsequent updates.
     pub snapshot: LayoutSnapshot,
+    /// Work performed during this call, including any intrinsic measurements.
     pub stats: ComputeStats,
 }
 struct Entry {
@@ -391,9 +449,11 @@ impl Default for LayoutTree {
     }
 }
 impl LayoutTree {
+    /// Count synchronized scene nodes, excluding the internal viewport root.
     pub fn len(&self) -> usize {
         self.entries.len()
     }
+    /// Whether the tree has no synchronized scene nodes.
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }

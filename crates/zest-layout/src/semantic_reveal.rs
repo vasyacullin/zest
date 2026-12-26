@@ -12,9 +12,11 @@ pub struct SemanticScrollAdjustment {
     offset: Point<Logical>,
 }
 impl SemanticScrollAdjustment {
+    /// Borrow the observed scroll container whose offset would change.
     pub fn owner(&self) -> &SemanticTarget {
         &self.owner
     }
+    /// Return the proposed absolute content offset in logical units.
     pub fn offset(&self) -> Point<Logical> {
         self.offset
     }
@@ -31,9 +33,11 @@ pub struct SemanticRevealPlan {
     visible_bounds: Rect<Logical>,
 }
 impl SemanticRevealPlan {
+    /// Borrow the observed widget instance that the plan would bring into view.
     pub fn target(&self) -> &SemanticTarget {
         &self.target
     }
+    /// Borrow the exact layout used to calculate this plan.
     pub fn source_layout(&self) -> &LayoutSnapshot {
         &self.source
     }
@@ -41,6 +45,7 @@ impl SemanticRevealPlan {
     pub fn adjustments(&self) -> &[SemanticScrollAdjustment] {
         &self.adjustments
     }
+    /// Return the predicted clipped bounds after all proposed scroll changes.
     pub fn visible_bounds(&self) -> Rect<Logical> {
         self.visible_bounds
     }

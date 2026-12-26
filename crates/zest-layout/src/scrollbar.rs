@@ -1,10 +1,14 @@
 use crate::{Axis, ScrollMetrics};
 use zest_core::geometry::{Logical, Point, Rect};
 
+/// Region under the pointer on a scrollbar track.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ScrollbarPart {
+    /// Track between the start edge and the thumb.
     BeforeThumb,
+    /// The draggable indicator of the current content offset.
     Thumb,
+    /// Track between the thumb and the end edge.
     AfterThumb,
 }
 
@@ -96,24 +100,31 @@ impl ScrollbarGeometry {
             max_offset,
         })
     }
+    /// Return the complete logical track rectangle, including the thumb.
     pub fn track(self) -> Rect<Logical> {
         self.track
     }
+    /// Return the direction of travel, horizontal for rows and vertical for columns.
     pub fn axis(self) -> Axis {
         self.axis
     }
+    /// Return the draggable thumb's current logical bounds.
     pub fn thumb(self) -> Rect<Logical> {
         self.thumb
     }
+    /// Return the length of the visible content area along this axis.
     pub fn viewport_extent(self) -> f64 {
         self.viewport_extent
     }
+    /// Return the largest legal content offset on the selected axis.
     pub fn max_offset(self) -> f64 {
         self.max_offset
     }
+    /// Return the current clamped offset in logical content units.
     pub fn offset(self) -> f64 {
         self.offset
     }
+    /// Identify the part at this point, returning `None` outside the track.
     pub fn hit_test(self, point: Point<Logical>) -> Option<ScrollbarPart> {
         if !self.track.contains(point) {
             return None;
@@ -131,6 +142,25 @@ impl ScrollbarGeometry {
             ScrollbarPart::AfterThumb
         })
     }
+    /// Page toward the indicated side by one viewport and clamp to the content
+    /// range. A hit on the thumb keeps the current offset.
+    ///
+    /// ```
+    /// use zest_core::geometry::{Point, Rect};
+    /// use zest_layout::{Axis, ScrollMetrics, ScrollbarGeometry, ScrollbarPart};
+    ///
+    /// let metrics = ScrollMetrics {
+    ///     offset: Point::new(0., 250.),
+    ///     max_offset: Point::new(0., 300.),
+    /// };
+    /// let track = Rect::from_xywh(0., 0., 8., 100.);
+    /// let bar = ScrollbarGeometry::new(track, Axis::Column, 100., metrics, 16.)
+    ///     .ok_or("expected a scrollable track")?;
+    /// assert_eq!(bar.hit_test(Point::new(4., 95.)), Some(ScrollbarPart::AfterThumb));
+    /// assert_eq!(bar.page_offset(ScrollbarPart::AfterThumb), 300.);
+    /// assert_eq!(bar.page_offset(ScrollbarPart::BeforeThumb), 150.);
+    /// # Ok::<(), &'static str>(())
+    /// ```
     pub fn page_offset(self, part: ScrollbarPart) -> f64 {
         let step = self.viewport_extent.min(self.max_offset);
         match part {

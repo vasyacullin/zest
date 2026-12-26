@@ -9,10 +9,13 @@ use zest_core::{
 /// Missing geometry differs from a known box whose visible bounds are empty.
 #[derive(Clone, Copy, Debug)]
 pub struct SemanticViewNode<'a> {
+    /// The node recorded by the semantic snapshot.
     pub semantic: &'a SemanticNode,
+    /// The box with the same widget path, if present in the paired layout.
     pub geometry: Option<&'a LayoutBox>,
 }
 impl SemanticViewNode<'_> {
+    /// Return clipped window bounds, or `None` for absent or fully clipped geometry.
     pub fn visible_bounds(&self) -> Option<Rect<Logical>> {
         self.geometry.and_then(LayoutBox::visible_bounds)
     }
@@ -60,9 +63,11 @@ impl LayoutSnapshot {
     }
 }
 impl SemanticView {
+    /// Borrow the layout snapshot used to project each match.
     pub fn layout(&self) -> &LayoutSnapshot {
         &self.layout
     }
+    /// Borrow the semantic snapshot used for queries and instance bindings.
     pub fn semantics(&self) -> &SemanticSnapshot {
         &self.semantics
     }
@@ -77,6 +82,7 @@ impl SemanticView {
                 .map(|&index| &self.layout.0.boxes[index]),
         }
     }
+    /// Look up an observed semantic node and attach any matching geometry.
     pub fn node(&self, id: &WidgetId) -> Option<SemanticViewNode<'_>> {
         self.semantics.node(id).map(|node| self.project(node))
     }
@@ -87,6 +93,7 @@ impl SemanticView {
     ) -> impl ExactSizeIterator<Item = SemanticViewNode<'_>> + DoubleEndedIterator {
         self.semantics.nodes().iter().map(|node| self.project(node))
     }
+    /// Return matching observations in declaration order, including hidden ones.
     pub fn find_all(&self, query: SemanticQuery<'_>) -> Vec<SemanticViewNode<'_>> {
         self.semantics
             .find_all(query)
@@ -94,6 +101,8 @@ impl SemanticView {
             .map(|node| self.project(node))
             .collect()
     }
+    /// Require one semantic match regardless of visibility. Use [Self::find_visible]
+    /// to exclude hidden nodes before testing for ambiguity.
     pub fn find(&self, query: SemanticQuery<'_>) -> Result<SemanticViewNode<'_>, FindError> {
         self.semantics.find(query).map(|node| self.project(node))
     }
