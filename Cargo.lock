@@ -5538,11 +5538,13 @@ dependencies = [
 name = "zest-widgets"
 version = "0.3.0"
 dependencies = [
+ "hashbrown 0.17.1",
  "image",
  "resvg",
  "rustc_lexer",
  "serde",
  "serde_json",
+ "smallvec",
  "tempfile",
  "unicode-segmentation",
  "zest-core",

@@ -8,6 +8,8 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+hashbrown = { version = "0.17.1", default-features = false }
+smallvec = "1.16"
 zest-derive = { path = "../zest-derive" }
 rustc_lexer = "=0.1.0"
 image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg", "webp"], optional = true }

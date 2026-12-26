@@ -3,7 +3,9 @@ use crate::{
     ui::{Node, Visual},
     *,
 };
-use std::{collections::HashMap, sync::Arc};
+use hashbrown::{Equivalent, hash_map::EntryRef};
+use smallvec::SmallVec;
+use std::{collections::HashMap, hash::RandomState, sync::Arc};
 use unicode_segmentation::UnicodeSegmentation;
 use zest_core::resource::ResourceArena;
 use zest_layout::{LayoutBox, TextContent};
@@ -14,7 +16,7 @@ use zest_text::raster::{
 };
 
 pub(crate) struct Run {
-    pub text: Arc<str>,
+    pub text: String,
     pub font: Font,
     pub color: Option<Color>,
     pub align: Align,
@@ -25,20 +27,13 @@ pub(crate) struct Run {
 impl Run {
     pub fn new(text: String, font: Font) -> Self {
         Self {
-            text: text.into(),
+            text,
             font,
             color: None,
             align: Align::Start,
             wrap: false,
             ellipsis: false,
             content: None,
-        }
-    }
-    fn key(&self) -> ShapeKey {
-        ShapeKey {
-            text: self.text.clone(),
-            size: self.font.size.to_bits(),
-            weight: self.font.weight,
         }
     }
 }
@@ -49,13 +44,17 @@ pub(crate) struct Tile {
     pub bitmap: Arc<RasterizedText>,
 }
 
+// Short paragraphs use a single shared bitmap. Keep its handle inline in
+// both positioned labels and canvas text, including clones of canvas labels.
+type Tiles = SmallVec<[Tile; 1]>;
+
 /// A shaped label for this frame's canvas callbacks. Use [Ui::canvas_text]
 /// on each declaration to register its pixels with the current frame.
 #[derive(Clone)]
 pub struct CanvasText {
     size: Size<Logical>,
     scale: f64,
-    tiles: Vec<Tile>,
+    tiles: Tiles,
 }
 
 impl CanvasText {
@@ -89,7 +88,7 @@ impl Ui<'_> {
     ) -> Result<CanvasText, RasterError> {
         let run = Run::new(text.into(), font);
         let stats = &mut self.build.stats;
-        let natural = &self.cache.shape(&run, stats)?.natural;
+        let natural = &self.cache.shape(&run.text, run.font, stats)?.natural;
         let size = Size::new(f64::from(natural.width), f64::from(natural.height));
         let rect = Rect::new(Point::new(0., 0.), size);
         let prepared = self.cache.prepare(&run, rect, rect, None, stats)?;
@@ -132,7 +131,7 @@ pub(crate) fn paint_tiles(
 }
 
 pub(crate) struct Positioned {
-    pub tiles: Vec<Tile>,
+    pub tiles: Tiles,
     pub paragraph: Arc<ParagraphLayout>,
     pub origin: Point<Logical>,
     pub clip: Rect<Logical>,
@@ -141,11 +140,20 @@ pub(crate) struct Positioned {
 }
 
 #[derive(PartialEq, Eq, Hash)]
-struct ShapeKey {
-    text: Arc<str>,
+struct ShapeKey<T> {
+    text: T,
     size: u32,
     weight: u16,
 }
+
+type ShapeMap = hashbrown::HashMap<ShapeKey<Box<str>>, Shaped, RandomState>;
+
+impl Equivalent<ShapeKey<Box<str>>> for ShapeKey<&str> {
+    fn equivalent(&self, key: &ShapeKey<Box<str>>) -> bool {
+        self.size == key.size && self.weight == key.weight && self.text == key.text.as_ref()
+    }
+}
+
 struct Shaped {
     content: TextContent,
     natural: TextMeasurement,
@@ -178,20 +186,21 @@ const TILE: [u32; 2] = [512, 256];
 
 /// Keep short labels independent of their screen position and clip. Only large
 /// paragraphs are divided into a grid anchored to the paragraph origin.
-fn regions(
+fn for_each_region(
     paragraph: &ParagraphLayout,
     clip: Rect<Logical>,
     origin: Point<Logical>,
     font: Font,
-) -> Result<Vec<Region>, RasterError> {
+    mut visit: impl FnMut(Region) -> Result<(), RasterError>,
+) -> Result<(), RasterError> {
     if paragraph.text().is_empty() {
-        return Ok(Vec::new());
+        return Ok(());
     }
     let (width, height) = paragraph.size();
     let dpi = paragraph.scale();
     if width * dpi <= 2048.0 && height * dpi <= 1536.0 && width * height * dpi * dpi <= 1_048_576.0
     {
-        return Ok(vec![Region::Whole]);
+        return visit(Region::Whole);
     }
     let scale = f64::from(dpi);
     let tile_indices = |start: f64, extent: f64, edge: f32, step: u32| {
@@ -204,17 +213,25 @@ fn regions(
     let x = tile_indices(clip.origin.x - origin.x, clip.size.width, width, TILE[0]);
     let y = tile_indices(clip.origin.y - origin.y, clip.size.height, height, TILE[1]);
     let count = x.len().saturating_mul(y.len());
+    if count == 0 {
+        return Ok(());
+    }
     // Reject impractical synthetic viewports before allocating tile memory.
     if count > 256 {
         return Err(RasterError::LayoutTooLarge);
     }
-    let mut parts = Vec::with_capacity(count);
     for row in y {
+        let top = row
+            .checked_mul(TILE[1] as i32)
+            .ok_or(RasterError::LayoutTooLarge)?;
         for col in x.clone() {
-            parts.push(Region::Tile([col * TILE[0] as i32, row * TILE[1] as i32]));
+            let left = col
+                .checked_mul(TILE[0] as i32)
+                .ok_or(RasterError::LayoutTooLarge)?;
+            visit(Region::Tile([left, top]))?;
         }
     }
-    Ok(parts)
+    Ok(())
 }
 
 /// Shape each candidate with its actual suffix. Subtracting an average glyph
@@ -228,7 +245,7 @@ fn ellipsize(
     stats: &mut FrameStats,
 ) -> Result<ParagraphLayout, RasterError> {
     const MARK: &str = "…";
-    let families: Vec<_> = families.iter().map(String::as_str).collect();
+    let families: SmallVec<[_; 4]> = families.iter().map(String::as_str).collect();
     let mut shape = |text: &str| {
         stats.shaped += 1;
         rasterizer
@@ -295,13 +312,67 @@ fn ellipsize(
     Ok(best)
 }
 
-/// Fonts are immutable during a cache's lifetime. All shapes are tied to
-/// the current DPI. Only entries referenced in this frame survive the sweep.
-pub(crate) struct TextCache {
+struct Fonts {
     rasterizer: Rasterizer,
     families: Vec<String>,
     scale: f32,
-    shapes: HashMap<ShapeKey, Shaped>,
+}
+
+impl Fonts {
+    // Measure, menu sizing and painting share this lookup. Only a miss
+    // copies the label into a retained key. No Arc is needed per declaration.
+    fn shape<'a>(
+        &mut self,
+        shapes: &'a mut ShapeMap,
+        text: &str,
+        font: Font,
+        stats: &mut FrameStats,
+    ) -> Result<&'a mut Shaped, RasterError> {
+        let key = ShapeKey {
+            text,
+            size: font.size.to_bits(),
+            weight: font.weight,
+        };
+        let shape = match shapes.entry_ref(&key) {
+            EntryRef::Occupied(e) => e.into_mut(),
+            EntryRef::Vacant(e) => {
+                let families: SmallVec<[_; 4]> = self.families.iter().map(String::as_str).collect();
+                let shape = self.rasterizer.shape_weighted(
+                    text,
+                    &families,
+                    ShapeOptions {
+                        font_size: font.size,
+                        scale: self.scale,
+                    },
+                    font.weight,
+                )?;
+                let natural = shape.measure(MeasureWidth::MaxContent)?;
+                stats.shaped += 1;
+                e.insert_with_key(
+                    ShapeKey {
+                        text: text.into(),
+                        size: key.size,
+                        weight: key.weight,
+                    },
+                    Shaped {
+                        content: TextContent::new(shape),
+                        natural,
+                        used: true,
+                        paragraphs: HashMap::new(),
+                    },
+                )
+            }
+        };
+        shape.used = true;
+        Ok(shape)
+    }
+}
+
+/// Fonts are immutable during a cache's lifetime. All shapes are tied to
+/// the current DPI. Only entries referenced in this frame survive the sweep.
+pub(crate) struct TextCache {
+    fonts: Fonts,
+    shapes: ShapeMap,
     ids: ResourceArena<ImageResource, ()>,
 }
 impl TextCache {
@@ -319,24 +390,26 @@ impl TextCache {
             return Err(RasterError::InvalidOptions);
         }
         Ok(Self {
-            rasterizer,
-            families,
-            scale: 1.0,
-            shapes: HashMap::new(),
+            fonts: Fonts {
+                rasterizer,
+                families,
+                scale: 1.0,
+            },
+            shapes: ShapeMap::default(),
             ids: ResourceArena::default(),
         })
     }
 
     pub fn glyph_cache_stats(&self) -> zest_text::raster::GlyphCacheStats {
-        self.rasterizer.glyph_cache_stats()
+        self.fonts.rasterizer.glyph_cache_stats()
     }
 
     pub fn set_glyph_cache_budget(&mut self, bytes: usize) {
-        self.rasterizer.set_glyph_cache_budget(bytes);
+        self.fonts.rasterizer.set_glyph_cache_budget(bytes);
     }
 
     pub fn trim_memory(&mut self) {
-        self.rasterizer.trim_memory();
+        self.fonts.rasterizer.trim_memory();
         for shape in self.shapes.values_mut() {
             for paragraph in shape.paragraphs.values_mut() {
                 paragraph.tiles = HashMap::new();
@@ -347,10 +420,10 @@ impl TextCache {
     }
 
     pub fn begin(&mut self, scale: ScaleFactor) {
-        if scale.get() as f32 != self.scale {
+        if scale.get() as f32 != self.fonts.scale {
             self.shapes.clear();
             self.ids = ResourceArena::default();
-            self.scale = scale.get() as f32;
+            self.fonts.scale = scale.get() as f32;
         }
         for shape in self.shapes.values_mut() {
             shape.used = false;
@@ -363,32 +436,13 @@ impl TextCache {
         }
     }
 
-    fn shape(&mut self, run: &Run, stats: &mut FrameStats) -> Result<&mut Shaped, RasterError> {
-        let shape = match self.shapes.entry(run.key()) {
-            std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
-            std::collections::hash_map::Entry::Vacant(e) => {
-                let families = self.families.iter().map(String::as_str).collect::<Vec<_>>();
-                let shape = self.rasterizer.shape_weighted(
-                    &run.text,
-                    &families,
-                    ShapeOptions {
-                        font_size: run.font.size,
-                        scale: self.scale,
-                    },
-                    run.font.weight,
-                )?;
-                let natural = shape.measure(MeasureWidth::MaxContent)?;
-                stats.shaped += 1;
-                e.insert(Shaped {
-                    content: TextContent::new(shape),
-                    natural,
-                    used: true,
-                    paragraphs: HashMap::new(),
-                })
-            }
-        };
-        shape.used = true;
-        Ok(shape)
+    fn shape(
+        &mut self,
+        text: &str,
+        font: Font,
+        stats: &mut FrameStats,
+    ) -> Result<&mut Shaped, RasterError> {
+        self.fonts.shape(&mut self.shapes, text, font, stats)
     }
 
     pub(crate) fn line_width(
@@ -397,15 +451,16 @@ impl TextCache {
         font: Font,
         stats: &mut FrameStats,
     ) -> Result<f64, RasterError> {
-        let run = Run::new(text.into(), font);
-        Ok(f64::from(self.shape(&run, stats)?.natural.width.ceil()))
+        Ok(f64::from(
+            self.shape(text, font, stats)?.natural.width.ceil(),
+        ))
     }
 
     pub fn measure(&mut self, node: &mut Node, stats: &mut FrameStats) -> Result<(), RasterError> {
         let Some(run) = &mut node.text else {
             return Ok(());
         };
-        let shape = self.shape(run, stats)?;
+        let shape = self.shape(&run.text, run.font, stats)?;
         if matches!(node.visual, Visual::Editor(_)) {
             // Text entry boxes retain their width while the user types.
             return Ok(());
@@ -457,9 +512,8 @@ impl TextCache {
         stats: &mut FrameStats,
     ) -> Result<Positioned, RasterError> {
         let shape = self
-            .shapes
-            .get_mut(&run.key())
-            .expect("measured during layout");
+            .fonts
+            .shape(&mut self.shapes, &run.text, run.font, stats)?;
         let width = rect.size.width as f32;
         let flow = if width >= shape.natural.width {
             Flow::Natural
@@ -478,9 +532,9 @@ impl TextCache {
                     Flow::Natural => shaped.reflow(MeasureWidth::MaxContent)?,
                     Flow::Wrap(_) => shaped.reflow(MeasureWidth::Definite(width))?,
                     Flow::Ellipsis(_) => ellipsize(
-                        &mut self.rasterizer,
-                        &self.families,
-                        self.scale,
+                        &mut self.fonts.rasterizer,
+                        &self.fonts.families,
+                        self.fonts.scale,
                         run,
                         width,
                         stats,
@@ -516,19 +570,20 @@ impl TextCache {
         } else {
             None
         };
-        let scale = f64::from(self.scale);
+        let scale = f64::from(self.fonts.scale);
         origin.x = (origin.x * scale).round() / scale;
         origin.y = (origin.y * scale).round() / scale;
-        let mut tiles = Vec::new();
-        for region in regions(&paragraph, clip, origin, run.font)? {
+        let mut tiles = Tiles::new();
+        for_each_region(&paragraph, clip, origin, run.font, |region| {
             let cache = match reflow.tiles.entry(region) {
                 std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
                 std::collections::hash_map::Entry::Vacant(e) => {
                     let bitmap = Arc::new(match region {
-                        Region::Whole => self.rasterizer.rasterize_layout(&paragraph)?,
-                        Region::Tile(at) => {
-                            self.rasterizer.rasterize_region(&paragraph, at, TILE)?
-                        }
+                        Region::Whole => self.fonts.rasterizer.rasterize_layout(&paragraph)?,
+                        Region::Tile(at) => self
+                            .fonts
+                            .rasterizer
+                            .rasterize_region(&paragraph, at, TILE)?,
                     });
                     stats.rasterized += 1;
                     e.insert(Cached {
@@ -542,7 +597,8 @@ impl TextCache {
             };
             cache.used = true;
             tiles.push(cache.tile.clone());
-        }
+            Ok(())
+        })?;
         Ok(Positioned {
             truncated: matches!(flow, Flow::Ellipsis(_)),
             tiles,
@@ -568,3 +624,6 @@ impl TextCache {
         });
     }
 }
+
+#[cfg(all(test, feature = "default-fonts"))]
+mod tests;

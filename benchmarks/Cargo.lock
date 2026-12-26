@@ -5591,7 +5591,9 @@ dependencies = [
 name = "zest-widgets"
 version = "0.3.0"
 dependencies = [
+ "hashbrown 0.17.2",
  "rustc_lexer",
+ "smallvec",
  "unicode-segmentation",
  "zest-core",
  "zest-derive",

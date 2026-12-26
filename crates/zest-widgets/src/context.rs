@@ -222,7 +222,7 @@ impl Context {
     pub fn trim_memory(&mut self) {
         self.cache.trim_memory();
         for text in self.paragraphs.values_mut() {
-            text.tiles = Vec::new();
+            text.tiles = Default::default();
         }
     }
 

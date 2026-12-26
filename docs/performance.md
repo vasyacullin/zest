@@ -81,6 +81,15 @@ for the active slot. Neither value measures CPU allocation traffic.
 
 ## Widget frames
 
+Natural text measurement, menu sizing and painting use the same shape
+cache. Lookup borrows the label and includes font size and weight. A scale
+change clears the cache. Wrapped and ellipsized paragraphs retain separate
+layouts per width. Only entries used in the current frame survive the sweep.
+Short labels keep a single bitmap handle inline. Large paragraphs visit
+only tiles intersecting the local clip, in row order. The cache owns the
+pixels, so cloning a short canvas label does not copy its bitmap or allocate
+a vector of handles.
+
 Run the [CPU benchmark](../crates/zest-widgets/benches/frames.rs) from the
 workspace root. Both commands use the same optimized executable.
 
