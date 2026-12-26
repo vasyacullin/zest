@@ -2,6 +2,8 @@ name: Rust
 on: [push, pull_request]
 jobs:
   check:
+    env:
+      RUSTDOCFLAGS: -D warnings -D missing-docs
     strategy:
       fail-fast: false
       matrix:
@@ -20,6 +22,8 @@ jobs:
         run: python3 -B benchmarks/test_report.py
       - run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
       - run: cargo test --workspace --all-features --locked
+      - name: Check public API documentation
+        run: cargo doc --workspace --lib --all-features --no-deps --locked
       - run: cargo check -p zest --no-default-features --locked
       - run: cargo check -p zest --features widgets --locked
       - run: cargo test -p zest --features paths --locked --doc
@@ -35,18 +39,21 @@ jobs:
         run: |
           rustup target add wasm32-unknown-unknown
           cargo clippy -p zest-browser --target wasm32-unknown-unknown --locked -- -D warnings
+          cargo doc -p zest-web -p zest-browser --lib --no-deps --target wasm32-unknown-unknown --locked
       - if: runner.os == 'Linux'
         name: Check NativeActivity on Android ARM64
         run: |
           rustup target add aarch64-linux-android
           cargo clippy -p zest-android -p zest-adaptive --all-targets --target aarch64-linux-android --locked -- -D warnings
           cargo clippy -p zest-android --features native-theme --target aarch64-linux-android --locked -- -D warnings
+          cargo doc -p zest-platform -p zest-android --lib --no-deps --target aarch64-linux-android --locked
       - if: runner.os == 'macOS'
         name: Check iOS device target and build the simulator bundle
         run: |
           if [ "$(uname -m)" = arm64 ]; then sim=aarch64-apple-ios-sim; else sim=x86_64-apple-ios; fi
           rustup target add aarch64-apple-ios "$sim"
           IPHONEOS_DEPLOYMENT_TARGET=15.0 cargo clippy -p zest-adaptive --target aarch64-apple-ios --locked -- -D warnings
+          IPHONEOS_DEPLOYMENT_TARGET=15.0 cargo doc -p zest-platform -p zest-adaptive --lib --no-deps --target aarch64-apple-ios --locked
           bash demos/adaptive/ios/build-simulator.sh
       - run: cargo run -p zest-headless --locked
       - run: cargo run -p zest-text-demo --locked
