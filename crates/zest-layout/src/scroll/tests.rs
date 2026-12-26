@@ -32,6 +32,96 @@ fn fixture() -> Fixture {
         outside,
     }
 }
+
+#[test]
+fn transform_only_edits_move_hits_without_measuring_or_changing_ranges() {
+    let f = fixture();
+    let viewport = Size::new(100., 80.);
+    let mut tree = LayoutTree::default();
+    tree.sync(&f.scene, |id| f.style(id, zero(), false, zero()))
+        .unwrap();
+    let old = tree.compute(viewport).unwrap().snapshot;
+    let before = Point::new(16., 16.);
+    assert_eq!(old.hit_test(before, |id| id == &f.leaf), Some(&f.leaf));
+
+    tree.sync(&f.scene, |id| {
+        let mut style = f.style(id, zero(), false, zero());
+        if id == &f.inner {
+            style.transform = Affine::translation(22.5, 0.);
+        }
+        style
+    })
+    .unwrap();
+    let moved = tree.compute(viewport).unwrap();
+    assert_eq!(moved.stats, ComputeStats::default());
+    let new = moved.snapshot;
+    assert!(Arc::ptr_eq(&old.0.index, &new.0.index));
+    assert_eq!(new.scroll(&f.root), old.scroll(&f.root));
+    assert_eq!(new.bounds(&f.leaf), old.bounds(&f.leaf));
+    assert_eq!(new.hit_test(before, |id| id == &f.leaf), None);
+    let after = Point::new(38.5, 16.);
+    assert_eq!(new.hit_test(after, |id| id == &f.leaf), Some(&f.leaf));
+    assert_eq!(new.local_point(&f.leaf, after), before);
+    assert_eq!(old.hit_test(before, |id| id == &f.leaf), Some(&f.leaf));
+}
+
+#[test]
+fn queued_clip_edits_and_root_reorders_keep_the_right_parent_indices() {
+    let mut f = fixture();
+    let viewport = Size::new(100., 80.);
+    let mut tree = LayoutTree::default();
+    tree.sync(&f.scene, |id| f.style(id, zero(), false, zero()))
+        .unwrap();
+    let old = tree.compute(viewport).unwrap().snapshot;
+    // The second sync changes only offsets and must preserve the first
+    // sync's request to recalculate both the inner and the outer ranges.
+    for offset in [0., 999.] {
+        let request = Point::new(offset, offset);
+        tree.sync(&f.scene, |id| f.style(id, request, true, request))
+            .unwrap();
+    }
+    let clipped = tree.compute(viewport).unwrap();
+    assert_eq!(clipped.stats, ComputeStats::default());
+    let clipped = clipped.snapshot;
+    assert!(Arc::ptr_eq(&old.0.index, &clipped.0.index));
+    assert_eq!(
+        clipped.scroll(&f.root).unwrap().offset,
+        Point::new(70., 70.)
+    );
+    assert_eq!(
+        clipped.scroll(&f.inner).unwrap().offset,
+        Point::new(60., 50.)
+    );
+
+    f.scene
+        .update(|ui| {
+            ui.button("outside", "Outside");
+            ui.container("scroll", |ui| {
+                ui.container("inner", |ui| {
+                    ui.button("leaf", "Leaf");
+                });
+                ui.button("footer", "Footer");
+            });
+        })
+        .unwrap();
+    let request = Point::new(999., 999.);
+    tree.sync(&f.scene, |id| f.style(id, request, true, request))
+        .unwrap();
+    let reordered = tree.compute(viewport).unwrap().snapshot;
+    assert!(!Arc::ptr_eq(&clipped.0.index, &reordered.0.index));
+    assert_eq!(reordered.scroll(&f.inner), clipped.scroll(&f.inner));
+    assert_eq!(
+        reordered.bounds(&f.leaf).unwrap().origin.y,
+        clipped.bounds(&f.leaf).unwrap().origin.y + 10.
+    );
+    for snapshot in [&old, &clipped, &reordered] {
+        let path: Vec<_> = snapshot
+            .path_to_root(&f.leaf)
+            .map(|node| &node.id)
+            .collect();
+        assert_eq!(path, [&f.leaf, &f.inner, &f.root]);
+    }
+}
 impl Fixture {
     fn style(
         &self,

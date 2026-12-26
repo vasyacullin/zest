@@ -56,6 +56,21 @@ per widget. A label can change text metrics without changing the hierarchy.
 When all inputs match, sync allocates no internal storage and computing at
 the same viewport reuses the previous snapshot.
 
+## Scroll projection
+
+Run `cargo bench -p zest-layout --bench projection --locked` to isolate
+`LayoutTree::compute` after sync. The [benchmark](../crates/zest-layout/benches/projection.rs)
+retains the previous snapshot while moving one scroll offset in scenes of
+272 and 4,352 nodes. A second case toggles child clipping each frame. Both
+verify the scroll range, projected position and zero leaf measurements.
+
+Snapshots share one immutable ID index for a stable tree. Each retained
+entry points to its parent by position. After layout or a clipping change,
+a reverse pass computes all positive overflow in one reusable array.
+The forward pass clamps offsets and projects geometry. Scrolling, changing
+corner radii or moving a transform only needs the forward pass. A transformed
+clip affects painting and hit tests while scroll ranges stay in layout space.
+
 ## Keyboard focus
 
 Run `cargo bench -p zest-layout --bench focus --locked` for 250 alternating

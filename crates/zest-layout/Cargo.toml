@@ -26,3 +26,7 @@ harness = false
 [[bench]]
 name = "focus"
 harness = false
+
+[[bench]]
+name = "projection"
+harness = false

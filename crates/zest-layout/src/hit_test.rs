@@ -65,7 +65,7 @@ mod tests {
                     clip: Rect::from_xywh(0.0, 0.0, viewport.width, viewport.height),
                 },
             ],
-            index: HashMap::from([(a.clone(), 0), (b.clone(), 1)]),
+            index: Arc::new(HashMap::from([(a.clone(), 0), (b.clone(), 1)])),
             hierarchy: hierarchy::Hierarchy::roots(2),
         }));
         (snapshot, a, b)

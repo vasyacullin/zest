@@ -203,11 +203,13 @@ pub(crate) fn valid_size(size: Size<Logical>) -> bool {
 impl Style {
     pub(crate) fn same_layout(self, other: Self) -> bool {
         Self {
+            transform: zest_core::geometry::Affine::IDENTITY,
             clip_children: false,
             clip_radius: 0.0,
             scroll_offset: Point::new(0.0, 0.0),
             ..self
         } == Self {
+            transform: zest_core::geometry::Affine::IDENTITY,
             clip_children: false,
             clip_radius: 0.0,
             scroll_offset: Point::new(0.0, 0.0),

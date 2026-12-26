@@ -39,11 +39,7 @@ pub use scroll_chain::ScrollPlan;
 pub use scrollbar::{ScrollbarGeometry, ScrollbarPart};
 pub use semantic_reveal::{SemanticRevealPlan, SemanticScrollAdjustment};
 pub use semantic_view::{SemanticView, SemanticViewNode};
-use std::{
-    collections::{HashMap, HashSet},
-    fmt,
-    sync::Arc,
-};
+use std::{collections::HashMap, fmt, sync::Arc};
 pub use style::{Align, Axis, Edges, Grid, GridCell, Justify, Length, Style, Track};
 use taffy::{AvailableSpace, NodeId, TaffyTree};
 #[cfg(feature = "text")]
@@ -183,7 +179,7 @@ impl LayoutBox {
 struct SnapshotData {
     viewport: Size<Logical>,
     boxes: Vec<LayoutBox>,
-    index: HashMap<WidgetId, usize>,
+    index: Arc<HashMap<WidgetId, usize>>,
     hierarchy: hierarchy::Hierarchy,
 }
 /// An immutable computed scene, in parent-before-child declaration order. Old
@@ -251,7 +247,7 @@ pub struct ComputedLayout {
 struct Entry {
     node: NodeId,
     style: Style,
-    parent: Option<WidgetId>,
+    parent: Option<usize>,
     children: Vec<WidgetId>,
     content: NodeContent,
 }
@@ -305,7 +301,7 @@ fn validate_input(
 struct Declaration {
     id: WidgetId,
     style: Style,
-    parent: Option<WidgetId>,
+    parent: Option<usize>,
     children: Vec<WidgetId>,
     content: NodeContent,
 }
@@ -340,6 +336,8 @@ pub struct LayoutTree {
     entries: HashMap<WidgetId, Entry>,
     roots: Vec<WidgetId>,
     order: Vec<WidgetId>,
+    index: Arc<HashMap<WidgetId, usize>>,
+    scroll_ranges: Vec<Point<Logical>>,
     structure: Option<StructureRevision>,
     changes: Vec<(usize, Style, NodeContent)>,
     viewport: Option<Size<Logical>>,
@@ -358,6 +356,8 @@ impl Default for LayoutTree {
             entries: HashMap::new(),
             roots: Vec::new(),
             order: Vec::new(),
+            index: Arc::default(),
+            scroll_ranges: Vec::new(),
             structure: None,
             changes: Vec::new(),
             viewport: None,
@@ -433,6 +433,9 @@ impl LayoutTree {
                         .entries
                         .get_mut(id)
                         .ok_or_else(|| LayoutError::InvalidGeometry(id.clone()))?;
+                    if entry.style.clip_children != style.clip_children {
+                        self.scroll_ranges.clear();
+                    }
                     entry.update(&mut self.tree, id, style, content, &mut stats)?;
                 }
             }
@@ -450,11 +453,12 @@ impl LayoutTree {
             let (style, content) = input(&id);
             let children = scene.children(&id).unwrap_or_default();
             validate_input(&id, style, &content, children)?;
+            let index = declarations.len();
             stack.extend(
                 children
                     .iter()
                     .rev()
-                    .map(|child| (child.clone(), Some(id.clone()))),
+                    .map(|child| (child.clone(), Some(index))),
             );
             declarations.push(Declaration {
                 id,
@@ -464,11 +468,17 @@ impl LayoutTree {
                 content,
             });
         }
-        let retained: HashSet<_> = declarations.iter().map(|d| d.id.clone()).collect();
+        // The same map identifies removals and serves every immutable snapshot
+        // while the hierarchy stays in this order.
+        let index: HashMap<_, _> = declarations
+            .iter()
+            .enumerate()
+            .map(|(i, d)| (d.id.clone(), i))
+            .collect();
         let removed: Vec<_> = self
             .entries
             .keys()
-            .filter(|id| !retained.contains(*id))
+            .filter(|id| !index.contains_key(*id))
             .cloned()
             .collect();
         let mut stats = SyncStats::default();
@@ -495,7 +505,7 @@ impl LayoutTree {
                         Entry {
                             node,
                             style: declaration.style,
-                            parent: declaration.parent.clone(),
+                            parent: declaration.parent,
                             children: Vec::new(),
                             content: declaration.content.clone(),
                         },
@@ -506,7 +516,8 @@ impl LayoutTree {
         }
         for declaration in &declarations {
             let entry = &self.entries[&declaration.id];
-            if entry.children != declaration.children {
+            let changed = entry.children != declaration.children;
+            if changed {
                 let children: Vec<_> = declaration
                     .children
                     .iter()
@@ -514,19 +525,17 @@ impl LayoutTree {
                     .collect();
                 self.tree
                     .set_children(entry.node, &children)
-                    .expect("owned layout children");
-                self.entries
-                    .get_mut(&declaration.id)
-                    .unwrap()
-                    .children
-                    .clone_from(&declaration.children);
+                    .map_err(|error| LayoutError::Engine(error.to_string()))?;
+            }
+            let entry = self
+                .entries
+                .get_mut(&declaration.id)
+                .ok_or_else(|| LayoutError::InvalidGeometry(declaration.id.clone()))?;
+            entry.parent = declaration.parent;
+            if changed {
+                entry.children.clone_from(&declaration.children);
                 stats.children_changed += 1;
             }
-            self.entries
-                .get_mut(&declaration.id)
-                .unwrap()
-                .parent
-                .clone_from(&declaration.parent);
         }
         if self.roots != scene.roots() {
             let roots: Vec<_> = scene
@@ -549,6 +558,8 @@ impl LayoutTree {
         }
         if stats != SyncStats::default() {
             self.order = declarations.into_iter().map(|d| d.id).collect();
+            self.index = Arc::new(index);
+            self.scroll_ranges.clear();
             self.snapshot = None;
         }
         self.structure = Some(revision);
@@ -556,8 +567,9 @@ impl LayoutTree {
     }
     /// Computes an unrounded snapshot, reusing retained Taffy caches. Identical
     /// inputs return the very same snapshot without calling the layout engine.
-    /// Clip/scroll-only changes rebuild the snapshot from retained geometry without
-    /// calling Taffy or measuring leaves (`stats.performed == false`).
+    /// Clip, transform and scroll changes project retained geometry without
+    /// calling Taffy or measuring leaves (`stats.performed == false`). Changing
+    /// which nodes clip descendants also recalculates scroll ranges.
     pub fn compute(&mut self, viewport: Size<Logical>) -> Result<ComputedLayout, LayoutError> {
         if !style::valid_size(viewport) {
             return Err(LayoutError::InvalidViewport);
@@ -662,31 +674,28 @@ impl LayoutTree {
                 .expect("owned viewport node");
             return Err(error);
         }
+        if (performed || self.scroll_ranges.len() != self.order.len())
+            && let Err(error) = self.compute_scroll_ranges()
+        {
+            self.tree
+                .mark_dirty(self.root)
+                .map_err(|error| LayoutError::Engine(error.to_string()))?;
+            return Err(error);
+        }
         let mut boxes: Vec<LayoutBox> = Vec::with_capacity(self.order.len());
-        let mut index: HashMap<WidgetId, usize> = HashMap::with_capacity(self.order.len());
         let mut hierarchy = hierarchy::Hierarchy::with_capacity(self.order.len());
-        let scroll_metrics = match self.scroll_metrics() {
-            Ok(metrics) => metrics,
-            Err(error) => {
-                self.tree
-                    .mark_dirty(self.root)
-                    .expect("owned viewport node");
-                return Err(error);
-            }
-        };
         let viewport_clip = Rect::from_xywh(0.0, 0.0, viewport.width, viewport.height);
         let no_masks: Arc<[RoundedClip]> = Arc::from([]);
-        for id in &self.order {
+        for (id, &max_offset) in self.order.iter().zip(&self.scroll_ranges) {
             let entry = &self.entries[id];
             let layout = self
                 .tree
                 .layout(entry.node)
-                .expect("owned computed layout node");
-            let (x, y, layout_x, layout_y) = entry
-                .parent
-                .as_ref()
-                .map(|parent| {
-                    let parent = &boxes[*index.get(parent).expect("parent precedes child")];
+                .map_err(|error| LayoutError::Engine(error.to_string()))?;
+            let parent = entry.parent;
+            let (x, y, layout_x, layout_y) = parent
+                .map(|i| {
+                    let parent = &boxes[i];
                     (
                         parent.bounds.origin.x - parent.scroll.offset.x,
                         parent.bounds.origin.y - parent.scroll.offset.y,
@@ -717,9 +726,9 @@ impl LayoutTree {
                     .expect("owned viewport node");
                 return Err(LayoutError::InvalidGeometry(id.clone()));
             }
-            let clip = entry.parent.as_ref().map_or(viewport_clip, |parent| {
-                let node = &boxes[index[parent]];
-                if self.entries[parent].style.clip_children {
+            let clip = parent.map_or(viewport_clip, |i| {
+                let node = &boxes[i];
+                if hierarchy.clips_children(i) {
                     node.clip
                         .intersection(&node.transformed_bounds())
                         .unwrap_or(Rect::from_xywh(0.0, 0.0, 0.0, 0.0))
@@ -727,7 +736,6 @@ impl LayoutTree {
                     node.clip
                 }
             });
-            let parent = entry.parent.as_ref().map(|parent| index[parent]);
             let inherited = parent.map_or(Affine::IDENTITY, |i| boxes[i].transform);
             let transform = if entry.style.transform == Affine::IDENTITY {
                 inherited
@@ -762,7 +770,6 @@ impl LayoutTree {
                 viewport_clip,
                 &boxes,
             );
-            index.insert(id.clone(), boxes.len());
             boxes.push(LayoutBox {
                 transform,
                 id: id.clone(),
@@ -773,7 +780,7 @@ impl LayoutTree {
                     bounds.size.width,
                     bounds.size.height,
                 ),
-                scroll: scroll_metrics[id],
+                scroll: ScrollMetrics::clamped(entry.style.scroll_offset, max_offset),
                 clip,
                 rounded_clips,
                 rounds_children,
@@ -782,7 +789,7 @@ impl LayoutTree {
         let snapshot = LayoutSnapshot(Arc::new(SnapshotData {
             viewport,
             boxes,
-            index,
+            index: Arc::clone(&self.index),
             hierarchy,
         }));
         self.snapshot = Some(snapshot.clone());

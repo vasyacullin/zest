@@ -343,8 +343,10 @@ for node in snapshot.boxes() {
 }
 ```
 
-Clipping/scrolling alone creates a new immutable snapshot without rerunning Taffy or text
-measurement (`ComputeStats::performed == false`). Unchanged settings reuse
+Changes to clipping, scrolling or transforms alone create a new immutable snapshot
+without rerunning Taffy or text measurement (`ComputeStats::performed == false`).
+Changing which nodes clip their children recalculates the scroll ranges.
+Offsets, corner radii and paint transforms reuse them. Unchanged settings reuse
 the same snapshot. Geometry/style changes still use the normal layout caches.
 Old snapshots retain their original clips and positions. Paint a container's
 own background with its chosen radius. Paint overlays such as its scrollbars
@@ -358,8 +360,9 @@ are inert when `clip_children` is false. `LayoutSnapshot::scroll(id)` (also the
 applied, clamped position and maximum allowed position. Oversized finite requests
 are safe; invalid requests reject the whole sync before mutation.
 
-Ranges include positive descendant overflow and trailing padding. Overflow flows
-through nonclipping descendants but stops at a clipping child's border; nested
+Ranges include positive descendant overflow, trailing margins and padding.
+Overflow passes through nonclipping descendants. A clipping child's own margins
+count, while its internal overflow stops at its border. Nested
 scrollers calculate independent ranges from unscrolled layout. Resizing/content
 changes recompute those ranges and reclamp requested positions. Empty containers
 have no range. Negative overflow before the origin is inaccessible.
