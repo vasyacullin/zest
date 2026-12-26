@@ -680,20 +680,6 @@ impl Input {
 
     fn route(&mut self, scene: &mut Scene, layout: Option<&LayoutSnapshot>, event: Event) -> bool {
         let valid = |p: Point<Logical>| p.x.is_finite() && p.y.is_finite();
-        // File drops can come from another application while the window
-        // is inactive. They never transfer keyboard focus.
-        if self.blurred
-            && !matches!(
-                event,
-                Event::Focus(true)
-                    | Event::Cancel
-                    | Event::HoveredFile(_)
-                    | Event::DroppedFile(_)
-                    | Event::HoveredFileCancelled
-            )
-        {
-            return false;
-        }
         if self.touch.is_some()
             && matches!(
                 event,
@@ -974,12 +960,10 @@ impl Context {
     ///
     /// If true, build the next frame before the next geometry-dependent event.
     /// Plain moves over an idle widget and ignored events need no redraw.
+    /// Background key and pointer events cannot operate the inspector. While
+    /// composing text, Escape cancels the preedit before any inspector action.
     pub fn handle_event(&mut self, event: Event) -> bool {
-        if self.inspector.event(&event, self.layout.snapshot()) {
-            self.input.held_arrows.clear();
-            return true;
-        }
-        self.dispatch_input(event)
+        self.route_event(event, true)
     }
 
     /// Cancel opt-in canvas held arrows without changing focus or other input.
@@ -988,19 +972,50 @@ impl Context {
         self.input.held_arrows.clear()
     }
 
+    // Playback follows the same window and IME rules, bypassing the inspector.
     pub(crate) fn dispatch_input(&mut self, event: Event) -> bool {
+        self.route_event(event, false)
+    }
+
+    fn route_event(&mut self, event: Event, inspect: bool) -> bool {
+        // File drops can come from another application while the window
+        // is inactive. They never transfer keyboard focus.
+        // A replay may have simulated focus loss. The real host must still
+        // be able to stop playback and report its own focus changes.
+        if self.input.blurred
+            && (!inspect || !self.inspector.is_replaying())
+            && !matches!(
+                event,
+                Event::Focus(true)
+                    | Event::Cancel
+                    | Event::HoveredFile(_)
+                    | Event::DroppedFile(_)
+                    | Event::HoveredFileCancelled
+            )
+        {
+            return false;
+        }
+
+        let ime_key = matches!(
+            event,
+            Event::Shortcut(_)
+                | Event::Key {
+                    key: Key::Escape,
+                    pressed: true,
+                    ..
+                }
+        ) && self.composing();
+        let layout = self.layout.snapshot();
+        if inspect && self.inspector.event(&event, layout, ime_key) {
+            self.input.held_arrows.clear();
+            return true;
+        }
         let event = match event {
-            Event::Shortcut(_) if self.composing() => return false,
-            // Cancel an in-progress composition before dismissing a dialog.
-            Event::Key {
-                key: Key::Escape,
-                pressed: true,
-                ..
-            } if self.composing() => Event::Preedit(String::new(), None),
+            Event::Shortcut(_) if ime_key => return false,
+            Event::Key { .. } if ime_key => Event::Preedit(String::new(), None),
             other => other,
         };
-        self.input
-            .handle(&mut self.scene, self.layout.snapshot(), event)
+        self.input.handle(&mut self.scene, layout, event)
     }
 
     /// Set focus and reveal a live control by its observed instance.

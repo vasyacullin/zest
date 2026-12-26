@@ -94,7 +94,11 @@ impl Context {
     /// Input can contain private text and file paths.
     pub fn start_recording(&mut self) {
         self.inspector.manual = false;
-        self.inspector.playback = None;
+        if let Some(playback) = self.inspector.playback.take() {
+            for event in playback.finish() {
+                self.dispatch_input(event);
+            }
+        }
         self.inspector.recording = Some(Recording::default());
     }
     /// Take the active recording, if any. Only events followed by a frame are replayed.
@@ -128,6 +132,15 @@ pub struct PerformanceSample {
 struct Playback {
     next: usize,
     started: Option<Duration>,
+    host_blurred: bool,
+}
+
+impl Playback {
+    // Recorded focus transitions belong to the replay. Resume the live host
+    // even if playback stopped between a recorded blur and its matching gain.
+    fn finish(&self) -> [Event; 2] {
+        [Event::Cancel, Event::Focus(!self.host_blurred)]
+    }
 }
 
 /// Per-context developer overlay, selection, recordings and diagnostics.
@@ -202,9 +215,10 @@ impl Inspector {
             } else {
                 "Window size changed. Replay stopped."
             });
+            let events = Vec::from(playback.finish());
             self.playback = None;
             self.open = true;
-            return Some((vec![Event::Cancel], None));
+            return Some((events, None));
         }
         let started = *playback.started.get_or_insert(frame.time);
         let elapsed = frame.time.saturating_sub(started);
@@ -222,27 +236,45 @@ impl Inspector {
             .map_or(Duration::ZERO, |(t, _)| wait(t));
         Some((events.clone(), Some(next)))
     }
-    pub(crate) fn event(&mut self, event: &Event, layout: Option<&LayoutSnapshot>) -> bool {
+    pub(crate) fn event(
+        &mut self,
+        event: &Event,
+        layout: Option<&LayoutSnapshot>,
+        ime_key: bool,
+    ) -> bool {
+        if matches!(event, Event::Cancel | Event::Focus(false)) {
+            // The host may never send the release paired with a pick.
+            self.swallow_release = false;
+            self.preview = None;
+        }
         let toggle = *event == Event::Shortcut(Shortcut::function(12));
-        if self.playback.is_some() {
-            if toggle || matches!(event, Event::Focus(false)) {
+        if let Some(playback) = &mut self.playback {
+            if let Event::Focus(focused) = event {
+                playback.host_blurred = !focused;
+            }
+            if toggle || playback.host_blurred {
                 self.open = true;
             }
             return !matches!(event, Event::Focus(_));
         }
-        if self.manual && toggle {
+        if self.manual && toggle && !ime_key {
             self.open = true;
             return true;
         }
         if let Some(r) = &mut self.recording {
             r.pending.push(event.clone());
         }
+        // Keep the original Escape in recordings, but let the editor consume
+        // it before a picker or function key binding can change the overlay.
+        if ime_key {
+            return false;
+        }
         if toggle {
             self.open = !self.open;
             self.picking = false;
             return true;
         }
-        if self.swallow_release && matches!(event, Event::Release(_) | Event::Cancel) {
+        if self.swallow_release && matches!(event, Event::Release(_)) {
             self.swallow_release = false;
             return true;
         }
@@ -267,6 +299,9 @@ impl Inspector {
                 }
                 _ => return false,
             };
+            if !position.x.is_finite() || !position.y.is_finite() {
+                return false;
+            }
             let target = l.hit_test(position, |id| !self.in_overlay(id)).cloned();
             if matches!(event, Event::Move(_)) {
                 self.preview = target;

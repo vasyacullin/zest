@@ -64,6 +64,99 @@ fn inspect_and_record() {
 }
 
 #[test]
+fn inspector_ignores_background_keys_and_pointer_picks() {
+    let mut ctx = support::context();
+    let input = FrameInput::new(960., 720.);
+    ctx.frame(input, |ui| {
+        ui.button("Action");
+    })
+    .unwrap();
+    ctx.start_recording();
+    assert!(ctx.handle_event(Event::Focus(false)));
+    assert!(!ctx.handle_event(Event::Text("ignored".into())));
+    let toggle = || Event::Shortcut(Shortcut::function(12));
+    assert!(!ctx.handle_event(toggle()));
+    assert!(!ctx.inspector().open);
+    ctx.frame(input, |_| {}).unwrap();
+    let trace = ctx.stop_recording().unwrap();
+    assert_eq!(trace.frames()[0].1, [Event::Focus(false)]);
+    assert!(ctx.handle_event(Event::Focus(true)));
+    assert!(ctx.handle_event(toggle()));
+    ctx.inspector_mut().picking = true;
+    assert!(ctx.handle_event(Event::Focus(false)));
+    assert!(!ctx.handle_event(Event::press(Point::new(30., 30.))));
+    assert!(ctx.inspector().selected.is_none());
+}
+
+#[test]
+fn interrupted_pick_does_not_swallow_the_next_release() {
+    let mut ctx = support::context();
+    let input = FrameInput::new(960., 720.);
+    let mut clicks = 0;
+    let mut draw = |ctx: &mut Context| {
+        ctx.frame(input, |ui| {
+            if ui.button("Action").clicked() {
+                clicks += 1;
+            }
+        })
+        .unwrap()
+    };
+    let frame = draw(&mut ctx);
+    let button = &frame.layout.boxes()[1];
+    let point = Point::new(button.bounds.origin.x + 4., button.bounds.origin.y + 4.);
+    ctx.inspector_mut().open = true;
+    ctx.inspector_mut().picking = true;
+    assert!(!ctx.handle_event(Event::press(Point::new(f64::NAN, point.y))));
+    assert!(ctx.inspector().picking);
+    assert!(ctx.handle_event(Event::press(point)));
+    assert!(ctx.inspector().selected.is_some());
+    ctx.handle_event(Event::Focus(false));
+    ctx.handle_event(Event::Focus(true));
+    ctx.inspector_mut().open = false;
+    draw(&mut ctx);
+    assert!(ctx.handle_event(Event::press(point)));
+    assert!(ctx.pointer_captured());
+    assert!(ctx.handle_event(Event::Release(point)));
+    assert!(!ctx.pointer_captured());
+    draw(&mut ctx);
+    assert_eq!(clicks, 1);
+}
+
+#[test]
+fn ime_handles_shortcut_and_escape_before_the_inspector() {
+    let mut ctx = support::context();
+    let input = FrameInput::new(960., 720.);
+    let mut text = TextBuffer::new("Draft");
+    let mut draw = |ctx: &mut Context, focus| {
+        ctx.frame(input, |ui| {
+            let edit = ui.text_edit(&mut text, "Title");
+            if focus {
+                ui.request_focus(&edit.id);
+            }
+        })
+        .unwrap()
+    };
+    draw(&mut ctx, true);
+    assert!(ctx.handle_event(Event::Preedit("私".into(), None)));
+    draw(&mut ctx, false);
+    assert!(ctx.composing());
+    assert!(!ctx.handle_event(Event::Shortcut(Shortcut::function(12))));
+    assert!(!ctx.inspector().open);
+    ctx.inspector_mut().open = true;
+    ctx.inspector_mut().picking = true;
+    ctx.start_recording();
+    assert!(ctx.handle_event(Event::key(Key::Escape, true)));
+    assert!(ctx.inspector().picking);
+    draw(&mut ctx, false);
+    assert!(!ctx.composing());
+    assert_eq!(text.text(), "Draft");
+    let trace = ctx.stop_recording().unwrap();
+    assert_eq!(trace.frames()[0].1, [Event::key(Key::Escape, true)]);
+    assert!(ctx.handle_event(Event::key(Key::Escape, true)));
+    assert!(!ctx.inspector().picking);
+}
+
+#[test]
 fn live_recording_preserves_delays_and_allows_cancellation() {
     use std::time::Duration;
     use zest_widgets::testing::{Harness, Query};
@@ -103,6 +196,60 @@ fn live_recording_preserves_delays_and_allows_cancellation() {
     assert_eq!(app.state, 2);
     app.find(q("Discard")).unwrap().click().unwrap();
     assert!(app.context().inspector().last_recording().is_none());
+}
+
+#[test]
+fn replay_distinguishes_recorded_focus_loss_from_real_window_focus() {
+    use std::time::Duration;
+    use zest_widgets::testing::{Harness, Query};
+    let mut app = Harness::new(
+        support::context(),
+        FrameInput::new(1100., 820.),
+        0,
+        |count, ui| screen(ui, count),
+    )
+    .unwrap();
+    let toggle = || Event::Shortcut(Shortcut::function(12));
+    let q = |s| Query::new().named(s);
+    app.send([toggle()]).unwrap();
+    app.find(q("Record until F12")).unwrap().click().unwrap();
+    app.send([Event::Focus(false)]).unwrap();
+    app.advance(Duration::from_millis(300)).unwrap();
+    app.send([Event::Focus(true)]).unwrap();
+    app.send([toggle()]).unwrap();
+
+    // The trace puts the simulated window in the background. F12 still
+    // belongs to the real host and cancellation must release the simulated blur.
+    app.find(q("Replay")).unwrap().click().unwrap();
+    app.advance(Duration::from_millis(100)).unwrap();
+    assert!(app.context().inspector().is_replaying());
+    app.send([toggle()]).unwrap();
+    assert!(!app.context().inspector().is_replaying());
+    app.find(q("Action")).unwrap().click().unwrap();
+    assert_eq!(app.state, 1);
+
+    // A resize also stops playback before the recorded gain.
+    let input = app.input();
+    app.find(q("Replay")).unwrap().click().unwrap();
+    app.advance(Duration::from_millis(100)).unwrap();
+    app.resize(Size::new(1120., 820.), input.scale).unwrap();
+    assert!(!app.context().inspector().is_replaying());
+    app.find(q("Action")).unwrap().click().unwrap();
+    assert_eq!(app.state, 2);
+    app.resize(input.viewport, input.scale).unwrap();
+
+    // Real focus loss must keep input blocked even past the trace's focus gain.
+    app.find(q("Replay")).unwrap().click().unwrap();
+    app.advance(Duration::from_millis(100)).unwrap();
+    assert!(app.context().inspector().is_replaying());
+    app.send([Event::Focus(false)]).unwrap();
+    assert!(!app.context().inspector().is_replaying());
+    app.advance(Duration::from_millis(400)).unwrap();
+    app.send([toggle()]).unwrap();
+    assert!(app.context().inspector().open);
+    app.send([Event::Focus(true)]).unwrap();
+    app.send([toggle()]).unwrap();
+    assert!(!app.context().inspector().open);
 }
 
 #[test]
