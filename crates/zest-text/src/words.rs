@@ -12,11 +12,7 @@ pub(super) fn previous_word(text: &str, offset: usize) -> usize {
         .unwrap_or(0);
     // Word boundaries can be finer than extended graphemes. Snap outward so
     // deletion never leaves a partial cluster, including unusual control joins.
-    text.grapheme_indices(true)
-        .map(|(index, _)| index)
-        .take_while(|index| *index <= start)
-        .last()
-        .unwrap_or(0)
+    crate::snap_backward(text, start)
 }
 
 pub(super) fn next_word(text: &str, offset: usize) -> usize {

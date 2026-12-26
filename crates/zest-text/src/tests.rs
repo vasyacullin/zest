@@ -1,4 +1,5 @@
 use super::*;
+use unicode_segmentation::UnicodeSegmentation;
 
 #[test]
 fn replace_all_validates_new_graphemes_before_changing_document_or_history() {

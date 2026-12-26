@@ -95,6 +95,21 @@ clips and the traversal needs no temporary vectors. Call `reveal_plan`
 for the destination to obtain any required scroll adjustments. Both APIs
 work in logical layout coordinates, independently of rounded paint masks.
 
+## Grapheme navigation
+
+Run `cargo bench -p zest-text --bench navigation --locked` to compare short
+and roughly 64 KiB documents with ASCII, multilingual text and CRLF endings.
+The [benchmark](../crates/zest-text/benches/navigation.rs) reports the time
+for one cycle of moving back and forward at the end of a document, then
+placing the caret at the start and end. Each sample averages 32 cycles.
+It excludes document creation, shaping and painting.
+
+The editor starts a Unicode grapheme cursor at the requested byte offset.
+It keeps the whole string available as context. Most queries read only
+nearby scalars, though some rules, such as pairing regional indicators in
+flags, can require a longer look back. Word segmentation still uses the
+whole document to preserve punctuation and combining-mark context.
+
 ## Variable row heights
 
 Run `cargo bench -p zest-widgets --bench row_heights --locked` to compare

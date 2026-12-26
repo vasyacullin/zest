@@ -19,10 +19,11 @@
 //! # Ok::<(), zest_text::EditError>(())
 //! ```
 use std::{borrow::Cow, fmt, ops::Range};
-use unicode_segmentation::UnicodeSegmentation;
 
+mod boundaries;
 mod history;
 mod words;
+use boundaries::{boundary, next, previous, snap_backward, snap_forward};
 use history::{Edit, History};
 pub use history::{HistoryLimits, HistoryStats};
 use words::{next_word, previous_word};
@@ -450,8 +451,8 @@ impl TextBuffer {
             String::new()
         };
         // Insertion/deletion can merge clusters across either join (combining
-        // marks, regional indicators, ZWJ). Re-segment the complete new document
-        // and use forward affinity instead of keeping an interior byte offset.
+        // marks, regional indicators, ZWJ). Resolve the join with the new
+        // document as context and use forward affinity.
         self.selection = after.unwrap_or_else(|| {
             Selection::caret(snap_forward(&self.text, range.start + text.len()))
         });
@@ -466,29 +467,6 @@ impl TextBuffer {
         }
         text_changed || before != self.selection
     }
-}
-
-fn boundary(text: &str, offset: usize) -> bool {
-    offset == text.len() || text.grapheme_indices(true).any(|(i, _)| i == offset)
-}
-fn previous(text: &str, offset: usize) -> usize {
-    text.grapheme_indices(true)
-        .map(|(i, _)| i)
-        .take_while(|&i| i < offset)
-        .last()
-        .unwrap_or(0)
-}
-fn next(text: &str, offset: usize) -> usize {
-    text.grapheme_indices(true)
-        .map(|(i, _)| i)
-        .find(|&i| i > offset)
-        .unwrap_or(text.len())
-}
-fn snap_forward(text: &str, offset: usize) -> usize {
-    text.grapheme_indices(true)
-        .map(|(i, _)| i)
-        .find(|&i| i >= offset)
-        .unwrap_or(text.len())
 }
 
 #[cfg(test)]

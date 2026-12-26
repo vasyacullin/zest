@@ -299,6 +299,10 @@ impl ParagraphLayout {
     /// followed by [`Self::move_selection`] to preserve the clicked side of a
     /// bidi or soft-wrap boundary during visual navigation.
     pub fn hit_test(&self, x: f64, y: f64) -> Result<usize, RasterError> {
+        let cursor = self.point_cursor(x, y)?;
+        Ok(crate::snap_forward(&self.text, cursor.index()))
+    }
+    fn point_cursor(&self, x: f64, y: f64) -> Result<Cursor, RasterError> {
         let scale = f64::from(self.scale);
         if !x.is_finite()
             || !y.is_finite()
@@ -307,9 +311,11 @@ impl ParagraphLayout {
         {
             return Err(RasterError::InvalidOptions);
         }
-        let offset =
-            Cursor::from_point(&self.layout, (x * scale) as f32, (y * scale) as f32).index();
-        Ok(crate::snap_forward(&self.text, offset))
+        Ok(Cursor::from_point(
+            &self.layout,
+            (x * scale) as f32,
+            (y * scale) as f32,
+        ))
     }
     fn validate_offset(&self, offset: usize) -> Result<(), RasterError> {
         if self.text.is_char_boundary(offset) {

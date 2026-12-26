@@ -1,7 +1,6 @@
 use super::{Affinity, Cursor, ParagraphLayout, RasterError, TextRect};
 use crate::Selection;
 use std::sync::Arc;
-use unicode_segmentation::UnicodeSegmentation;
 
 /// Layout-aware movement; line start/end follow logical text order within the
 /// current displayed line. Left/right follow visual cluster order; word variants
@@ -131,18 +130,7 @@ impl ParagraphLayout {
                     .unwrap_or(0..0)
             }
         };
-        let start = self
-            .text
-            .grapheme_indices(true)
-            .map(|(index, _)| index)
-            .take_while(|index| *index <= range.start)
-            .last()
-            .unwrap_or(0);
-        let start = if range.start == self.text.len() {
-            range.start
-        } else {
-            start
-        };
+        let start = crate::snap_backward(&self.text, range.start);
         let end = crate::snap_forward(&self.text, range.end);
         let anchor = Cursor::from_byte_index(&self.layout, start, Affinity::Downstream);
         let focus = if start == end {
@@ -398,21 +386,12 @@ impl ParagraphLayout {
             .map(|(rect, _)| self.rect(rect))
             .collect())
     }
-    fn point_cursor(&self, x: f64, y: f64) -> Result<Cursor, RasterError> {
-        // Reuse the public finite-coordinate checks before preserving affinity.
-        self.hit_test(x, y)?;
-        Ok(Cursor::from_point(
-            &self.layout,
-            (x * f64::from(self.scale)) as f32,
-            (y * f64::from(self.scale)) as f32,
-        ))
-    }
     fn wrap_selection(&self, inner: parley::Selection) -> Result<LayoutSelection, RasterError> {
         let normalize = |cursor: Cursor| -> Result<Cursor, RasterError> {
-            if crate::boundary(&self.text, cursor.index()) {
+            let offset = crate::snap_forward(&self.text, cursor.index());
+            if offset == cursor.index() {
                 return Ok(cursor);
             }
-            let offset = crate::snap_forward(&self.text, cursor.index());
             let cursor = Cursor::from_byte_index(&self.layout, offset, cursor.affinity());
             if crate::boundary(&self.text, cursor.index()) {
                 Ok(cursor)

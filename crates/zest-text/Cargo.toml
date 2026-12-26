@@ -18,3 +18,7 @@ raster = ["dep:parley", "dep:swash"]
 
 [lints]
 workspace = true
+
+[[bench]]
+name = "navigation"
+harness = false
