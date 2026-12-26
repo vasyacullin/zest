@@ -42,7 +42,7 @@ pub use canvas::{CanvasProjection, CanvasView};
 pub use color_picker::ColorPicker;
 pub use context::EditorSnapshot;
 pub use context::{Context, Frame, FrameInput, FrameStats, UiError};
-pub use controls::{Button, ButtonStyle, Icon, Label, ProgressBar, Slider, SliderInfo};
+pub use controls::{Button, ButtonStyle, CheckState, Icon, Label, ProgressBar, Slider, SliderInfo};
 pub use editor::TextEdit;
 pub use gradient_editor::GradientEditor;
 pub use image::{Image, ImageData, ImageFilter, ImageFit, InvalidImage, Texture};
@@ -68,11 +68,11 @@ pub use zest_layout::{
 pub mod prelude {
     pub use crate::{
         Affine, Align, Axis, Button, ButtonStyle, Canvas, CanvasInfo, CanvasProjection, CanvasText,
-        CanvasTransform, CanvasView, Color, ColorPicker, Context, ControlStyle, Edges, Event, Font,
-        Frame, FrameInput, GradientEditor, Image, ImageData, ImageFilter, ImageFit, Justify, Key,
-        Label, Length, ListLayout, Logical, Modifiers, Panel, Point, ProgressBar, Rect, Response,
-        ScaleFactor, Size, Slider, SliderInfo, Style, TextEdit, Theme, TouchPhase, Transition, Ui,
-        UiError, Widget, WidgetId,
+        CanvasTransform, CanvasView, CheckState, Color, ColorPicker, Context, ControlStyle, Edges,
+        Event, Font, Frame, FrameInput, GradientEditor, Image, ImageData, ImageFilter, ImageFit,
+        Justify, Key, Label, Length, ListLayout, Logical, Modifiers, Panel, Point, ProgressBar,
+        Rect, Response, ScaleFactor, Size, Slider, SliderInfo, Style, TextEdit, Theme, TouchPhase,
+        Transition, Ui, UiError, Widget, WidgetId,
     };
     pub use crate::{
         AsyncResource, ComboBox, ListAnchor, ListRange, LoadState, MenuItem, RepaintSignal,

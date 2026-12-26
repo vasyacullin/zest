@@ -53,12 +53,14 @@ fn fill(p: &mut Painter<'_>, bounds: Bounds, color: Color, radius: f32) -> Resul
 
 fn toggle(
     p: &mut Painter<'_>,
+    info: CanvasInfo,
     role: Role,
-    b: Bounds,
-    colors: Palette,
+    value: CheckState,
     t: f32,
-    enabled: bool,
 ) -> Result<()> {
+    let b = info.bounds;
+    let colors = info.theme.colors;
+    let enabled = info.state.enabled();
     let x = b.origin.x + 4.0;
     let y = b.origin.y + b.size.height * 0.5;
     let accent = if enabled {
@@ -116,6 +118,9 @@ fn toggle(
             )?;
             if t > 0.0 {
                 let mark = colors.on_accent.alpha((255.0 * t) as u8);
+                if value == CheckState::Mixed {
+                    return line(p, (4.7, 0.0), (14.3, 0.0), mark);
+                }
                 line(p, (4.7, 0.0), (8.0, 3.2), mark)?;
                 line(p, (8.0, 3.2), (14.3, -3.7), mark)?;
             }
@@ -287,10 +292,10 @@ fn control(
                 fill(p, b, c.text.alpha((intensity * 255.) as u8), radius)?;
             }
         }
-        Visual::Toggle(_) if theme.is_macos() && id.role() != Role::Disclosure => {
-            macos::toggle(p, info, id.role(), t)?;
+        Visual::Toggle(value) if theme.is_macos() && id.role() != Role::Disclosure => {
+            macos::toggle(p, info, id.role(), *value, t)?;
         }
-        Visual::Toggle(_) => {
+        Visual::Toggle(value) => {
             if state.hovered() || active {
                 fill(
                     p,
@@ -299,7 +304,7 @@ fn control(
                     theme.radius,
                 )?;
             }
-            toggle(p, id.role(), b, c, t, enabled)?;
+            toggle(p, info, id.role(), *value, t)?;
         }
         Visual::Progress(fraction) => {
             let r = b.size.height as f32 * 0.5;
@@ -678,7 +683,7 @@ impl PaintTree<'_, '_> {
         let state = self.paint.scene.state(id).expect("current scene");
         let t = if id.role().focusable() {
             let target = match node.visual {
-                Visual::Toggle(on) => on,
+                Visual::Toggle(value) => value != CheckState::Unchecked,
                 _ => state.hovered(),
             };
             let target = if target { 1.0 } else { 0.0 };

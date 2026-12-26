@@ -38,6 +38,33 @@ fn scale() -> ScaleFactor {
 }
 
 #[test]
+fn mixed_checkbox_has_a_stable_accesskit_target_and_toggles_on_click() {
+    use accesskit::Toggled;
+    let mut ctx = Context::new();
+    let mut bridge = Bridge::default();
+    let mut state = CheckState::Mixed;
+    let mut draw = |ctx: &mut Context, bridge: &mut Bridge| {
+        ctx.frame(FrameInput::new(300., 120.), |ui| {
+            ui.checkbox_state(&mut state, "Select all");
+        })
+        .unwrap();
+        bridge.update(ctx, scale(), "Targets")
+    };
+    let mut tree = Consumer::new(draw(&mut ctx, &mut bridge), true);
+    let check = id(&bridge, &ctx, "Select all");
+    let node = &bridge.published[&check].1;
+    assert_eq!(node.role(), Role::CheckBox);
+    assert_eq!(node.toggled(), Some(Toggled::Mixed));
+    let mut changes = Changes::default();
+    for next in [Toggled::True, Toggled::False] {
+        assert!(bridge.request(&mut ctx, request(check, Action::Click, None)));
+        tree.update_and_process_changes(draw(&mut ctx, &mut bridge), &mut changes);
+        assert_eq!(bridge.published[&check].1.toggled(), Some(next));
+    }
+    assert_eq!(changes.removed, 0);
+}
+
+#[test]
 fn menu_bar_exposes_branches_checkmarks_and_collapse_to_accesskit() {
     let mut ctx = Context::new();
     let mut bridge = Bridge::default();

@@ -95,6 +95,11 @@ required-features = ["desktop"]
 test = true
 
 [[example]]
+name = "bulk_selection"
+required-features = ["desktop"]
+test = true
+
+[[example]]
 name = "dashboard"
 required-features = ["desktop", "extras"]
 test = true

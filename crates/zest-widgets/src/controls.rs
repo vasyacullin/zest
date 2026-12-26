@@ -1,14 +1,48 @@
-use crate::{
-    input::Action,
-    text::{Run, lines},
-    ui::Visual,
-    *,
-};
+use crate::{input::Action, text::lines, ui::Visual, *};
 use std::{borrow::Cow, ops::RangeInclusive};
 use zest_core::semantics::{
     SemanticProperties, SemanticRange, SemanticRole as Role, SemanticValue as Value,
 };
 use zest_paint::{PaintError, Painter};
+
+/// The selection represented by a [checkbox](Ui::checkbox_state).
+///
+/// Use [Self::Mixed] for an aggregate whose children disagree. An
+/// activation selects all children of a mixed or unchecked group.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CheckState {
+    /// No items are selected.
+    #[default]
+    Unchecked,
+    /// Some, but not all, items are selected.
+    Mixed,
+    /// Every item is selected.
+    Checked,
+}
+
+impl CheckState {
+    /// Summarize a selection without walking the collection.
+    /// An empty collection is unchecked. Counts above `total` are clamped.
+    pub const fn from_counts(selected: usize, total: usize) -> Self {
+        if total == 0 || selected == 0 {
+            Self::Unchecked
+        } else if selected >= total {
+            Self::Checked
+        } else {
+            Self::Mixed
+        }
+    }
+}
+
+impl From<bool> for CheckState {
+    fn from(checked: bool) -> Self {
+        if checked {
+            Self::Checked
+        } else {
+            Self::Unchecked
+        }
+    }
+}
 
 fn control(height: f32, horizontal: f32) -> Style {
     Style {
@@ -670,10 +704,38 @@ impl Ui<'_> {
     pub fn progress(&mut self, fraction: f32) -> Response {
         self.add(ProgressBar::new(fraction))
     }
-    /// Toggle a boolean using a labeled checkbox.
+    /// Toggle a boolean using a labeled checkbox. For a partial selection,
+    /// use [Self::checkbox_state].
     #[track_caller]
     pub fn checkbox(&mut self, checked: &mut bool, text: impl Into<String>) -> Response {
         self.toggle(Role::Checkbox, checked, text.into())
+    }
+    /// Show a checkbox that can also represent a partial selection.
+    ///
+    /// Activating a mixed checkbox checks it. Further activations alternate
+    /// between unchecked and checked. [Response::changed] reports a change
+    /// to the final value. The caption can be borrowed for this call alone.
+    ///
+    /// ```
+    /// use zest_widgets::prelude::*;
+    /// fn select_all(ui: &mut Ui<'_>, rows: &mut [bool]) {
+    ///     let selected = rows.iter().filter(|&&on| on).count();
+    ///     let mut state = CheckState::from_counts(selected, rows.len());
+    ///     let response = ui.enabled(!rows.is_empty(), |ui| {
+    ///         ui.checkbox_state(&mut state, "Select all")
+    ///     });
+    ///     if response.changed() {
+    ///         rows.fill(state == CheckState::Checked);
+    ///     }
+    /// }
+    /// ```
+    #[track_caller]
+    pub fn checkbox_state<'a>(
+        &mut self,
+        state: &mut CheckState,
+        text: impl Into<Cow<'a, str>>,
+    ) -> Response {
+        self.toggle_state(Role::Checkbox, state, text.into())
     }
     /// Toggle a boolean using a labeled switch.
     #[track_caller]
@@ -724,21 +786,28 @@ impl Ui<'_> {
     }
     #[track_caller]
     fn toggle(&mut self, role: Role, value: &mut bool, text: String) -> Response {
+        let mut state = CheckState::from(*value);
+        let response = self.toggle_state(role, &mut state, Cow::Owned(text));
+        *value = state == CheckState::Checked;
+        response
+    }
+    #[track_caller]
+    fn toggle_state(&mut self, role: Role, value: &mut CheckState, text: Cow<'_, str>) -> Response {
         self.push_id_ref(&crate::ui::call_site(), |ui| {
             let mut response = ui.interact(role, &text);
             let before = *value;
-            if role == Role::Radio {
-                *value |= response.clicked();
-            } else if response.activations().len() % 2 == 1 {
-                *value = !*value;
+            if response.clicked() {
+                let odd = response.activations().len() % 2 == 1;
+                let checked = (before == CheckState::Checked) ^ odd;
+                *value = CheckState::from(role == Role::Radio || checked);
             }
             if before != *value {
                 response.mark_changed();
             }
-            let state = if role == Role::Disclosure {
-                Value::Expanded(*value)
-            } else {
-                Value::Checked(*value)
+            let state = match *value {
+                CheckState::Mixed => Value::Mixed,
+                v if role == Role::Disclosure => Value::Expanded(v == CheckState::Checked),
+                v => Value::Checked(v == CheckState::Checked),
             };
             ui.semantics(&response.id, SemanticProperties::default().value(state));
             let mut style = control(ui.theme.control_height, 4.0);
@@ -752,7 +821,7 @@ impl Ui<'_> {
             } else {
                 style.padding.left = if role == Role::Switch { 54.0 } else { 32.0 };
             }
-            let text = Run::new(text, ui.theme.body);
+            let text = ui.cache.run(text, ui.theme.body);
             ui.install(&response.id, style, Visual::Toggle(*value), Some(text));
             response
         })

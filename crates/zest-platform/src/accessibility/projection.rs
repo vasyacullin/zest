@@ -27,7 +27,12 @@ fn role(ctx: &Context, item: &SemanticNode) -> Role {
         S::ComboBox => Role::ComboBox,
         S::MenuBar => Role::MenuBar,
         S::Menu => Role::Menu,
-        S::MenuItem if matches!(item.value, Some(SemanticValue::Checked(_))) => {
+        S::MenuItem
+            if matches!(
+                item.value,
+                Some(SemanticValue::Checked(_) | SemanticValue::Mixed)
+            ) =>
+        {
             Role::MenuItemCheckBox
         }
         S::MenuItem => Role::MenuItem,
@@ -128,6 +133,7 @@ pub(super) fn project(ctx: &Context, scale: ScaleFactor, item: &SemanticNode, mo
         } else {
             accesskit::Toggled::False
         }),
+        Some(SemanticValue::Mixed) => node.set_toggled(accesskit::Toggled::Mixed),
         Some(SemanticValue::Selected(value)) => node.set_selected(*value),
         Some(SemanticValue::Expanded(value)) => {
             node.set_expanded(*value);

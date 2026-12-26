@@ -845,6 +845,24 @@ Queries accept role, name, test ID, value, availability and scope filters.
 `ctx.semantic_view()` joins state with current bounds and clips. This inspection
 API is available without a native accessibility adapter.
 
+### Select a group of rows
+
+A regular `ui.checkbox(&mut flag, label)` edits a boolean. Use
+`ui.checkbox_state(&mut state, label)` for a group that can be partly
+selected. Derive `CheckState::from_counts(selected, total)` from the whole
+collection, including unmounted rows. An empty group is unchecked.
+Activating a mixed checkbox selects the group. The next activation clears it.
+
+The [bulk selection example](../examples/bulk_selection.rs) keeps a default
+selection and a set of exceptions keyed by runner ID. Selecting all clears
+the exceptions without iterating over the source rows. Individual changes
+request a redraw so the header reflects the new count. A borrowed caption
+can reuse the same formatting buffer for every visible row.
+
+Partial selection is exposed as `SemanticValue::Mixed`. Include that case
+when matching semantic values exhaustively. The desktop accessibility
+bridge publishes AccessKit's mixed toggle state.
+
 ### Drive an app without a window
 
 The testing harness takes ordinary application state and a view function.

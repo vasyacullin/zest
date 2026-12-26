@@ -466,7 +466,7 @@ pub(crate) enum Visual {
     Label,
     Button(ButtonStyle, bool, Option<Icon>, Option<Shadow>),
     ComboBox(bool),
-    Toggle(bool),
+    Toggle(CheckState),
     Segment(bool),
     Slider {
         fraction: f32,

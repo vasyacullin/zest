@@ -1,6 +1,6 @@
 # Zest demos
 
-[macOS settings](#macos-settings) · [Studio](#studio) · [Two-window docking](#two-window-docking) · [Component gallery](#component-gallery) · [Material Lab](#material-lab) · [Field journal](#adaptive-field-journal) · [Back to Zest](../README.md)
+[macOS settings](#macos-settings) · [Studio](#studio) · [Bulk selection](#bulk-selection) · [Two-window docking](#two-window-docking) · [Component gallery](#component-gallery) · [Material Lab](#material-lab) · [Field journal](#adaptive-field-journal) · [Back to Zest](../README.md)
 
 ## macOS settings
 
@@ -62,6 +62,18 @@ With the default Cargo target directory, the executables are in
 `target/release/examples`. Omit `windows-gui` to keep console output.
 
 See the [WebGPU demo](../demos/webgpu) for a browser build.
+
+## Bulk selection
+
+```sh
+cargo run --example bulk_selection --features desktop --locked
+```
+
+The [runner list](../examples/bulk_selection.rs) starts with three of
+100,000 machines selected. Click **Select all**, jump to **Last**, then
+uncheck an individual runner with Space. The header shows a dash whenever
+only part of the fleet is selected. Jump back with **First** to check
+that selections survive scrolling. Narrow windows hide the extra columns.
 
 ## Two-window docking
 

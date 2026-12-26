@@ -345,6 +345,9 @@ public final class ZestActivity extends NativeActivity {
                 if (role.equals("TextField")) {
                     info.setClassName(EditText.class.getName());
                     info.setEditable(true);
+                } else if (host instanceof CheckBox && Boolean.TRUE.equals(host.getTag())) {
+                    // Older APIs expose only a boolean. Announce the mixed state in the label.
+                    info.setCheckable(false);
                 }
                 double[] page = scroll.get(id);
                 if (page != null) {
@@ -445,11 +448,21 @@ public final class ZestActivity extends NativeActivity {
                         editor.setSelection(sel.getInt(0), sel.getInt(1));
                 }
             } else {
-                view.setContentDescription(value.isEmpty() ? name : name + ", " + value);
-                if (view instanceof CompoundButton)
+                if (view instanceof CompoundButton) {
                     ((CompoundButton) view).setChecked(n.optBoolean("checked"));
-                else if (!n.isNull("checked"))
+                    if (view instanceof CheckBox) {
+                        boolean mixed = n.isNull("checked") && !value.isEmpty();
+                        if (android.os.Build.VERSION.SDK_INT >= 30) {
+                            view.setStateDescription(mixed ? value : null);
+                            if (mixed) value = "";
+                        } else {
+                            view.setTag(mixed);
+                        }
+                    }
+                } else if (!n.isNull("checked")) {
                     view.setSelected(n.getBoolean("checked"));
+                }
+                view.setContentDescription(value.isEmpty() ? name : name + ", " + value);
                 if (view instanceof SeekBar && !n.isNull("range")) {
                     JSONArray range = n.getJSONArray("range");
                     double a = range.getDouble(0), b = range.getDouble(1);

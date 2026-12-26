@@ -21,6 +21,44 @@ fn declare(ui: &mut Ui, name: &str) -> WidgetId {
 }
 
 #[test]
+fn changing_group_values_preserves_metadata_and_previous_observations() {
+    let mut scene = Scene::default();
+    let values = [
+        SemanticValue::Mixed,
+        SemanticValue::Checked(true),
+        SemanticValue::Checked(false),
+        SemanticValue::Selected(true),
+        SemanticValue::Expanded(false),
+        SemanticValue::Text("Mixed".into()),
+    ];
+    for value in values {
+        let properties = SemanticProperties::default().value(value.clone());
+        let detailed = properties
+            .clone()
+            .named("All")
+            .described("Group")
+            .test_id("all");
+        for props in [properties, detailed] {
+            let update = |ui: &mut Ui| {
+                let id = ui.leaf_ref(SemanticRole::Checkbox, "group", "Include");
+                assert!(ui.set_semantics(&id, props.clone()));
+            };
+            let previous = scene.semantic_snapshot();
+            let changed = scene.update(update).unwrap();
+            assert_eq!(changed.updated + changed.created, 1);
+            assert_eq!(scene.update(update).unwrap(), crate::UpdateStats::default());
+            let current = scene.semantic_snapshot();
+            let item = &current.nodes()[0];
+            assert_eq!(item.name, props.name.as_deref().unwrap_or("Include"));
+            assert_eq!(item.value.as_ref(), Some(&value));
+            assert_eq!(item.description, props.description);
+            assert_eq!(item.test_id, props.test_id);
+            assert_ne!(previous.nodes(), current.nodes());
+        }
+    }
+}
+
+#[test]
 fn declared_names_descriptions_and_test_ids_are_independent_of_painted_labels() {
     let mut scene = Scene::default();
     scene

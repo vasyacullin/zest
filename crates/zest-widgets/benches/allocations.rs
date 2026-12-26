@@ -16,6 +16,7 @@ enum Case {
     Images,
     Buttons,
     BorrowedButtons,
+    BorrowedCheckboxes,
     ClippedBorrowedButtons,
     Panels,
     AutoPanels,
@@ -274,6 +275,12 @@ fn frames(case: Case, keys: &[String], samples: usize) -> Result<(), Box<dyn std
                     Case::BorrowedButtons | Case::ClippedBorrowedButtons => {
                         ui.add_keyed_ref(key, Button::borrowed("Show details"));
                     }
+                    Case::BorrowedCheckboxes => {
+                        ui.push_id_ref(key, |ui| {
+                            let mut state = CheckState::from_counts(i % 3, 2);
+                            ui.checkbox_state(&mut state, "Include row");
+                        });
+                    }
                     Case::Panels | Case::AutoPanels => {
                         let panel = Panel::row()
                             .height(28.)
@@ -319,7 +326,8 @@ fn frames(case: Case, keys: &[String], samples: usize) -> Result<(), Box<dyn std
             | Case::BorrowedButtons
             | Case::ClippedBorrowedButtons
             | Case::Panels
-    ) || (matches!(case, Case::AutoPanels) && file!().len() + 22 <= 128)
+    ) || (matches!(case, Case::AutoPanels | Case::BorrowedCheckboxes)
+        && file!().len() + 22 <= 128)
     {
         assert_eq!((total.allocations, total.reallocations), (0, 0));
     }
@@ -344,6 +352,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Case::Images,
         Case::Buttons,
         Case::BorrowedButtons,
+        Case::BorrowedCheckboxes,
         Case::ClippedBorrowedButtons,
         Case::Panels,
         Case::AutoPanels,

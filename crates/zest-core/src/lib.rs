@@ -186,7 +186,7 @@ struct Node<L = String> {
     label: L,
     parent: Option<WidgetId>,
     order: usize,
-    semantics: Option<Box<semantics::SemanticProperties>>,
+    semantics: semantics::Properties,
 }
 struct Declaration {
     id: WidgetId,
@@ -382,8 +382,7 @@ impl Ui {
         else {
             return false;
         };
-        declaration.node.semantics =
-            (properties != semantics::SemanticProperties::default()).then(|| Box::new(properties));
+        declaration.node.semantics = properties.into();
         true
     }
     fn declare(&mut self, kind: NodeKind, key: &str, label: Cow<'_, str>) -> WidgetId {
@@ -397,7 +396,7 @@ impl Ui {
                 label: reconcile::Label::stage(&mut self.labels, label),
                 parent: self.parent.clone(),
                 order: self.order,
-                semantics: None,
+                semantics: semantics::Properties::Empty,
             },
         });
         self.order += 1;

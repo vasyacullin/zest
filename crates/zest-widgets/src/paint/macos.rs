@@ -84,7 +84,13 @@ pub(super) fn button(
     Ok(ink)
 }
 
-pub(super) fn toggle(p: &mut Painter<'_>, info: CanvasInfo, role: Role, t: f32) -> Result<()> {
+pub(super) fn toggle(
+    p: &mut Painter<'_>,
+    info: CanvasInfo,
+    role: Role,
+    value: CheckState,
+    t: f32,
+) -> Result<()> {
     let b = info.bounds;
     let c = info.theme.colors;
     let y = b.origin.y + b.size.height * 0.5;
@@ -124,6 +130,13 @@ pub(super) fn toggle(p: &mut Painter<'_>, info: CanvasInfo, role: Role, t: f32) 
         let mark = mark.alpha((255. * t) as u8).linear();
         if radio {
             p.circle(Point::new(x + 7.5, y), 3.1 * t, mark)?;
+        } else if value == CheckState::Mixed {
+            p.line(Line::new(
+                Point::new(x + 3.5, y),
+                Point::new(x + 11.5, y),
+                1.9,
+                mark,
+            ))?;
         } else {
             let middle = Point::new(x + 6.1, y + 2.9);
             p.line(Line::new(Point::new(x + 3.5, y - 0.1), middle, 1.9, mark))?;

@@ -90,6 +90,7 @@ impl Bridge {
                     | SemanticValue::Selected(v)
                     | SemanticValue::Expanded(v),
                 ) => checked = Some(*v),
+                Some(SemanticValue::Mixed) => value = "Mixed".to_owned(),
                 Some(SemanticValue::Text(t)) => value = t.clone(),
                 Some(SemanticValue::Choice { selected, .. }) => {
                     value = selected.clone().unwrap_or_default()
@@ -173,6 +174,41 @@ impl Bridge {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn mixed_checkbox_reports_a_value_until_native_activation() {
+        let mut ctx = Context::new();
+        let mut bridge = Bridge::default();
+        let mut state = CheckState::Mixed;
+        let mut draw = |ctx: &mut Context, bridge: &mut Bridge| {
+            ctx.frame(FrameInput::new(300., 120.), |ui| {
+                ui.checkbox_state(&mut state, "Select all");
+            })
+            .unwrap();
+            bridge
+                .snapshot(ctx, 2.)
+                .into_iter()
+                .find(|item| item.role == "Checkbox")
+                .unwrap()
+        };
+        let first = draw(&mut ctx, &mut bridge);
+        assert_eq!(first.checked, None);
+        assert_eq!(first.value, "Mixed");
+        for selected in [true, false] {
+            assert!(bridge.apply(
+                &mut ctx,
+                Action {
+                    id: first.id,
+                    kind: "click".into(),
+                    ..Default::default()
+                }
+            ));
+            let next = draw(&mut ctx, &mut bridge);
+            assert_eq!(next.id, first.id);
+            assert_eq!(next.checked, Some(selected));
+            assert!(next.value.is_empty());
+        }
+    }
+
     #[test]
     fn scrolling_a_visible_row_reveals_the_next_native_items() {
         let mut ctx = Context::new();
