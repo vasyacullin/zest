@@ -1,9 +1,12 @@
 //! A two-way splitter with keyboard adjustment and pointer capture.
 use zest_widgets::prelude::*;
 
+/// The child currently being laid out by [SplitPane::show].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Side {
+    /// Left in a row, top in a column.
     First,
+    /// Right in a row, bottom in a column.
     Second,
 }
 
@@ -35,6 +38,52 @@ mod axis_format {
     }
 }
 
+// The divider itself has already been subtracted. Keep the bounds ordered
+// even when addition and subtraction round in opposite directions.
+fn limits(free: f64, [first, second]: [f64; 2]) -> (f64, f64) {
+    let total = first + second;
+    if free > total {
+        return (first, (free - second).max(first));
+    }
+    let share = if free == total {
+        // At an exact fit the divider is fixed, including the all-zero case.
+        first
+    } else if total.is_finite() {
+        free * (first / total)
+    } else {
+        // Two finite minima can overflow their sum. Normalize the larger
+        // one to 1 so the scaled sum stays between 1 and 2.
+        let scale = first.max(second);
+        let fraction = first / scale;
+        free * (fraction / (fraction + second / scale))
+    };
+    (share, share)
+}
+
+#[test]
+fn split_limits_are_ordered_around_each_fit_boundary() {
+    for i in 0..=100 {
+        for j in 0..=100 {
+            let minima = [f64::from(i) / 10., f64::from(j) / 10.];
+            let total = minima[0] + minima[1];
+            for free in [total.next_down().max(0.), total, total.next_up()] {
+                let (min, max) = limits(free, minima);
+                assert!(0. <= min && min <= max && max <= free);
+                if free <= total {
+                    assert_eq!(min, max);
+                }
+                if free >= total {
+                    assert_eq!(min, minima[0]);
+                }
+            }
+        }
+    }
+}
+
+fn minimum(value: f64) -> f64 {
+    if value.is_finite() { value.max(0.) } else { 0. }
+}
+
 impl SplitPane {
     pub(crate) fn valid(&self) -> bool {
         [self.initial, self.ratio]
@@ -58,21 +107,29 @@ impl SplitPane {
             drag: None,
         }
     }
+    /// Minimum logical lengths along the split axis. When both minima
+    /// cannot fit, each side gets its proportional share of the space
+    /// remaining after the divider. Negative or nonfinite values count as zero.
     #[must_use]
     pub fn min_lengths(mut self, first: f64, second: f64) -> Self {
-        self.minimum = [first, second].map(|n| if n.is_finite() { n.max(0.0) } else { 0.0 });
+        self.minimum = [first, second].map(minimum);
         self
     }
+    /// Preferred fraction for the first side before applying minimum lengths.
     pub fn fraction(&self) -> f64 {
         self.ratio
     }
+    /// Restore the initial fraction and cancel any ongoing drag.
     pub fn reset(&mut self) {
         self.ratio = self.initial;
         self.drag = None;
     }
 
     /// Show both sides. The callback receives the exact logical size available
-    /// to its contents. Returns true on an interactive change of the ratio.
+    /// to its contents. A zero extent gives the panes zero space along that
+    /// axis. Invalid dimensions are reported by the outer panel during layout
+    /// and treated as zero in the callback. Returns true on an interactive
+    /// change of the ratio.
     pub fn show(
         &mut self,
         ui: &mut Ui<'_>,
@@ -81,22 +138,27 @@ impl SplitPane {
         mut pane: impl FnMut(&mut Ui<'_>, Side, Size<Logical>),
     ) -> bool {
         let horizontal = self.axis == Axis::Row;
-        let extent = if horizontal { size.width } else { size.height };
-        let thickness = 8.0_f64.min(extent.max(0.0));
-        let free = (extent - thickness).max(0.0);
-        let [a, b] = self.minimum;
-        let (min, max) = if free >= a + b {
-            (a, free - b)
-        } else {
-            let share = free * (a / (a + b));
-            (share, share)
+        // Let the outer panel report invalid sizes through normal layout
+        // validation, while keeping any sizes passed to child builders valid.
+        let dimension = |n: f64| {
+            if (n as f32).is_finite() {
+                n.max(0.)
+            } else {
+                0.
+            }
         };
+        let width = dimension(size.width);
+        let height = dimension(size.height);
+        let extent = if horizontal { width } else { height };
+        let thickness = 8.0_f64.min(extent);
+        let free = extent - thickness;
+        let (min, max) = limits(free, self.minimum.map(minimum));
         let first = (free * self.ratio).clamp(min, max);
         let resized = |length| {
             if horizontal {
-                Size::new(length, size.height)
+                Size::new(length, height)
             } else {
-                Size::new(size.width, length)
+                Size::new(width, length)
             }
         };
         let outer = if horizontal {

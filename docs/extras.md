@@ -163,7 +163,11 @@ assert_eq!(files.visible_count(), 3);
 `SplitPane::new(Axis::Row, 0.3)` makes a left/right divider with 30% for the
 first side. `Axis::Column` makes a top/bottom divider. The callback to `show`
 receives `Side` and the actual logical size. Set `min_lengths` to protect the
-content. Drag or use arrow keys to resize, double-click to reset.
+content. The divider takes up to eight logical pixels. If the remaining
+space cannot fit both minima, the sides share it in proportion to their
+minima. Shrinking the window to zero and expanding it again preserves
+the preferred fraction. Drag or use the arrow keys to resize. Home and
+End move to the limits and a double-click resets the fraction.
 
 A `Dock` manages these splits and tab groups inside a window. Use one unique,
 stable ID per tab. Its string form is also its label. The callback runs only
