@@ -5,6 +5,7 @@ use zest_core::semantics::SemanticRole;
 use zest_paint::{Image as PaintImage, ImageId, PaintError, Painter};
 use zest_text::raster::RasterizedText;
 
+/// The dimensions are zero or the byte count does not match a packed RGBA image.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct InvalidImage;
 
@@ -40,6 +41,18 @@ pub struct ImageData {
     bytes: Arc<[u8]>,
 }
 impl ImageData {
+    /// Create a nearest-filtered image from nonzero dimensions and tightly packed
+    /// sRGB pixels in row order. Requires exactly four bytes per pixel.
+    ///
+    /// ```
+    /// use zest_widgets::{ImageData, ImageFilter};
+    ///
+    /// let pixels = [255, 0, 0, 255, 0, 0, 255, 128];
+    /// let image = ImageData::from_rgba8(2, 1, pixels)?.with_filter(ImageFilter::Linear);
+    /// assert_eq!(image.rgba8(), pixels);
+    /// assert!(ImageData::from_rgba8(2, 2, pixels).is_err());
+    /// # Ok::<(), zest_widgets::InvalidImage>(())
+    /// ```
     pub fn from_rgba8(
         width: u32,
         height: u32,
@@ -60,9 +73,11 @@ impl ImageData {
             bytes,
         })
     }
+    /// Source width in pixels, independent of widget size.
     pub fn width(&self) -> u32 {
         self.width
     }
+    /// Source height in pixels, independent of widget size.
     pub fn height(&self) -> u32 {
         self.height
     }
@@ -76,39 +91,48 @@ impl ImageData {
         }
         self
     }
+    /// Sampling mode attached to this image identity.
     pub fn filter(&self) -> ImageFilter {
         self.filter
     }
+    /// Borrow the original straight-alpha RGBA bytes without copying them.
     pub fn rgba8(&self) -> &[u8] {
         &self.bytes
     }
 }
 
+/// CPU pixels retained by a frame for a paint image ID.
 #[derive(Clone)]
 pub enum Texture {
+    /// Rasterized paragraph or tile, shared with the text cache.
     Text(Arc<RasterizedText>),
+    /// Image data registered by an image widget or canvas.
     Image(ImageData),
 }
 
 impl Texture {
+    /// Pixel width of the bitmap to upload.
     pub fn width(&self) -> u32 {
         match self {
             Self::Text(t) => t.width,
             Self::Image(img) => img.width,
         }
     }
+    /// Pixel height of the bitmap to upload.
     pub fn height(&self) -> u32 {
         match self {
             Self::Text(t) => t.height,
             Self::Image(img) => img.height,
         }
     }
+    /// Borrow the packed RGBA bytes for the entire image or text tile.
     pub fn rgba8(&self) -> &[u8] {
         match self {
             Self::Text(t) => &t.rgba8,
             Self::Image(img) => img.rgba8(),
         }
     }
+    /// Return the text bitmap and its placement information for a text texture.
     pub fn as_text(&self) -> Option<&RasterizedText> {
         match self {
             Self::Text(t) => Some(t),
@@ -117,6 +141,7 @@ impl Texture {
     }
 }
 
+/// How an image fills a logical rectangle with a different aspect ratio.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ImageFit {
     /// Place the complete image inside the bounds without distorting it.
@@ -124,6 +149,7 @@ pub enum ImageFit {
     Contain,
     /// Crop the centered image to fill the bounds without distortion.
     Cover,
+    /// Scale each axis independently to fill the entire rectangle.
     Stretch,
 }
 
@@ -188,6 +214,7 @@ pub struct Image<'a> {
 }
 
 impl<'a> Image<'a> {
+    /// Borrow an image for declaration and preserve its identity and aspect ratio.
     pub fn new(data: &'a ImageData) -> Self {
         Self {
             data: Some(data),
@@ -212,14 +239,17 @@ impl<'a> Image<'a> {
             },
         }
     }
+    /// Provide an accessible name describing the image.
     pub fn alt(mut self, name: impl Into<String>) -> Self {
         self.name = name.into();
         self
     }
+    /// Choose how the image fits within the widget. Defaults to [ImageFit::Contain].
     pub fn fit(mut self, fit: ImageFit) -> Self {
         self.picture.fit = fit;
         self
     }
+    /// Multiply the sampled color by this tint. Opaque white preserves the image.
     pub fn tint(mut self, color: Color) -> Self {
         self.picture.tint = color;
         self
@@ -236,11 +266,13 @@ impl<'a> Image<'a> {
         self.picture.radius = radius;
         self
     }
+    /// Set the logical width and height of the widget's layout box.
     pub fn size(mut self, width: f32, height: f32) -> Self {
         self.width = width;
         self.height = height;
         self
     }
+    /// Set the logical width and derive height from the source aspect ratio.
     pub fn width(mut self, width: f32) -> Self {
         self.width = width;
         self.height = (f64::from(width) / self.picture.aspect) as f32;
@@ -275,6 +307,7 @@ impl Widget for Image<'_> {
     }
 }
 impl Ui<'_> {
+    /// Show an image at one logical pixel per source pixel.
     #[track_caller]
     pub fn image(&mut self, data: &ImageData) -> Response {
         self.add(Image::new(data))

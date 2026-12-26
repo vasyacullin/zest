@@ -44,6 +44,7 @@ impl ImageData {
             .into_rgba8();
         Self::from_rgba8(w, h, data.into_raw()).map_err(invalid)
     }
+    /// Read a file into memory and pass its bytes to [Self::decode].
     pub fn load(path: impl AsRef<Path>) -> io::Result<Self> {
         Self::decode(&std::fs::read(path)?)
     }

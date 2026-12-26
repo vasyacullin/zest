@@ -97,6 +97,7 @@ pub struct ColorPicker {
 }
 
 impl ColorPicker {
+    /// Create a named picker initialized to the supplied color, with opacity controls enabled.
     pub fn new(name: impl Into<String>, color: Color) -> Self {
         let mut hsv = Hsv::default();
         hsv.set(color);

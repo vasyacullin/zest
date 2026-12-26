@@ -26,6 +26,7 @@ pub struct GradientEditor {
 }
 
 impl GradientEditor {
+    /// Validate the gradient and select its first stop. Invalid ramps return a paint error.
     pub fn new(name: impl Into<String>, gradient: Gradient) -> Result<Self, PaintError> {
         gradient.validate()?;
         Ok(Self {
@@ -36,6 +37,7 @@ impl GradientEditor {
         })
     }
 
+    /// Borrow the current gradient with any edits applied.
     pub fn gradient(&self) -> &Gradient {
         &self.gradient
     }
@@ -50,6 +52,7 @@ impl GradientEditor {
         Ok(())
     }
 
+    /// Zero-based index of the active stop.
     pub fn selected(&self) -> usize {
         self.selected
     }
@@ -64,14 +67,17 @@ impl GradientEditor {
         true
     }
 
+    /// Copy the active stop, including its offset and linear RGBA color.
     pub fn selected_stop(&self) -> GradientStop {
         self.gradient.stops()[self.selected]
     }
 
+    /// Convert the active stop to straight-alpha sRGB bytes for a [ColorPicker].
     pub fn selected_color(&self) -> Color {
         Color::from_linear(self.selected_stop().color).expect("validated gradient color")
     }
 
+    /// Assign a new sRGB color to the active stop. Returns whether its linear color changed.
     pub fn set_selected_color(&mut self, color: Color) -> bool {
         let linear = color.linear();
         if self.selected_stop().color == linear {

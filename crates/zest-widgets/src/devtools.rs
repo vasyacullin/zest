@@ -58,9 +58,12 @@ pub struct Recording {
     pending: Vec<Event>,
 }
 impl Recording {
+    /// Borrow captured frames in playback order, each paired with its preceding events.
     pub fn frames(&self) -> &[(FrameInput, Vec<Event>)] {
         &self.frames
     }
+    /// Feed each batch to the context and rebuild the view once per recorded frame.
+    /// Return the final frame, or `None` for an empty recording.
     pub fn replay(
         &self,
         context: &mut Context,
@@ -75,6 +78,7 @@ impl Recording {
         }
         Ok(last)
     }
+    /// Step a test harness through the recorded batches and timestamps in order.
     pub fn replay_harness<A>(
         &self,
         app: &mut crate::testing::Harness<A>,
@@ -86,27 +90,38 @@ impl Recording {
     }
 }
 impl Context {
+    /// Start a fresh in-memory trace and stop any inspector playback.
+    /// Input can contain private text and file paths.
     pub fn start_recording(&mut self) {
         self.inspector.manual = false;
         self.inspector.playback = None;
         self.inspector.recording = Some(Recording::default());
     }
+    /// Take the active recording, if any. Only events followed by a frame are replayed.
     pub fn stop_recording(&mut self) -> Option<Recording> {
         self.inspector.manual = false;
         self.inspector.recording.take()
     }
+    /// Borrow the developer overlay and its latest observations.
     pub fn inspector(&self) -> &Inspector {
         &self.inspector
     }
+    /// Access inspector options and provide host performance or atlas data.
     pub fn inspector_mut(&mut self) -> &mut Inspector {
         &mut self.inspector
     }
 }
+/// One sample for the inspector's performance graphs. Host measurements
+/// remain optional when a platform cannot collect them.
 #[derive(Default, Clone, Copy, Debug)]
 pub struct PerformanceSample {
+    /// Elapsed CPU time in milliseconds spent building the inspected frame.
     pub frame_ms: f32,
+    /// Process CPU usage as a percentage of available processor capacity.
     pub cpu_percent: Option<f32>,
+    /// Percentage of the sampling interval spent on measured GPU work.
     pub gpu_percent: Option<f32>,
+    /// Resident process memory in bytes when reported by the host.
     pub memory_bytes: Option<u64>,
 }
 #[derive(Default)]
@@ -115,14 +130,22 @@ struct Playback {
     started: Option<Duration>,
 }
 
+/// Per-context developer overlay, selection, recordings and diagnostics.
 #[derive(Default)]
 pub struct Inspector {
+    /// Show the inspector and collect frame observations.
     pub open: bool,
+    /// Use the next pointer selection to inspect a widget.
     pub picking: bool,
+    /// Compare paint commands and highlight regions affected by changes.
     pub damage: bool,
+    /// Show the renderer's texture atlas previews.
     pub atlas: bool,
+    /// The widget currently selected for inspection, if any.
     pub selected: Option<WidgetId>,
+    /// Atlas page images supplied by the host for the current preview.
     pub pages: Vec<ImageData>,
+    /// Latest timing, utilization and memory readings.
     pub performance: PerformanceSample,
     history: VecDeque<PerformanceSample>,
     recording: Option<Recording>,
@@ -141,6 +164,7 @@ pub struct Inspector {
     bottom: bool,
 }
 impl Inspector {
+    /// Visible rectangles and reasons recorded by the latest change comparison.
     pub fn changes(&self) -> &[(Rect<Logical>, String)] {
         &self.changes
     }
@@ -149,9 +173,11 @@ impl Inspector {
     pub fn last_recording(&self) -> Option<&Recording> {
         self.last.as_ref()
     }
+    /// Whether the inspector is capturing input and frame batches.
     pub fn is_recording(&self) -> bool {
         self.recording.is_some()
     }
+    /// Whether interactive playback of an inspector recording is in progress.
     pub fn is_replaying(&self) -> bool {
         self.playback.is_some()
     }

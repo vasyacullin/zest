@@ -33,12 +33,15 @@ fn midpoint(b: Rect<Logical>) -> Point<Logical> {
 }
 
 impl CanvasView {
+    /// Document point projected to the midpoint of the full canvas bounds.
     pub fn center(&self) -> Point<Canvas> {
         self.center
     }
+    /// Current scale in logical pixels per document unit.
     pub fn zoom(&self) -> f64 {
         self.zoom
     }
+    /// Inclusive minimum and maximum scale, initially 1/64 and 64.
     pub fn zoom_range(&self) -> (f64, f64) {
         (self.min, self.max)
     }
@@ -71,6 +74,7 @@ impl CanvasView {
         changed
     }
 
+    /// Move to a finite document point. Returns whether the center changed.
     pub fn set_center(&mut self, center: Point<Canvas>) -> bool {
         if !center.x.is_finite() || !center.y.is_finite() || self.center == center {
             return false;
@@ -191,12 +195,32 @@ impl CanvasView {
 /// painter still applies exact rectangular and rounded clips.
 #[derive(Clone, Copy, Debug)]
 pub struct CanvasProjection {
+    /// Map document points to logical coordinates for drawing.
     pub transform: CanvasTransform,
+    /// Map logical input positions back to document coordinates.
     pub inverse: Affine<Logical, Canvas>,
+    /// Conservative document-space bounds of the clipped viewport.
     pub visible: Rect<Canvas>,
+    /// Logical pixels per document unit at the time of projection.
     pub zoom: f64,
 }
 impl CanvasProjection {
+    /// Project a document rectangle without clipping it to the visible area.
+    ///
+    /// ```
+    /// use zest_widgets::prelude::*;
+    ///
+    /// let mut view = CanvasView::default();
+    /// view.set_center(Point::new(50., 25.));
+    /// view.set_zoom(2.);
+    /// let bounds = Rect::from_xywh(10., 20., 200., 100.);
+    /// let clip = Rect::from_xywh(10., 20., 80., 60.);
+    /// let projection = view.project(bounds, clip).unwrap();
+    /// let tile = Rect::from_xywh(0., 0., 10., 10.);
+    /// assert_eq!(projection.screen_rect(tile), Rect::from_xywh(10., 20., 20., 20.));
+    /// let cells = projection.visible_cells(Point::new(0., 0.), tile.size, 10_000, 10_000);
+    /// assert_eq!(cells, (0..4, 0..3));
+    /// ```
     pub fn screen_rect(&self, rect: Rect<Canvas>) -> Rect<Logical> {
         Rect::new(
             self.transform.map(rect.origin),

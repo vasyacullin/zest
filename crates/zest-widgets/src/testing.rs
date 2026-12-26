@@ -23,14 +23,19 @@ use std::{fmt, time::Duration};
 pub use zest_core::semantics::SemanticQuery as Query;
 use zest_core::semantics::{FindError, SemanticTarget};
 
+/// A frame, query or interaction failed during a headless test.
 #[derive(Debug)]
 pub enum TestError {
+    /// The supplied view returned a UI error while building a frame.
     Frame(UiError),
+    /// A semantic query failed to identify exactly one control.
     Find(FindError),
     /// The observed widget could not perform the action. A coordinate
     /// action also requires a visible center unobstructed by other controls.
     Rejected(&'static str, WidgetId),
+    /// The view still requested an immediate redraw after eight settling frames.
     RepaintLoop,
+    /// The supplied timestamp precedes the harness clock.
     ClockReversed,
 }
 impl fmt::Display for TestError {
@@ -62,6 +67,7 @@ impl From<FindError> for TestError {
 /// No sleeps, window, system clipboard or GPU are involved. `view` can be a
 /// method such as `Journal::ui`. The first frame runs during construction.
 pub struct Harness<A> {
+    /// Application model passed to the view on every frame.
     pub state: A,
     context: Context,
     view: fn(&mut A, &mut Ui<'_>),
@@ -70,6 +76,7 @@ pub struct Harness<A> {
     clipboard: Option<String>,
 }
 impl<A> Harness<A> {
+    /// Take ownership of the model and context and build the first frame at `input.time`.
     pub fn new(
         mut context: Context,
         input: FrameInput,
@@ -87,12 +94,15 @@ impl<A> Harness<A> {
             clipboard,
         })
     }
+    /// Borrow the context for state, layout or accessibility assertions.
     pub fn context(&self) -> &Context {
         &self.context
     }
+    /// Inspect the most recently completed frame.
     pub fn frame(&self) -> &Frame {
         &self.frame
     }
+    /// Read the current logical viewport, scale and simulated clock.
     pub fn input(&self) -> FrameInput {
         self.input
     }
@@ -140,15 +150,18 @@ impl<A> Harness<A> {
         Ok(())
     }
 
+    /// Deliver the event batch at the current time, then settle immediate redraws.
     pub fn send(&mut self, events: impl IntoIterator<Item = Event>) -> Result<(), TestError> {
         self.step(self.input, events)?;
         self.settle()
     }
 
+    /// Send a key down and up together with no modifiers, then settle.
     pub fn key(&mut self, key: Key) -> Result<(), TestError> {
         self.send([Event::key(key, true), Event::key(key, false)])
     }
 
+    /// Advance the simulated clock by `elapsed` and draw without sleeping.
     pub fn advance(&mut self, elapsed: Duration) -> Result<(), TestError> {
         self.step(
             FrameInput {
@@ -160,6 +173,7 @@ impl<A> Harness<A> {
         self.settle()
     }
 
+    /// Change the viewport and pixel density while keeping the current timestamp.
     pub fn resize(&mut self, viewport: Size<Logical>, scale: ScaleFactor) -> Result<(), TestError> {
         self.step(
             FrameInput {
@@ -194,9 +208,11 @@ pub struct Control<'a, A> {
     target: SemanticTarget,
 }
 impl<A> Control<'_, A> {
+    /// Borrow the generation-checked semantic target matched by the query.
     pub fn target(&self) -> &SemanticTarget {
         &self.target
     }
+    /// Visible logical bounds, or `None` when fully clipped.
     pub fn bounds(&self) -> Option<Rect<Logical>> {
         self.app.frame.layout.visible_bounds(self.target.id())
     }
@@ -214,6 +230,7 @@ impl<A> Control<'_, A> {
         }
         Ok(center)
     }
+    /// Press and release the primary button at the visible center after a hit test.
     pub fn click(self) -> Result<(), TestError> {
         let p = self.center("click")?;
         self.app.send([Event::press(p), Event::Release(p)])
@@ -232,6 +249,7 @@ impl<A> Control<'_, A> {
         }
         self.app.send([Event::ContextMenu(Some(p))])
     }
+    /// Send a touch start and end at the visible center after a hit test.
     pub fn tap(self) -> Result<(), TestError> {
         let position = self.center("tap")?;
         self.app.send(
@@ -256,9 +274,11 @@ impl<A> Control<'_, A> {
     pub fn activate(self) -> Result<(), TestError> {
         self.act("activate", Context::activate)
     }
+    /// Give this control keyboard focus and reveal it if possible.
     pub fn focus(self) -> Result<(), TestError> {
         self.act("focus", Context::focus)
     }
+    /// Focus a text field and insert text at its current selection.
     pub fn type_text(self, text: impl Into<String>) -> Result<(), TestError> {
         self.act("type into", |ctx, t| ctx.type_text(t, text))
     }
@@ -266,9 +286,11 @@ impl<A> Control<'_, A> {
     pub fn select_text(self, selection: zest_text::Selection) -> Result<(), TestError> {
         self.act("select text in", |ctx, t| ctx.select_text(t, selection))
     }
+    /// Replace the entire field value through the editor's normal edit path.
     pub fn replace_text(self, text: impl Into<String>) -> Result<(), TestError> {
         self.act("replace text in", |ctx, t| ctx.replace_text(t, text))
     }
+    /// Request a finite slider value and let the slider apply its range and step.
     pub fn set_value(self, value: f64) -> Result<(), TestError> {
         self.act("set value of", |ctx, t| ctx.set_value(t, value))
     }
