@@ -63,6 +63,7 @@ pub use zest_layout::{
     Align, Axis, Edges, Grid, GridCell, Justify, LayoutBox, LayoutSnapshot, Length, Style, Track,
 };
 
+/// Common controls, layout types, events and paint primitives for widget code.
 pub mod prelude {
     pub use crate::{
         Affine, Align, Axis, Button, ButtonStyle, Canvas, CanvasInfo, CanvasProjection, CanvasText,

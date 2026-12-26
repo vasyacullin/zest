@@ -37,9 +37,11 @@ impl RepaintSignal {
 }
 
 impl Context {
+    /// Create a weak handle that workers can use to wake this context.
     pub fn repaint_signal(&self) -> RepaintSignal {
         RepaintSignal(Arc::downgrade(&self.wake))
     }
+    /// Whether a worker wakeup is pending. Starting a frame consumes the flag.
     pub fn repaint_requested(&self) -> bool {
         self.wake.pending.load(Ordering::Acquire)
     }
@@ -60,13 +62,19 @@ impl Ui<'_> {
     }
 }
 
+/// Last published state of an [AsyncResource].
 #[derive(Debug, Default)]
 pub enum LoadState<T, E> {
+    /// No request has been started.
     #[default]
     Idle,
+    /// Waiting for [AsyncResource::poll] to publish a result or cancellation.
     Loading,
+    /// The latest request produced a value.
     Ready(T),
+    /// The latest request returned an application error.
     Failed(E),
+    /// The request was cancelled or its producer was dropped without a result.
     Cancelled,
 }
 
@@ -100,6 +108,7 @@ impl<T, E> Default for AsyncResource<T, E> {
     }
 }
 impl<T, E> AsyncResource<T, E> {
+    /// Create an idle resource with no pending request.
     pub fn new() -> Self {
         Self {
             state: LoadState::Idle,
@@ -123,9 +132,12 @@ impl<T, E> AsyncResource<T, E> {
             signal,
         }
     }
+    /// Borrow the published state without polling the result channel.
     pub fn state(&self) -> &LoadState<T, E> {
         &self.state
     }
+    /// Detach the pending producer, if any. Returns whether a request was pending.
+    /// The worker can detect cancellation with [LoadRequest::is_cancelled].
     pub fn cancel(&mut self) -> bool {
         if self.pending.take().is_none() {
             return false;
@@ -149,6 +161,8 @@ impl<T, E> AsyncResource<T, E> {
     }
 }
 
+/// Single-use producer for [AsyncResource::begin]. Dropping an unfinished
+/// request lets the next poll observe [LoadState::Cancelled].
 #[must_use = "move into a worker task or drop to cancel"]
 pub struct LoadRequest<T, E> {
     sender: Option<SyncSender<Result<T, E>>>,

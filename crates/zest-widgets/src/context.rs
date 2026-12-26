@@ -29,9 +29,13 @@ mod tests;
 /// Committed text and geometry from the last frame. A placeholder is
 /// presented separately so it cannot become part of a selection.
 pub struct EditorSnapshot<'a> {
+    /// Laid-out text, which can be the placeholder for an empty editor.
     pub paragraph: &'a Arc<ParagraphLayout>,
+    /// Logical paragraph origin after scrolling, before the widget transform.
     pub origin: Point<Logical>,
+    /// Anchor and moving endpoint as UTF-8 byte offsets into [Self::text].
     pub selection: Selection,
+    /// Whether the paragraph currently displays the placeholder.
     pub placeholder: bool,
 }
 
@@ -42,6 +46,7 @@ impl<'a> EditorSnapshot<'a> {
         [offset(self.selection.anchor), offset(self.selection.head)]
     }
 
+    /// Committed text, empty while the placeholder is visible.
     pub fn text(&self) -> &'a str {
         if self.placeholder {
             ""
@@ -51,14 +56,22 @@ impl<'a> EditorSnapshot<'a> {
     }
 }
 
+/// A failure while declaring, laying out or painting a frame.
 #[derive(Debug)]
 pub enum UiError {
+    /// Widget identities or structure could not be reconciled.
     Scene(ReconcileError),
+    /// The viewport, layout inputs or computed geometry were invalid.
     Layout(LayoutError),
+    /// A paint command or canvas callback failed.
     Paint(PaintError),
+    /// Text shaping, measurement or rasterization failed for this widget.
     Text(WidgetId, RasterError),
+    /// The editor rejected an operation on its text buffer.
     Edit(WidgetId, EditError),
+    /// A widget reported a bad parameter, with its ID and a short reason.
     InvalidWidget(WidgetId, &'static str),
+    /// An animation reported an invalid parameter under this scoped key.
     InvalidAnimation(zest_core::ScopedKey, &'static str),
 }
 impl fmt::Display for UiError {
@@ -81,14 +94,19 @@ impl From<LayoutError> for UiError {
     }
 }
 
+/// Window size, pixel density and clock supplied to [Context::frame].
+/// Set the scale and advance the clock when driving a context from a custom host.
 #[derive(Clone, Copy, Debug)]
 pub struct FrameInput {
+    /// Full client size in logical pixels, including any [Context::safe_area].
     pub viewport: Size<Logical>,
+    /// Physical pixels per logical pixel for text and rendering.
     pub scale: ScaleFactor,
     /// Monotonic time since the host started. Tests can supply a fixed clock.
     pub time: Duration,
 }
 impl FrameInput {
+    /// Use the given logical size, a scale of one and a clock starting at zero.
     pub fn new(width: f64, height: f64) -> Self {
         Self {
             viewport: Size::new(width, height),
@@ -103,15 +121,24 @@ impl From<Size<Logical>> for FrameInput {
     }
 }
 
+/// CPU work and output counts for one completed [Frame].
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
 pub struct FrameStats {
+    /// Changes to the retained scene since the last declaration.
     pub scene: UpdateStats,
+    /// Aggregate changes sent to the layout tree across all passes.
     pub sync: SyncStats,
+    /// Whether layout ran and how many leaves were measured across all passes.
     pub layout: ComputeStats,
+    /// Number of fresh text shapes created on cache misses.
     pub shaped: usize,
+    /// Number of new paragraph or tile bitmaps rasterized this frame.
     pub rasterized: usize,
+    /// Number of primitives in [Frame::display_list] before GPU batching.
     pub primitives: usize,
+    /// Number of distinct CPU textures available through [Frame::textures].
     pub textures: usize,
+    /// Total RGBA byte length of those textures, counting each ID once.
     pub texture_bytes: usize,
 }
 
@@ -163,19 +190,31 @@ impl Drop for FrameTextures {
 /// as this snapshot, even if controls are removed or the context changes DPI.
 #[derive(Clone)]
 pub struct Frame {
+    /// Window operations for the host to process after declaration.
     pub window_commands: WindowCommands,
+    /// Widget geometry, clip bounds and scroll ranges used for this frame.
     pub layout: LayoutSnapshot,
     /// Immutable paint commands. The context can hold an additional reference
     /// for buffer reuse. Retained snapshots are never rewritten.
     pub display_list: Arc<DisplayList>,
+    /// Work performed to produce this frame.
     pub stats: FrameStats,
+    /// Pixel density used for this layout and its text bitmaps.
     pub scale: ScaleFactor,
+    /// Earliest requested delay before another frame. Zero requests an immediate
+    /// redraw. With `None`, the host can wait for input or a [RepaintSignal].
     pub repaint_after: Option<Duration>,
+    /// Text to put on the host clipboard, including an explicit empty string.
     pub clipboard: Option<String>,
+    /// Whether the host should close this window.
     pub close_requested: bool,
+    /// Whether the host should minimize the window. Closing takes priority.
     pub minimize_requested: bool,
+    /// Pointer cursor requested for the current interaction.
     pub cursor: Cursor,
+    /// Whether a text field has focus and the host should enable text input.
     pub wants_text_input: bool,
+    /// Visible caret rectangle in logical window coordinates for IME placement.
     pub ime_cursor: Option<Rect<Logical>>,
     textures: FrameTextures,
 }
@@ -214,6 +253,7 @@ pub struct Context {
     pub(crate) inspector: Inspector,
     popup: Option<crate::popup::Popup>,
     pub(crate) wake: Arc<crate::background::Wake>,
+    /// Default styling inherited by controls outside [Ui::with_theme] scopes.
     pub theme: Theme,
     /// The outer panel below the window background. Defaults to a scrolling
     /// column. Use `Panel::column().fill()` for an edge-to-edge application.
@@ -243,6 +283,7 @@ impl Default for Context {
 }
 
 impl Context {
+    /// Create a light-themed context with the bundled Noto font stack.
     #[cfg(feature = "default-fonts")]
     pub fn new() -> Self {
         Self::with_fonts(&[
@@ -283,6 +324,7 @@ impl Context {
         self.cache.set_glyph_cache_budget(bytes);
     }
 
+    /// Read CPU glyph cache hits, misses, storage and budget.
     pub fn glyph_cache_stats(&self) -> zest_text::raster::GlyphCacheStats {
         self.cache.glyph_cache_stats()
     }
@@ -314,21 +356,27 @@ impl Context {
         self.repaint_signal().request();
         Ok(())
     }
+    /// Whether the context owns a pointer capture, including outside widget bounds.
     pub fn pointer_captured(&self) -> bool {
         self.input.captured().is_some()
     }
+    /// Borrow the retained widget hierarchy and current interaction state.
     pub fn scene(&self) -> &Scene {
         &self.scene
     }
+    /// Borrow the latest layout, if one is available for the current font stack.
     pub fn layout(&self) -> Option<&LayoutSnapshot> {
         self.layout.snapshot()
     }
+    /// Read the last successful frame's counters, or zeroes before the first.
     pub fn stats(&self) -> FrameStats {
         self.stats
     }
+    /// Collect an owned snapshot of the current accessibility tree.
     pub fn semantics(&self) -> SemanticSnapshot {
         self.scene.semantic_snapshot()
     }
+    /// Combine current semantics with the latest layout for spatial queries.
     pub fn semantic_view(&self) -> Option<SemanticView> {
         self.layout().map(|l| l.semantic_view(&self.semantics()))
     }
@@ -376,6 +424,7 @@ impl Context {
         })
     }
 
+    /// Whether the focused editor displayed an active IME composition.
     pub fn composing(&self) -> bool {
         self.scene
             .focused()

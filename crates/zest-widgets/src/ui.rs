@@ -34,7 +34,10 @@ fn caption_strokes(
 /// The ID can also be used to inspect this frame's new bounds after building it.
 #[derive(Debug)]
 pub struct Response {
+    /// Stable widget identity for focus, queries and layout lookup.
     pub id: WidgetId,
+    /// Untransformed logical bounds from the preceding layout. A newly mounted
+    /// widget has no previous rectangle.
     pub rect: Option<Rect<Logical>>,
     pub(crate) input: Pending,
     pub(crate) changed: bool,
@@ -52,12 +55,15 @@ impl Response {
     pub fn truncated(&self) -> bool {
         self.truncated
     }
+    /// Whether the widget can receive input in its current scope.
     pub fn enabled(&self) -> bool {
         self.enabled
     }
+    /// Whether the pointer is over this enabled widget.
     pub fn hovered(&self) -> bool {
         self.hovered
     }
+    /// Whether the enabled widget is in its pressed visual state.
     pub fn pressed(&self) -> bool {
         self.pressed
     }
@@ -66,15 +72,19 @@ impl Response {
     pub fn captured(&self) -> bool {
         self.captured
     }
+    /// Click count of the most recent press delivered this frame, if any.
     pub fn press_count(&self) -> Option<u8> {
         self.input.actions.iter().rev().find_map(|a| match a {
             Action::Press(_, _, count) => Some(*count),
             _ => None,
         })
     }
+    /// Whether this widget has keyboard focus.
     pub fn has_focus(&self) -> bool {
         self.focused
     }
+    /// Whether the widget received any activation, including by keyboard.
+    /// Use [Self::activations] to distinguish individual sources.
     pub fn clicked(&self) -> bool {
         !self.input.activations.is_empty()
     }
@@ -86,6 +96,7 @@ impl Response {
             .iter()
             .any(|action| matches!(action, Action::ContextMenu(_)))
     }
+    /// Activation sources in delivery order for this frame.
     pub fn activations(&self) -> &[ActivationSource] {
         &self.input.activations
     }
@@ -94,9 +105,11 @@ impl Response {
     pub fn changed(&self) -> bool {
         self.changed
     }
+    /// Mark a change to the value bound by a custom widget.
     pub fn mark_changed(&mut self) {
         self.changed = true;
     }
+    /// Whether an editor accepted a submit action this frame.
     pub fn submitted(&self) -> bool {
         self.submitted
     }
@@ -105,6 +118,7 @@ impl Response {
     pub fn input_rejected(&self) -> bool {
         self.input_rejected
     }
+    /// Whether this frame delivered a pointer press, even before movement.
     pub fn drag_started(&self) -> bool {
         self.press_position().is_some()
     }
@@ -116,12 +130,14 @@ impl Response {
             _ => None,
         })
     }
+    /// Whether at least one drag movement was delivered this frame.
     pub fn dragged(&self) -> bool {
         self.input
             .actions
             .iter()
             .any(|a| matches!(a, Action::Drag(_)))
     }
+    /// Whether the widget received a pointer release this frame.
     pub fn drag_stopped(&self) -> bool {
         self.input
             .actions
@@ -137,6 +153,7 @@ impl Response {
         })
     }
 
+    /// Whether the widget received a press of this key during the frame.
     pub fn key_pressed(&self, key: Key) -> bool {
         self.key_modifiers(key).is_some()
     }
@@ -157,6 +174,7 @@ impl Response {
 /// A component can borrow application state and compose built-in widgets.
 /// [Ui::add] automatically gives each call site a separate identity scope.
 pub trait Widget {
+    /// Declare this control and return its interaction result.
     fn ui(self, ui: &mut Ui<'_>) -> Response;
 }
 
@@ -164,13 +182,21 @@ pub trait Widget {
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[must_use]
 pub struct Panel {
+    /// Blur amount for content behind the panel. Zero disables the effect.
     pub blur: f32,
+    /// Top and bottom fill colors, taking precedence over the solid background.
     pub gradient: Option<(Color, Color)>,
+    /// Layout, scrolling, clipping and transform settings for this container.
     pub style: Style,
+    /// Solid fill used in the absence of a gradient.
     pub background: Color,
+    /// Color of the panel outline.
     pub border: Color,
+    /// Thickness of the painted border in logical pixels.
     pub border_width: f32,
+    /// Corner radius of the fill and border. Use [Self::clip_rounded] for children.
     pub radius: f32,
+    /// Optional outer shadow, clipped by ancestor panels.
     pub shadow: Option<Shadow>,
 }
 impl Default for Panel {
@@ -197,23 +223,29 @@ impl Panel {
         self.gradient = Some((top, bottom));
         self
     }
+    /// Blur previously painted content behind this panel.
     pub fn backdrop_blur(mut self, blur: f32) -> Self {
         self.blur = blur;
         self
     }
+    /// Combine a blurred backdrop with the given tint and a thin white outline.
     pub fn glass(self, blur: f32, tint: Color) -> Self {
         self.backdrop_blur(blur)
             .background(tint)
             .border(1., Color::WHITE.alpha(96))
     }
+    /// Replace the centered transform used for painting and hit testing.
+    /// The panel keeps its untransformed layout size.
     pub fn transform(mut self, t: Affine<Logical, Logical>) -> Self {
         self.style.transform = t;
         self
     }
+    /// Append a rotation in radians about the panel center.
     pub fn rotate(mut self, radians: f64) -> Self {
         self.style.transform = self.style.transform.then(Affine::rotation(radians));
         self
     }
+    /// Append a uniform scale about the panel center.
     pub fn scale(mut self, factor: f64) -> Self {
         self.style.transform = self.style.transform.then(Affine::scale(factor, factor));
         self
@@ -370,10 +402,12 @@ impl Panel {
         self.radius = radius;
         self
     }
+    /// Remove the panel from normal flow and place it at a logical parent offset.
     pub fn absolute(mut self, x: f64, y: f64) -> Self {
         self.style.absolute = Some(Point::new(x, y));
         self
     }
+    /// Set the solid fill color. An assigned gradient still takes precedence.
     pub fn background(mut self, color: Color) -> Self {
         self.background = color;
         self
@@ -384,6 +418,7 @@ impl Panel {
         self.shadow = Some(shadow);
         self
     }
+    /// Paint an outline without changing padding or layout dimensions.
     pub fn border(mut self, width: f32, color: Color) -> Self {
         self.border_width = width;
         self.border = color;
@@ -396,12 +431,19 @@ impl Panel {
     }
 }
 
+/// Geometry and style passed to a canvas painter after layout.
 #[derive(Clone, Copy, Debug)]
 pub struct CanvasInfo {
+    /// Full untransformed canvas rectangle in logical coordinates.
     pub bounds: Rect<Logical>,
+    /// Visible bounds in the same coordinates, useful for skipping offscreen work.
+    /// The painter also enforces inherited clips and rounded corners.
     pub clip: Rect<Logical>,
+    /// Retained interaction state at paint time.
     pub state: WidgetState,
+    /// Style inherited by this canvas when it was declared.
     pub theme: Theme,
+    /// Physical pixels per logical pixel for this paint pass.
     pub scale: ScaleFactor,
 }
 
@@ -462,12 +504,18 @@ pub(crate) struct Previous<'a> {
     pub offsets: &'a HashMap<WidgetId, Point<Logical>>,
 }
 
+/// Native window operations requested during a single frame.
 #[derive(Default, Clone, Debug)]
 pub struct WindowCommands {
+    /// New title, or `None` to leave the current title unchanged.
     pub title: Option<String>,
+    /// Begin an interactive window move using the current pointer press.
     pub drag: bool,
+    /// Toggle between maximized and restored window sizes.
     pub toggle_maximize: bool,
+    /// Position for a native window menu, in logical client coordinates.
     pub system_menu: Option<Point<Logical>>,
+    /// Custom title-bar grip used by the host for native menu hit testing.
     pub title_region: Option<WidgetId>,
 }
 #[derive(Default)]
@@ -654,9 +702,11 @@ impl Ui<'_> {
             .1
         })
     }
+    /// Copy the theme active in the current subtree.
     pub fn theme(&self) -> Theme {
         self.theme
     }
+    /// Read the last completed frame's counters during declaration.
     pub fn previous_stats(&self) -> FrameStats {
         self.previous.stats
     }
@@ -664,6 +714,7 @@ impl Ui<'_> {
     pub fn previous_scene(&self) -> &Scene {
         self.previous.scene
     }
+    /// Borrow the preceding layout, if available, while declaring this frame.
     pub fn previous_layout(&self) -> Option<&LayoutSnapshot> {
         self.previous.layout
     }
@@ -675,9 +726,11 @@ impl Ui<'_> {
     pub fn content_rect(&self) -> Rect<Logical> {
         self.previous.content
     }
+    /// Monotonic timestamp supplied by the host in [FrameInput::time].
     pub fn time(&self) -> Duration {
         self.frame.time
     }
+    /// Whether Escape was pressed without an open popup taking precedence.
     pub fn escape_pressed(&self) -> bool {
         self.build.escape && self.previous.popup.is_none()
     }
@@ -737,15 +790,19 @@ impl Ui<'_> {
     pub fn minimize(&mut self) {
         self.build.minimize = true;
     }
+    /// Physical screen coordinates of the client origin, when supplied by the host.
     pub fn screen_origin(&self) -> Option<[f64; 2]> {
         self.previous.screen_origin
     }
+    /// Ask the host to set the current window title.
     pub fn window_title(&mut self, title: impl Into<String>) {
         self.build.window_commands.title = Some(title.into());
     }
+    /// Ask the host to start dragging the window from a pointer press.
     pub fn drag_window(&mut self) {
         self.build.window_commands.drag = true;
     }
+    /// Ask the host to maximize the window or restore its previous size.
     pub fn toggle_maximize(&mut self) {
         self.build.window_commands.toggle_maximize = true;
     }
@@ -815,6 +872,7 @@ impl Ui<'_> {
             }
         });
     }
+    /// Pixel density supplied in [FrameInput::scale].
     pub fn scale(&self) -> ScaleFactor {
         self.frame.scale
     }
@@ -835,15 +893,38 @@ impl Ui<'_> {
             .get_or_insert_with(|| UiError::InvalidWidget(id.clone(), reason));
     }
 
+    /// Request another frame as soon as the host can draw.
     pub fn request_repaint(&mut self) {
         self.request_repaint_after(Duration::ZERO);
     }
+    /// Request a redraw after a delay. The earliest request in the frame wins.
+    ///
+    /// ```
+    /// use std::time::Duration;
+    /// use zest_widgets::prelude::*;
+    /// # #[cfg(feature = "default-fonts")] {
+    /// let mut ctx = Context::new();
+    /// let wake = ctx.repaint_signal();
+    /// assert!(wake.request());
+    /// assert!(ctx.repaint_requested());
+    /// let frame = ctx.frame(FrameInput::new(320., 160.), |ui| {
+    ///     ui.request_repaint_after(Duration::from_secs(1));
+    ///     ui.request_repaint_after(Duration::from_millis(80));
+    /// })?;
+    /// assert!(!ctx.repaint_requested());
+    /// assert_eq!(frame.repaint_after, Some(Duration::from_millis(80)));
+    /// # }
+    /// # Ok::<(), UiError>(())
+    /// ```
     pub fn request_repaint_after(&mut self, delay: Duration) {
         self.build.request(delay);
     }
+    /// Ask for keyboard focus after declaration. The last request wins and the
+    /// target must be enabled, focusable and in the active input scope.
     pub fn request_focus(&mut self, id: &WidgetId) {
         self.build.focus = Some(id.clone());
     }
+    /// Queue text for the host clipboard. The last copy in a frame wins.
     pub fn copy_text(&mut self, text: impl Into<String>) {
         self.build.clipboard = Some(text.into());
     }
@@ -907,6 +988,7 @@ impl Ui<'_> {
     pub fn add(&mut self, widget: impl Widget) -> Response {
         self.add_keyed_ref(&call_site(), widget)
     }
+    /// Declare a widget and replace its paint and hit-test transform.
     #[track_caller]
     pub fn transformed(&mut self, widget: impl Widget, t: Affine<Logical, Logical>) -> Response {
         let r = self.add(widget);
@@ -925,6 +1007,7 @@ impl Ui<'_> {
     pub fn add_keyed_ref(&mut self, key: &str, widget: impl Widget) -> Response {
         self.push_id_ref(key, |ui| widget.ui(ui))
     }
+    /// Add a widget with an extra enabled condition inherited by its children.
     #[track_caller]
     pub fn add_enabled(&mut self, enabled: bool, widget: impl Widget) -> Response {
         let key = call_site();
@@ -1098,14 +1181,17 @@ impl Ui<'_> {
         })
     }
 
+    /// Arrange children horizontally with the current theme's gap.
     #[track_caller]
     pub fn row<R>(&mut self, build: impl FnOnce(&mut Ui<'_>) -> R) -> R {
         self.panel(Panel::row().gap(self.theme.gap), build)
     }
+    /// Arrange children vertically with the current theme's gap.
     #[track_caller]
     pub fn column<R>(&mut self, build: impl FnOnce(&mut Ui<'_>) -> R) -> R {
         self.panel(Panel::column().gap(self.theme.gap), build)
     }
+    /// Build a clipped, scrollable column with a fixed logical height.
     #[track_caller]
     pub fn scroll_area<R>(&mut self, height: f32, build: impl FnOnce(&mut Ui<'_>) -> R) -> R {
         self.panel(
@@ -1119,6 +1205,7 @@ impl Ui<'_> {
         self.panel(Panel::column().grow(), |_| {});
     }
 
+    /// Draw a horizontal divider one logical pixel high in the theme's border color.
     #[track_caller]
     pub fn separator(&mut self) {
         let id = self
