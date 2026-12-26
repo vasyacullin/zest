@@ -3,7 +3,30 @@ use crate::prelude::*;
 pub(crate) type EditedStrings =
     std::collections::HashMap<zest_core::ScopedKey, (WidgetId, TextBuffer)>;
 
-/// Return true when at least one field changed during this frame.
+/// Declare editable fields for an application value.
+///
+/// Derive this trait on named or tuple structs. A field's name or tuple
+/// index identifies its controls. Changing its label leaves that key intact.
+/// Skipped fields need no implementation of this trait.
+///
+/// ```
+/// use zest_widgets::prelude::*;
+///
+/// #[derive(Inspect)]
+/// struct Preferences {
+///     #[inspect(name = "Show labels")]
+///     labels: bool,
+///     #[inspect(skip)]
+///     preview: Option<Vec<u8>>,
+/// }
+///
+/// fn settings(ui: &mut Ui<'_>, prefs: &mut Preferences) {
+///     if ui.inspect(prefs) {
+///         prefs.preview = None;
+///     }
+/// }
+/// # let _ = settings;
+/// ```
 pub trait Inspect {
     /// Declare controls for one labeled field. Return whether the edit changed its value.
     fn inspect_field(&mut self, ui: &mut Ui<'_>, label: &str) -> bool;

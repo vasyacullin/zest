@@ -48,6 +48,35 @@ fn material_can_be_edited() {
 }
 
 #[test]
+fn tuple_inspector_preserves_indices_and_skips_generic_bounds() {
+    #[derive(Inspect)]
+    struct Flags<T>(
+        #[inspect(name = "Show labels")] bool,
+        #[inspect(skip)] T,
+        bool,
+    );
+
+    let mut app = Harness::new(
+        support::context(),
+        FrameInput::new(320., 240.),
+        Flags(false, Vec::new(), false),
+        |flags, ui| {
+            if ui.inspect(flags) {
+                flags.1.push((flags.0, flags.2));
+            }
+        },
+    )
+    .unwrap();
+    assert!(app.state.1.is_empty());
+    app.find(Query::new().named("Show labels"))
+        .unwrap()
+        .tap()
+        .unwrap();
+    app.find(Query::new().named("2")).unwrap().tap().unwrap();
+    assert_eq!(app.state.1, [(true, false), (true, true)]);
+}
+
+#[test]
 fn string_selection_survives_frames_and_external_edits_replace_history() {
     #[derive(Inspect)]
     struct Document {

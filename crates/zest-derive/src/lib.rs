@@ -1,8 +1,13 @@
+//! Derive macros for building Zest widget inspectors.
 use proc_macro::TokenStream;
 use proc_macro_crate::{FoundCrate, crate_name};
 use quote::{format_ident, quote};
 use syn::{Data, DeriveInput, parse_macro_input, parse_quote};
 
+/// Derive `Inspect` for a struct, visiting fields in declaration order.
+/// Named fields use their identifiers and tuple fields their indices as stable keys.
+/// Use `#[inspect(name = "Volume")]` to change the label or `#[inspect(skip)]` to
+/// omit a field and its trait bound.
 #[proc_macro_derive(Inspect, attributes(inspect))]
 pub fn inspect(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
