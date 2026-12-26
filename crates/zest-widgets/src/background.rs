@@ -1,7 +1,7 @@
 //! Background results can wake a sleeping host without sharing a UI or ECS world.
 use crate::{Context, Ui};
 use std::sync::{
-    Arc, Mutex, Weak,
+    Arc, Mutex, MutexGuard, PoisonError, Weak,
     atomic::{AtomicBool, Ordering},
     mpsc::{self, Receiver, SyncSender, TryRecvError},
 };
@@ -12,6 +12,32 @@ type Callback = Arc<dyn Fn() + Send + Sync>;
 pub(crate) struct Wake {
     pub pending: AtomicBool,
     callback: Mutex<Option<Callback>>,
+}
+
+impl Wake {
+    fn listener(&self) -> MutexGuard<'_, Option<Callback>> {
+        self.callback.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn request(&self) -> Option<Callback> {
+        // Publish this worker's writes to the frame even when joining a
+        // pending request. Only the first request needs the listener lock.
+        if self
+            .pending
+            .compare_exchange(true, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+        {
+            return None;
+        }
+        // Publish the first request and select its listener together. An
+        // installer racing this transition must not notify the same new
+        // listener twice. Another worker may have won while we waited.
+        let listener = self.listener();
+        if self.pending.swap(true, Ordering::AcqRel) {
+            return None;
+        }
+        listener.clone()
+    }
 }
 
 /// Send this handle to any worker or async executor. Repeated requests before
@@ -26,11 +52,8 @@ impl RepaintSignal {
         let Some(wake) = self.0.upgrade() else {
             return false;
         };
-        if !wake.pending.swap(true, Ordering::AcqRel) {
-            let callback = wake.callback.lock().unwrap().clone();
-            if let Some(callback) = callback {
-                callback();
-            }
+        if let Some(callback) = wake.request() {
+            callback();
         }
         true
     }
@@ -49,8 +72,15 @@ impl Context {
     /// listener. For a running desktop window this is installed by the runner.
     pub fn set_repaint_callback(&mut self, callback: impl Fn() + Send + Sync + 'static) {
         let callback: Callback = Arc::new(callback);
-        *self.wake.callback.lock().unwrap() = Some(callback.clone());
-        if self.repaint_requested() {
+        let (previous, pending) = {
+            let mut listener = self.wake.listener();
+            (listener.replace(callback.clone()), self.repaint_requested())
+        };
+        // Captures may request a repaint in Drop (e.g. an unfinished
+        // LoadRequest). Release them outside the lock and use the flag
+        // observed at installation so that request gets just one wakeup.
+        drop(previous);
+        if pending {
             callback();
         }
     }

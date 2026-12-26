@@ -45,6 +45,69 @@ fn only_one_callback_per_frame_even_from_multiple_threads() {
 }
 
 #[test]
+fn replacing_a_callback_can_drop_a_load_request_and_notify_the_new_listener_once() {
+    // A watchdog turns a lock regression into a test failure instead of
+    // hanging the entire test binary. The worker owns all context state.
+    let (done, completion) = std::sync::mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        let mut ctx = Context::new();
+        for already_pending in [false, true] {
+            let mut job = AsyncResource::<(), ()>::new();
+            let signal = ctx.repaint_signal();
+            let request = job.begin(signal.clone());
+            ctx.set_repaint_callback(move || {
+                assert!(!request.is_cancelled());
+            });
+            if already_pending {
+                assert!(signal.request());
+            }
+            let count = Arc::new(AtomicU32::new(0));
+            let notifications = count.clone();
+            ctx.set_repaint_callback(move || {
+                notifications.fetch_add(1, Ordering::Relaxed);
+            });
+            assert!(matches!(job.poll(), LoadState::Cancelled));
+            assert!(ctx.repaint_requested());
+            assert!(signal.request());
+            assert_eq!(count.load(Ordering::Relaxed), 1);
+            render(&mut ctx);
+            assert!(!ctx.repaint_requested());
+        }
+        done.send(()).unwrap();
+    });
+    completion
+        .recv_timeout(std::time::Duration::from_secs(30))
+        .expect("replacing a repaint callback must release its captures outside the lock");
+    worker.join().unwrap();
+}
+
+#[test]
+fn a_racing_install_and_reentrant_signal_notify_the_new_listener_once() {
+    let mut ctx = Context::new();
+    let signal = ctx.repaint_signal();
+    let start = std::sync::Barrier::new(2);
+    for _ in 0..32 {
+        let count = Arc::new(AtomicU32::new(0));
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                start.wait();
+                assert!(signal.request());
+            });
+            let nested = signal.clone();
+            let notifications = count.clone();
+            start.wait();
+            ctx.set_repaint_callback(move || {
+                notifications.fetch_add(1, Ordering::Relaxed);
+                assert!(nested.request());
+            });
+        });
+        assert_eq!(count.load(Ordering::Relaxed), 1);
+        assert!(ctx.repaint_requested());
+        render(&mut ctx);
+    }
+}
+
+#[test]
 fn newest_resource_wins_and_disconnect_never_stays_pending() {
     let mut ctx = Context::new();
     let mut resource = AsyncResource::<String, &str>::new();
