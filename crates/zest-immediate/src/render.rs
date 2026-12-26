@@ -7,6 +7,7 @@ use zest_paint::{
     DisplayList, Image, ImageId, Line, Painter, RoundedRect, SrgbGradient, Triangle, path::PathMesh,
 };
 
+/// Локальный идентификатор текстуры в [WgpuRenderer]. Ноль зарезервирован для атласа шрифта.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Hash)]
 pub struct TextureId(u64);
 impl From<u64> for TextureId {
@@ -15,6 +16,7 @@ impl From<u64> for TextureId {
     }
 }
 impl TextureId {
+    /// Числовое значение в реестре исходного рендерера.
     pub fn id(self) -> u64 {
         self.0
     }
@@ -40,6 +42,8 @@ struct External {
     pixel: ImageId,
     premultiplied: bool,
 }
+/// Команды слоёв, атлас, логические размеры и масштаб завершённого кадра.
+/// Используйте до следующего вызова [Context::frame].
 pub struct DrawData {
     pub(crate) layers: Vec<Vec<(Bounds, Paint)>>,
     pub(crate) atlas: Atlas,
@@ -74,6 +78,7 @@ impl Default for DrawData {
         }
     }
 }
+/// Рендерер встраиваемого интерфейса для устройства и очереди wgpu приложения.
 pub struct WgpuRenderer {
     gpu: Renderer,
     atlas: wgpu::Texture,
@@ -82,6 +87,8 @@ pub struct WgpuRenderer {
     retired: super::texture_registration::RetiredTextures,
 }
 impl WgpuRenderer {
+    /// Создаёт рендерер и регистрацию атласа для формата цветовой цели приложения.
+    /// Передайте очередь того же устройства.
     pub fn new(
         device: &wgpu::Device,
         queue: &wgpu::Queue,
@@ -116,6 +123,9 @@ impl WgpuRenderer {
             retired: Default::default(),
         })
     }
+    /// Регистрирует текстуру для линейной и ближайшей фильтрации.
+    /// Укажите `premultiplied`, если RGB уже умножен на альфа-канал.
+    /// Для ручной регистрации вызовите [Self::unregister_texture] после использования.
     pub fn register(
         &mut self,
         texture: &wgpu::Texture,
@@ -154,6 +164,7 @@ impl WgpuRenderer {
         Ok(TextureRegistration::new(id, &self.retired))
     }
 
+    /// Принадлежит ли регистрация этому рендереру и доступна ли ещё её текстура.
     pub fn owns_texture(&self, registration: &TextureRegistration) -> bool {
         registration.belongs_to(&self.retired) && self.textures.contains_key(&registration.id())
     }
@@ -166,6 +177,7 @@ impl WgpuRenderer {
         }
     }
 
+    /// Снимает обе привязки текстуры. Неизвестные идентификаторы и атлас шрифта пропускаются.
     pub fn unregister_texture(&mut self, id: TextureId) {
         if id.0 != 0
             && let Some(t) = self.textures.remove(&id)

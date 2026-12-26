@@ -2,37 +2,60 @@ use super::*;
 use bitflags::bitflags;
 
 bitflags! {
+    /// Настройки поведения, заголовка и прокрутки окна.
     #[derive(Default, Clone, Copy, Debug)]
     pub struct WindowFlags: u32 {
+        /// Подбирает размер окна под содержимое.
         const ALWAYS_AUTO_RESIZE = 1 << 0;
+        /// Разрешает горизонтальную прокрутку широкого содержимого.
         const HORIZONTAL_SCROLLBAR = 1 << 1;
+        /// Флаг совместимости. Порядок окон в слое задаётся порядком объявления.
         const NO_BRING_TO_FRONT_ON_FOCUS = 1 << 2;
+        /// Флаг совместимости. Заголовок не поддерживает сворачивание окна.
         const NO_COLLAPSE = 1 << 3;
+        /// Флаг совместимости. Окна этого API располагаются независимо.
         const NO_DOCKING = 1 << 4;
+        /// Флаг совместимости. Появление окна само по себе не переводит фокус в поле.
         const NO_FOCUS_ON_APPEARING = 1 << 5;
+        /// Отключает перетаскивание окна за заголовок.
         const NO_MOVE = 1 << 6;
+        /// Исключает поля этого окна из обхода клавишей Tab.
         const NO_NAV = 1 << 7;
+        /// Отключает изменение размера перетаскиванием нижнего правого угла.
         const NO_RESIZE = 1 << 8;
+        /// Флаг совместимости. Состояние окна живёт в контексте без записи на диск.
         const NO_SAVED_SETTINGS = 1 << 9;
+        /// Скрывает полосы прокрутки.
         const NO_SCROLLBAR = 1 << 10;
+        /// Отключает изменение смещения колёсиком в этом окне.
         const NO_SCROLL_WITH_MOUSE = 1 << 11;
+        /// Скрывает заголовок и отключает перемещение за него.
         const NO_TITLE_BAR = 1 << 12;
     }
+    /// Настройки проверки положения указателя относительно окна.
     #[derive(Clone, Copy)]
     pub struct WindowHoveredFlags: u8 {
+        /// Учитывает наведение внутри области окна при попадании в дочернее окно.
         const CHILD_WINDOWS = 1;
     }
+    /// Выбор области поиска всплывающего окна.
     #[derive(Clone, Copy)]
     pub struct PopupQueryFlags: u8 {
+        /// Проверяет, открыто ли хотя бы одно всплывающее окно, независимо от ключа.
         const ANY_POPUP = 1;
     }
 }
 
+/// Условие применения запрошенной позиции или размера окна.
 #[derive(Clone, Copy)]
 pub enum Condition {
+    /// Применять при каждом объявлении окна.
     Always,
+    /// Применять при первом показе и после пропущенного кадра.
     Appearing,
+    /// Применять при отсутствии сохранённой геометрии окна в контексте.
     FirstUseEver,
+    /// Применять один раз, пока контекст помнит это окно.
     Once,
 }
 
@@ -113,6 +136,22 @@ impl Panel {
         sub(self.origin, [self.scroll_x, self.scroll])
     }
 }
+/// Настройки окна. Создайте его через [Ui::window], затем вызовите [Self::build] или [Self::begin].
+///
+/// ```
+/// use zest_immediate::{Condition, Context};
+///
+/// let mut ctx = Context::create();
+/// ctx.io_mut().set_display_size([640., 400.]);
+/// let ui = ctx.frame();
+/// let mut open = true;
+/// let size = ui.window("Монитор###monitor")
+///     .size([360., 220.], Condition::FirstUseEver)
+///     .opened(&mut open)
+///     .build(|| ui.window_size());
+/// assert_eq!(size, Some([360., 220.]));
+/// ctx.render();
+/// ```
 pub struct Window<'a> {
     ui: &'a Ui,
     name: String,
@@ -126,20 +165,27 @@ pub struct Window<'a> {
     focus: bool,
     pub(crate) tooltip: bool,
 }
+/// Вложенная область с собственной прокруткой и отсечением по границам родителя.
 pub struct Child<'a>(Window<'a>);
 impl Child<'_> {
+    /// Задаёт размеры в логических пикселях. Ноль занимает свободное место,
+    /// отрицательное значение оставляет отступ от края.
     pub fn size(mut self, v: V) -> Self {
         self.0.size = Some((v, Condition::Always));
         self
     }
+    /// Включает рамку и внутренние отступы темы.
     pub fn border(mut self, v: bool) -> Self {
         self.0.border = v;
         self
     }
+    /// Заменяет флаги поведения вложенной области.
     pub fn flags(mut self, f: WindowFlags) -> Self {
         self.0.flags = f;
         self
     }
+    /// Открывает область и вызывает замыкание, если она видима. Передавайте тот же [Ui],
+    /// в котором создали область через [Ui::child_window].
     pub fn build<R>(self, ui: &Ui, f: impl FnOnce() -> R) -> Option<R> {
         let _scope = self.0.begin()?;
         if ui.state.borrow().window().clip.is_empty() {
@@ -149,30 +195,38 @@ impl Child<'_> {
     }
 }
 impl<'a> Window<'a> {
+    /// Задаёт ширину и высоту окна и условие применения этих размеров.
     pub fn size(mut self, v: V, c: Condition) -> Self {
         self.size = Some((v, c));
         self
     }
+    /// Задаёт экранную позицию верхнего левого угла окна и условие перемещения.
     pub fn position(mut self, v: V, c: Condition) -> Self {
         self.origin = Some((v, c));
         self
     }
+    /// Заменяет набор [WindowFlags] для этого окна.
     pub fn flags(mut self, f: WindowFlags) -> Self {
         self.flags = f;
         self
     }
+    /// Связывает видимость окна с переменной. Кнопка закрытия в заголовке сбрасывает её.
     pub fn opened(mut self, v: &'a mut bool) -> Self {
         self.open = Some(v);
         self
     }
+    /// При значении `true` помещает окно в слой над обычными окнами.
     pub fn focused(mut self, v: bool) -> Self {
         self.focus = v;
         self
     }
+    /// Выполняет замыкание в открытом окне. Возвращает `None`, если оно закрыто.
     pub fn build<R>(self, f: impl FnOnce() -> R) -> Option<R> {
         let _scope = self.begin()?;
         Some(f())
     }
+    /// Открывает область окна на время жизни возвращённого значения.
+    /// Не создаёт область для закрытого окна или неактивного всплывающего окна.
     pub fn begin(mut self) -> Option<Scope<'a>> {
         let ui = self.ui;
         if self.open.as_deref() == Some(&false) {
@@ -409,6 +463,8 @@ pub(crate) fn window_id(name: &str) -> u64 {
     hash.finish()
 }
 impl Ui {
+    /// Настраивает окно по ключу. Текст до `##` образует видимый заголовок.
+    /// Суффикс `###` позволяет менять заголовок без потери состояния.
     pub fn window(&self, key: impl AsRef<str>) -> Window<'_> {
         Window {
             ui: self,
@@ -424,15 +480,18 @@ impl Ui {
             tooltip: false,
         }
     }
+    /// Настраивает вложенное окно от текущей позиции курсора компоновки.
     pub fn child_window(&self, key: impl AsRef<str>) -> Child<'_> {
         let mut w = self.window(key);
         w.child = true;
         w.border = false;
         Child(w)
     }
+    /// Находится ли указатель над текущим окном с учётом перекрытия и перехвата ввода.
     pub fn is_window_hovered(&self) -> bool {
         self.is_window_hovered_with_flags(WindowHoveredFlags::empty())
     }
+    /// Проверяет наведение с учётом выбранного режима [WindowHoveredFlags].
     pub fn is_window_hovered_with_flags(&self, flags: WindowHoveredFlags) -> bool {
         let s = self.state.borrow();
         let p = s.window();
@@ -445,9 +504,11 @@ impl Ui {
         s.target
             .is_none_or(|t| t == p.id || flags.contains(WindowHoveredFlags::CHILD_WINDOWS))
     }
+    /// Активно ли окно приложения при наведении на текущее окно или наличии фокуса ввода.
     pub fn is_window_focused(&self) -> bool {
         self.io.focused && (self.is_window_hovered() || self.state.borrow().focus != 0)
     }
+    /// Объявлено ли окно впервые или после отсутствия в предыдущем кадре.
     pub fn is_window_appearing(&self) -> bool {
         self.state.borrow().window().appearing
     }

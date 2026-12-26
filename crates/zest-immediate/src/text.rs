@@ -2,13 +2,18 @@ use super::*;
 use bitflags::bitflags;
 use zest_text::{Movement, Selection, TextBuffer};
 bitflags! {
+    /// Режим редактирования и результат вызова [TextInput::build].
     #[derive(Clone, Copy, Default)]
     pub struct InputTextFlags: u8 {
+        /// Обычный ввод с уведомлением об изменениях.
         const NONE = 0;
+        /// Возвращает признак подтверждения клавишей Enter.
         const ENTER_RETURNS_TRUE = 1;
+        /// Запрещает изменение текста с клавиатуры.
         const READ_ONLY = 2;
     }
 }
+/// Настройки поля, которое изменяет строку приложения при вызове [Self::build].
 pub struct TextInput<'a> {
     ui: &'a Ui,
     key: String,
@@ -20,6 +25,7 @@ pub struct TextInput<'a> {
     select: bool,
     size: Option<V>,
 }
+/// Настройки редактора вещественного числа с необязательными кнопками шага.
 pub struct FloatInput<'a> {
     ui: &'a Ui,
     key: String,
@@ -27,16 +33,20 @@ pub struct FloatInput<'a> {
     step: f32,
 }
 impl Ui {
+    /// Выводит текст основным цветом темы с текущими параметрами переноса.
     pub fn text(&self, text: impl AsRef<str>) {
         self.text_colored(self.color(StyleColor::Text), text);
     }
+    /// Выводит текст приглушённым цветом темы.
     pub fn text_disabled(&self, text: impl AsRef<str>) {
         self.text_colored(self.color(StyleColor::TextDisabled), text);
     }
+    /// Выводит текст с переносом по доступной ширине текущего окна.
     pub fn text_wrapped(&self, text: impl AsRef<str>) {
         let _wrap = self.push_text_wrap_pos(0.);
         self.text(text);
     }
+    /// Резервирует место под текст и выводит его заданным цветом в видимой области.
     pub fn text_colored(&self, c: impl IntoColor, text: impl AsRef<str>) {
         let c = c.rgba();
         let wrap = self.state.borrow().wraps.last().copied().map_or(0., |x| {
@@ -54,6 +64,7 @@ impl Ui {
                 .text(&self.font, size, it.a, c, text, wrap);
         }
     }
+    /// Создаёт однострочное поле, связанное со строкой до конца вызова [TextInput::build].
     pub fn input_text<'a>(&'a self, key: impl AsRef<str>, value: &'a mut String) -> TextInput<'a> {
         TextInput {
             ui: self,
@@ -67,6 +78,8 @@ impl Ui {
             size: None,
         }
     }
+    /// Создаёт многострочное поле заданного размера. Клавиша Enter вставляет перевод строки.
+    /// При неположительной ширине поле использует всю доступную ширину.
     pub fn input_text_multiline<'a>(
         &'a self,
         key: impl AsRef<str>,
@@ -78,6 +91,7 @@ impl Ui {
             ..self.input_text(key, value)
         }
     }
+    /// Настраивает поле вещественного числа. По умолчанию выводит три десятичных знака.
     pub fn input_float_config(&self, key: impl AsRef<str>) -> FloatInput<'_> {
         FloatInput {
             ui: self,
@@ -86,9 +100,11 @@ impl Ui {
             step: 0.,
         }
     }
+    /// Записывает в `v` корректное конечное число и сообщает об изменении значения.
     pub fn input_float(&self, key: impl AsRef<str>, v: &mut f32) -> bool {
         self.input_float_config(key).build(v)
     }
+    /// Редактирует целое число и сообщает об изменении после успешного разбора строки.
     pub fn input_int(&self, key: impl AsRef<str>, v: &mut i32) -> bool {
         let mut s = v.to_string();
         let old = *v;
@@ -101,14 +117,18 @@ impl Ui {
     }
 }
 impl FloatInput<'_> {
+    /// При положительном шаге добавляет кнопки уменьшения и увеличения числа.
     pub fn step(mut self, v: f32) -> Self {
         self.step = v;
         self
     }
+    /// Задаёт формат начального текста, например `"%.2f"`. Содержимое поля должно
+    /// оставаться числом, чтобы изменения можно было разобрать.
     pub fn format(mut self, f: impl AsRef<str>) -> Self {
         self.fmt = f.as_ref().into();
         self
     }
+    /// Размещает поле и сообщает об изменении числа. При вводе принимает точку и запятую.
     pub fn build(self, v: &mut f32) -> bool {
         let mut s = formatted(*v, &self.fmt);
         let old = *v;
@@ -135,30 +155,40 @@ impl FloatInput<'_> {
     }
 }
 impl TextInput<'_> {
+    /// Заменяет набор флагов поля.
     pub fn flags(mut self, v: InputTextFlags) -> Self {
         self.flags = v;
         self
     }
+    /// Выводит подсказку, пока поле пустое.
     pub fn hint(mut self, v: impl AsRef<str>) -> Self {
         self.hint = v.as_ref().into();
         self
     }
+    /// Маскирует символы при рисовании и отключает копирование и вырезание.
+    /// Исходный текст остаётся в строке приложения и буфере редактора.
     pub fn password(mut self, v: bool) -> Self {
         self.password = v;
         self
     }
+    /// При наборе и вставке пропускает цифры ASCII и символы `.,+-eE`.
+    /// Корректность числа проверяет вызывающий код.
     pub fn chars_decimal(mut self, v: bool) -> Self {
         self.decimal = v;
         self
     }
+    /// Выделяет весь текст при начале редактирования.
     pub fn auto_select_all(mut self, v: bool) -> Self {
         self.select = v;
         self
     }
+    /// При включении [Self::build] сообщает о нажатии Enter, включая клавишу цифрового блока.
     pub fn enter_returns_true(mut self, v: bool) -> Self {
         self.flags.set(InputTextFlags::ENTER_RETURNS_TRUE, v);
         self
     }
+    /// Редактирует строку и возвращает признак изменения текста.
+    /// При [InputTextFlags::ENTER_RETURNS_TRUE] возвращает признак подтверждения через Enter.
     pub fn build(self) -> bool {
         let ui = self.ui;
         let mut size = self.size.unwrap_or_else(|| [ui.width(), ui.frame_height()]);

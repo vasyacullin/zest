@@ -9,6 +9,8 @@ thread_local! {
 pub(crate) fn activate(font: Rc<Font>, size: f32) {
     CURRENT.with(|v| v.replace(Some((font, size))));
 }
+/// Измеряет текст шрифтом, активным на текущем потоке. До первого кадра возвращает
+/// нулевой размер. Положительный `wrap` задаёт ширину переноса в логических пикселях.
 pub fn measure(text: &str, wrap: f32) -> V {
     CURRENT.with(|v| {
         v.borrow().as_ref().map_or([0.; 2], |(font, size)| {
@@ -20,6 +22,7 @@ pub fn measure(text: &str, wrap: f32) -> V {
 /// Встроенная гарнитура для интерфейса и внешних систем отрисовки текста.
 pub static DEFAULT_FONT_BYTES: &[u8] = include_bytes!("../../../assets/fonts/NotoSans.ttf");
 
+/// Набор гарнитур с кэшем метрик. Последней используется встроенная гарнитура.
 pub struct Font {
     faces: Vec<FontArc>,
     widths: RefCell<HashMap<char, (usize, f32)>>,
@@ -37,6 +40,7 @@ impl Default for Font {
     }
 }
 impl Font {
+    /// Добавляет гарнитуру перед встроенной. Ошибка чтения или разбора файла даёт `false`.
     pub fn load(&mut self, path: &str) -> bool {
         let Some(face) = std::fs::read(path)
             .ok()
@@ -72,6 +76,8 @@ impl Font {
         self.widths.borrow_mut().insert(c, value);
         value
     }
+    /// Возвращает ширину и высоту текста. Положительный `wrap` задаёт перенос по символам,
+    /// `max` ограничивает только возвращаемую ширину. Пустой текст занимает строку.
     pub fn calc_text_size(&self, size: f32, max: f32, wrap: f32, text: impl AsRef<str>) -> V {
         let [x, y] = self.layout(text.as_ref(), size, wrap, |_, _| {});
         [x.min(max), y]
@@ -138,16 +144,25 @@ impl Font {
     }
 }
 pub(crate) const SIDE: u32 = 2048;
+/// Метрики и область растрового глифа в атласе.
 #[derive(Clone, Copy)]
 pub struct Glyph {
+    /// Нормализованные координаты верхнего левого угла глифа.
     pub uv0: V,
+    /// Нормализованные координаты нижнего правого угла глифа.
     pub uv1: V,
+    /// Ширина и высота растра в пикселях атласа.
     pub size: V,
+    /// Смещение растра от позиции символа в пикселях.
     pub offset: V,
+    /// Горизонтальный шаг до следующего символа в пикселях.
     pub advance_x: f32,
 }
+/// Квадратный атлас масок глифов. Каждому пикселю соответствует один байт покрытия.
 pub struct Atlas {
+    /// Строки маски слева направо, начиная с верхней. Значение 255 означает полное покрытие.
     pub pixels: Vec<u8>,
+    /// Размещённые глифы по паре из символа и размера шрифта в пикселях.
     pub glyphs: HashMap<(char, u32), Glyph>,
     pub(crate) dirty: Option<(u32, u32)>,
     x: u32,
@@ -167,6 +182,7 @@ impl Default for Atlas {
     }
 }
 impl Atlas {
+    /// Ширина и высота атласа в пикселях.
     pub fn side(&self) -> u32 {
         SIDE
     }
@@ -223,12 +239,15 @@ impl Atlas {
     }
 }
 impl Ui {
+    /// Возвращает шрифт текущего интерфейса.
     pub fn current_font(&self) -> &Font {
         &self.font
     }
+    /// Текущий размер шрифта в логических пикселях.
     pub fn current_font_size(&self) -> f32 {
         self.size.get()
     }
+    /// На время вызова меняет размер шрифта интерфейса и размер для [measure].
     pub fn with_font_and_size<R>(&self, size: f32, f: impl FnOnce() -> R) -> R {
         let old = self.size.replace(size);
         activate(self.font.clone(), size);
@@ -237,12 +256,15 @@ impl Ui {
         activate(self.font.clone(), old);
         result
     }
+    /// Высота одной строки текста без интервала.
     pub fn text_line_height(&self) -> f32 {
         self.size.get()
     }
+    /// Высота строки с вертикальным интервалом между элементами.
     pub fn text_line_height_with_spacing(&self) -> f32 {
         self.size.get() + self.style.borrow().item_spacing[1]
     }
+    /// Высота однострочного элемента с верхним и нижним внутренними отступами.
     pub fn frame_height(&self) -> f32 {
         self.size.get() + 2. * self.style.borrow().frame_padding[1]
     }

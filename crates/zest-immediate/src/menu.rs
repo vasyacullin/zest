@@ -49,6 +49,7 @@ impl Ui {
         f()
     }
 
+    /// Начинает горизонтальную группу меню. Удерживайте область до последнего пункта группы.
     #[track_caller]
     pub fn begin_menu_bar(&self) -> Scope<'_> {
         self.menu_group(true)
@@ -61,6 +62,7 @@ impl Ui {
         f()
     }
 
+    /// Начинает вертикальную группу с боковыми подменю и собственной областью ключей.
     #[track_caller]
     pub fn begin_vertical_menu(&self) -> Scope<'_> {
         self.menu_group(false)
@@ -95,10 +97,12 @@ impl Ui {
         state.ids.pop();
     }
 
+    /// Добавляет доступный пункт и сообщает о выборе мышью или клавиатурой.
     pub fn menu_item(&self, key: impl AsRef<str>) -> bool {
         self.menu_item_enabled_selected_no_shortcut(key, false, true)
     }
 
+    /// Добавляет пункт с заданными доступностью и отметкой. Выбор закрывает цепочку всплывающих меню.
     pub fn menu_item_enabled_selected_no_shortcut(
         &self,
         key: impl AsRef<str>,
@@ -120,6 +124,7 @@ impl Ui {
         false
     }
 
+    /// Переключает значение при выборе доступного пункта и сообщает об изменении.
     pub fn menu_item_toggle_no_shortcut(
         &self,
         key: impl AsRef<str>,
@@ -133,11 +138,13 @@ impl Ui {
         clicked
     }
 
+    /// Рисует заголовок и выполняет замыкание для открытого подменю.
     pub fn menu<R>(&self, key: impl AsRef<str>, f: impl FnOnce() -> R) -> Option<R> {
         let _scope = self.begin_menu(key)?;
         Some(f())
     }
 
+    /// Рисует заголовок подменю. Если оно открыто, возвращает область для его пунктов.
     pub fn begin_menu(&self, key: impl AsRef<str>) -> Option<Scope<'_>> {
         let key = key.as_ref();
         let (item, row, invoke) = self.menu_row(key, true, false);

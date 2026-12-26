@@ -4,6 +4,8 @@ use zest_paint::{
     path::{Path, PathMesh},
 };
 
+/// Доступ к списку команд одного слоя. Позиции задаются в логических пикселях
+/// относительно экрана. Команды рисования не перемещают курсор компоновки.
 #[derive(Clone, Copy)]
 pub struct DrawListMut<'a> {
     pub(crate) ui: &'a Ui,
@@ -22,18 +24,23 @@ impl Ui {
         self.with_layer(Layer::opacity(opacity), f)
     }
 
+    /// Возвращает список команд слоя текущего окна.
     pub fn get_window_draw_list(&self) -> DrawListMut<'_> {
         DrawListMut {
             ui: self,
             layer: self.state.borrow().window().layer,
         }
     }
+    /// Возвращает список фона, который рисуется перед окнами.
     pub fn get_background_draw_list(&self) -> DrawListMut<'_> {
         DrawListMut { ui: self, layer: 0 }
     }
+    /// Возвращает передний список поверх окон и всплывающих меню.
     pub fn get_foreground_draw_list(&self) -> DrawListMut<'_> {
         DrawListMut { ui: self, layer: 3 }
     }
+    /// Ограничивает рисование и наведение в замыкании прямоугольником от `a` до `b`.
+    /// При `intersect = true` пересекает его с текущей областью, иначе заменяет её.
     pub fn with_clip_rect<R>(&self, a: V, b: V, intersect: bool, f: impl FnOnce() -> R) -> R {
         let dl = self.get_window_draw_list();
         dl.push_clip_rect(a, b, intersect);
@@ -96,6 +103,8 @@ impl<'a> DrawListMut<'a> {
         }
         state.window().clip
     }
+    /// Добавляет прямоугольник в стек отсечения интерфейса. При `intersect`
+    /// использует пересечение с текущей областью. Завершите вызовом [Self::pop_clip_rect].
     pub fn push_clip_rect(&self, a: V, b: V, intersect: bool) {
         let mut clip = rect(a, b);
         if intersect {
@@ -106,9 +115,11 @@ impl<'a> DrawListMut<'a> {
         }
         self.ui.state.borrow_mut().clips.push(clip);
     }
+    /// Снимает последнее явное ограничение рисования. Пустой стек остаётся без изменений.
     pub fn pop_clip_rect(&self) {
         self.ui.state.borrow_mut().clips.pop();
     }
+    /// На время вызова пересекает отсечение текущего окна с прямоугольником от `a` до `b`.
     pub fn with_clip_rect<R>(&self, a: V, b: V, f: impl FnOnce() -> R) -> R {
         self.ui.with_clip_rect(a, b, true, f)
     }
@@ -126,9 +137,13 @@ impl<'a> DrawListMut<'a> {
         }
         color.map(|c| c.clamp(0., 1.))
     }
+    /// Выбирает ближайший тексель для следующих изображений интерфейса.
+    /// Значение `false` возвращает линейную фильтрацию.
     pub fn set_nearest(&self, v: bool) {
         self.ui.nearest.set(v);
     }
+    /// Выводит часть текстуры между нормализованными координатами `lo` и `hi`
+    /// в прямоугольник от `a` до `b`. Цвет `tint` умножается на цвет текстуры.
     pub fn add_image(&self, id: TextureId, a: V, b: V, lo: V, hi: V, tint: Color) {
         let uv = Rect::from_xywh(
             lo[0].into(),
@@ -144,6 +159,7 @@ impl<'a> DrawListMut<'a> {
             tint: self.tint(tint),
         });
     }
+    /// Рисует текст текущим шрифтом от позиции `p` без автоматического переноса.
     pub fn add_text(&self, p: V, c: impl IntoColor, t: impl AsRef<str>) {
         self.text(
             self.ui.current_font(),
@@ -154,6 +170,7 @@ impl<'a> DrawListMut<'a> {
             0.,
         );
     }
+    /// Связывает список с гарнитурой и размером текста в логических пикселях.
     pub fn font<'f>(&self, font: &'f Font, size: f32) -> TextRun<'a, 'f> {
         TextRun {
             dl: *self,
@@ -197,21 +214,27 @@ impl<'a> DrawListMut<'a> {
             ));
         });
     }
+    /// Настраивает прямоугольник по верхнему левому и нижнему правому углам.
     pub fn add_rect(&self, a: V, b: V, c: impl IntoColor) -> Shape<'a> {
         self.shape(Form::Box(a, b, 0.), c)
     }
+    /// Настраивает отрезок между двумя экранными точками.
     pub fn add_line(&self, a: V, b: V, c: impl IntoColor) -> Shape<'a> {
         self.shape(Form::Line(a, b), c)
     }
+    /// Настраивает окружность с центром `p` и радиусом `r`.
     pub fn add_circle(&self, p: V, r: f32, c: impl IntoColor) -> Shape<'a> {
         self.shape(Form::Box(sub(p, [r; 2]), add(p, [r; 2]), r), c)
     }
+    /// Настраивает треугольник по трём вершинам.
     pub fn add_triangle(&self, a: V, b: V, c: V, col: impl IntoColor) -> Shape<'a> {
         self.shape(Form::Triangle([a, b, c]), col)
     }
+    /// Принимает точки открытой ломаной. Для замыкания повторите первую точку в конце.
     pub fn add_polyline(&self, points: Vec<V>, c: impl IntoColor) -> Shape<'a> {
         self.shape(Form::Polyline(points), c)
     }
+    /// Настраивает кубическую кривую Безье между `a` и `d` с управляющими точками `b` и `c`.
     pub fn add_bezier_curve(&self, a: V, b: V, c: V, d: V, col: impl IntoColor) -> Shape<'a> {
         let mut path = Path::builder();
         path.begin(pt(a));
@@ -219,6 +242,8 @@ impl<'a> DrawListMut<'a> {
         path.end(false);
         self.shape(Form::Curve(path.build()), col)
     }
+    /// Замыкает контур и заполняет многоугольник, в том числе невыпуклый.
+    /// Пустой контур или ошибка триангуляции не добавляют команд.
     pub fn add_concave_poly_filled(&self, points: &[V], c: impl IntoColor) {
         let Some((a, rest)) = points.split_first() else {
             return;
@@ -233,6 +258,8 @@ impl<'a> DrawListMut<'a> {
             self.send(Paint::Path(mesh, self.tint(c)));
         }
     }
+    /// Заполняет прямоугольник градиентом в sRGB. Цвета следуют по часовой стрелке
+    /// от верхнего левого угла.
     pub fn add_rect_filled_multicolor(
         &self,
         a: V,
@@ -266,6 +293,7 @@ enum Form {
     Polyline(Vec<V>),
     Curve(Path),
 }
+/// Незавершённая команда фигуры. Вызовите [Self::build], чтобы записать её в слой.
 #[must_use]
 pub struct Shape<'a> {
     dl: DrawListMut<'a>,
@@ -275,20 +303,24 @@ pub struct Shape<'a> {
     filled: bool,
 }
 impl Shape<'_> {
+    /// Включает заливку прямоугольника, круга или треугольника. По умолчанию рисуется контур.
     pub fn filled(mut self, value: bool) -> Self {
         self.filled = value;
         self
     }
+    /// Задаёт неотрицательный радиус скругления прямоугольника в логических пикселях.
     pub fn rounding(mut self, r: f32) -> Self {
         if let Form::Box(_, _, ref mut radius) = self.form {
             *radius = r.max(0.);
         }
         self
     }
+    /// Задаёт толщину штриха в логических пикселях. По умолчанию она равна единице.
     pub fn thickness(mut self, w: f32) -> Self {
         self.width = w;
         self
     }
+    /// Добавляет фигуру в текущий слой с учётом действующего отсечения.
     pub fn build(self) {
         let Self {
             dl,
@@ -334,12 +366,15 @@ impl Shape<'_> {
     }
 }
 
+/// Рисование текста конкретным шрифтом и размером без изменения темы.
 pub struct TextRun<'a, 'f> {
     dl: DrawListMut<'a>,
     font: &'f Font,
     size: f32,
 }
 impl TextRun<'_, '_> {
+    /// Рисует текст с заданной шириной переноса. При `wrap <= 0` автоматического переноса нет.
+    /// Необязательное отсечение задаётся границами `[left, top, right, bottom]`.
     pub fn draw(
         &self,
         p: V,
@@ -360,7 +395,16 @@ impl TextRun<'_, '_> {
     }
 }
 
+/// Цвет в виде четырёх компонент или упакованного числа `0xAABBGGRR`.
+///
+/// ```
+/// use zest_immediate::IntoColor;
+///
+/// let red = 0xff00_00ff_u32;
+/// assert_eq!(red.rgba(), [1., 0., 0., 1.]);
+/// ```
 pub trait IntoColor {
+    /// Возвращает компоненты в порядке RGBA. Для байтовых каналов делит каждое значение на 255.
     fn rgba(self) -> [f32; 4];
 }
 impl IntoColor for [f32; 4] {
