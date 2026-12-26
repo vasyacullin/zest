@@ -361,6 +361,15 @@ pub struct SceneStats {
     pub archetypes: usize,
 }
 
+/// Cache key for the identities, parent links and declaration order of a scene.
+/// Different scenes have distinct keys, even when they contain the same widgets.
+/// Read with [Scene::structure_revision].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StructureRevision {
+    scene: bevy_ecs::world::WorldId,
+    revision: u64,
+}
+
 /// One persistent scene per window. Declaration errors leave it unchanged.
 #[derive(Default)]
 pub struct Scene {
@@ -371,6 +380,7 @@ pub struct Scene {
     focused: Option<WidgetId>,
     modals: Vec<modal::ModalFrame>,
     paint_structure_changed: bool,
+    structure_revision: u64,
 }
 impl Scene {
     /// Replaces the complete scene declaration. Omitted nodes are removed.
@@ -544,20 +554,22 @@ impl Scene {
 
         // Mark containers whose child sequence changed, including a partial
         // update's retained root. No interaction components are added/removed.
-        self.paint_structure_changed |= stats.created != 0
-            || stats.removed != 0
-            || next_children.iter().any(|(parent, children)| {
-                self.children.get(parent).map_or(&[][..], Vec::as_slice) != children.as_slice()
-            });
+        let mut structure_changed = stats.created != 0 || stats.removed != 0;
         for (parent, children) in &next_children {
-            if self.children.get(parent) != Some(children)
-                && let Some(parent) = parent
-            {
+            if self.children.get(parent).map_or(&[][..], Vec::as_slice) == children.as_slice() {
+                continue;
+            }
+            structure_changed = true;
+            if let Some(parent) = parent {
                 self.world
                     .get_mut::<WidgetState>(self.entities[parent])
                     .expect("scene state")
                     .set(WidgetState::PAINT_DIRTY, true);
             }
+        }
+        if structure_changed {
+            self.paint_structure_changed = true;
+            self.structure_revision = self.structure_revision.wrapping_add(1);
         }
         if scope.is_some() {
             self.children.extend(next_children);
@@ -566,6 +578,17 @@ impl Scene {
         }
         self.reconcile_modals();
         Ok(stats)
+    }
+
+    /// A constant-time check for changes to the ordered widget hierarchy.
+    /// Label, focus, enabled and paint changes preserve the revision. Draining
+    /// paint invalidation is independent of this key. Compare for equality
+    /// only, and validate style and content separately when caching layout.
+    pub fn structure_revision(&self) -> StructureRevision {
+        StructureRevision {
+            scene: self.world.id(),
+            revision: self.structure_revision,
+        }
     }
 
     /// Scene roots in declaration order. Identity scopes do not create nodes.

@@ -9,6 +9,23 @@ in that workspace. The four adapters use a scale of 1 and omit text.
 The Zest-only benchmark below uses 125% DPI, text shaping and real input.
 Its times describe different work.
 
+## Retained layout synchronization
+
+Run `cargo bench -p zest-layout --bench sync --locked` to measure the CPU
+cost of projecting an existing scene into a retained layout tree. The
+[benchmark](../crates/zest-layout/benches/sync.rs) builds 16 or 256 groups of
+16 controls. It measures 250 passes after warmup, with either stable inputs
+or one changing scroll offset. It checks callback counts and sync statistics
+outside the timer. Scene declaration, geometry computation and painting are
+excluded. Use `-- --smoke` for a short correctness run.
+
+`Scene::structure_revision()` changes on insertion, removal and reordering.
+For the same revision, layout walks the retained order and stages only
+changed inputs in reusable storage. Every style callback still runs once
+per widget. A label can change text metrics without changing the hierarchy.
+When all inputs match, sync allocates no internal storage and computing at
+the same viewport reuses the previous snapshot.
+
 ## Widget frames
 
 Run the [CPU benchmark](../crates/zest-widgets/benches/frames.rs) from the

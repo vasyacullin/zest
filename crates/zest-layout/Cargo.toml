@@ -18,3 +18,7 @@ text = ["dep:zest-text"]
 
 [lints]
 workspace = true
+
+[[bench]]
+name = "sync"
+harness = false

@@ -29,8 +29,8 @@ pub use zest_core::input;
 pub use zest_core::resource;
 pub use zest_core::semantics;
 pub use zest_core::{
-    FocusDirection, NodeKind, PaintInvalidation, ReconcileError, Scene, SceneStats, ScopedKey, Ui,
-    UpdateStats, WidgetId, WidgetState,
+    FocusDirection, NodeKind, PaintInvalidation, ReconcileError, Scene, SceneStats, ScopedKey,
+    StructureRevision, Ui, UpdateStats, WidgetId, WidgetState,
 };
 #[cfg(feature = "extras")]
 pub use zest_extras as extras;

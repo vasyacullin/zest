@@ -1,6 +1,67 @@
 use super::*;
 
 #[test]
+fn stable_sync_stages_only_changed_inputs_and_reuses_storage() {
+    let (scene, root, a, b) = scene();
+    let mut tree = LayoutTree::default();
+    tree.sync(&scene, |_| fixed(10., 10.)).unwrap();
+    let mut visited = Vec::new();
+    let stats = tree
+        .sync(&scene, |id| {
+            visited.push(id.clone());
+            fixed(10., 10.)
+        })
+        .unwrap();
+    assert_eq!(visited, [&root, &a, &b].map(Clone::clone));
+    assert_eq!(stats, SyncStats::default());
+    assert_eq!(tree.changes.capacity(), 0);
+    let mut previous = None;
+    for height in [11., 12., 13.] {
+        let stats = tree
+            .sync(&scene, |id| fixed(10., if id == &b { height } else { 10. }))
+            .unwrap();
+        assert_eq!(
+            stats,
+            SyncStats {
+                restyled: 1,
+                ..Default::default()
+            }
+        );
+        assert!(tree.changes.is_empty());
+        let capacity = tree.changes.capacity();
+        assert!(capacity > 0);
+        assert_eq!(*previous.get_or_insert(capacity), capacity);
+        assert_eq!(tree.entries[&b].style.height, Length::Px(height));
+    }
+}
+
+#[test]
+fn equal_length_scenes_and_failed_structure_sync_cannot_alias_cached_order() {
+    let (first, root, a, b) = scene();
+    let mut second = Scene::default();
+    second
+        .update(|ui| {
+            ui.button("x", "x");
+            ui.button("y", "y");
+            ui.button("z", "z");
+        })
+        .unwrap();
+    let mut tree = LayoutTree::default();
+    tree.sync(&first, |_| fixed(10., 10.)).unwrap();
+    let snapshot = tree.compute(Size::new(80., 80.)).unwrap().snapshot;
+    assert!(tree.sync(&second, |_| fixed(-1., 0.)).is_err());
+    assert!(tree.snapshot().unwrap().same_snapshot(&snapshot));
+    assert_eq!(tree.order, [root, a, b]);
+    let stats = tree.sync(&second, |_| fixed(10., 10.)).unwrap();
+    assert_eq!((stats.created, stats.removed), (3, 3));
+    assert_eq!(tree.order, second.roots());
+    assert_eq!(
+        tree.sync(&second, |_| fixed(10., 10.)).unwrap(),
+        SyncStats::default()
+    );
+}
+
+#[test]
 fn shrink_minimums_justify_and_padding_follow_flex_constraints() {
     let (scene, root, a, b) = scene();
     let mut tree = LayoutTree::default();

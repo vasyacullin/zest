@@ -1,5 +1,59 @@
 use super::*;
 
+#[test]
+fn structure_revision_tracks_order_across_full_and_partial_updates() {
+    let mut scene = Scene::default();
+    assert_ne!(
+        scene.structure_revision(),
+        Scene::default().structure_revision()
+    );
+    let empty = scene.structure_revision();
+    scene.update(|_| {}).unwrap();
+    assert_eq!(scene.structure_revision(), empty);
+    scene
+        .update(|ui| {
+            ui.container("list", |ui| {
+                ui.button("a", "A");
+                ui.button("b", "B");
+            });
+        })
+        .unwrap();
+    let root = scene.roots()[0].clone();
+    let first = scene.structure_revision();
+    assert_ne!(first, empty);
+    scene
+        .update_children(&root, |ui| {
+            ui.button("a", "New label");
+            ui.button("b", "B");
+        })
+        .unwrap();
+    scene.set_enabled(&root, false);
+    assert_eq!(scene.structure_revision(), first);
+
+    // A second update before the first invalidation is drained must still
+    // invalidate consumers that already processed the first hierarchy.
+    scene
+        .update_children(&root, |ui| {
+            ui.button("b", "B");
+            ui.button("a", "A");
+        })
+        .unwrap();
+    let reordered = scene.structure_revision();
+    assert_ne!(first, reordered);
+    assert!(scene.take_paint_invalidation().structure_changed);
+    assert!(
+        scene
+            .update_children(&root, |ui| {
+                ui.button("a", "A");
+                ui.button("a", "Duplicate");
+            })
+            .is_err()
+    );
+    assert_eq!(scene.structure_revision(), reordered);
+    scene.update_children(&root, |_| {}).unwrap();
+    assert_ne!(scene.structure_revision(), reordered);
+}
+
 fn check_hierarchy(scene: &Scene) {
     let mut visited = HashSet::new();
     let mut pending = vec![None];

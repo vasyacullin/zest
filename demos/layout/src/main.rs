@@ -41,8 +41,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         initial.snapshot.bounds(&first),
         initial.stats
     );
+    let hierarchy = scene.structure_revision();
     scene.focus(&first);
     scene.set_hovered(&first, true);
+    assert_eq!(scene.structure_revision(), hierarchy);
     assert_eq!(tree.sync(&scene, styles)?, Default::default());
     let cached = tree.compute(viewport)?;
     assert!(!cached.stats.performed && initial.snapshot.same_snapshot(&cached.snapshot));
@@ -51,6 +53,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         assert_eq!(ui.button("two", "Second"), second);
         assert_eq!(ui.button("one", "First"), first);
     })?;
+    assert_ne!(scene.structure_revision(), hierarchy);
     let sync = tree.sync(&scene, styles)?;
     assert_eq!(sync.created, 0);
     assert_eq!(sync.removed, 0);

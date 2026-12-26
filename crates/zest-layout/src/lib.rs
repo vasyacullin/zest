@@ -48,7 +48,7 @@ use taffy::{AvailableSpace, NodeId, TaffyTree};
 #[cfg(feature = "text")]
 pub use text::TextContent;
 use zest_core::{
-    Scene, WidgetId,
+    Scene, StructureRevision, WidgetId,
     geometry::{Affine, Logical, Point, Rect, RoundedClip, Size},
 };
 
@@ -250,6 +250,53 @@ struct Entry {
     children: Vec<WidgetId>,
     content: NodeContent,
 }
+impl Entry {
+    fn update(
+        &mut self,
+        tree: &mut TaffyTree<NodeContext>,
+        id: &WidgetId,
+        style: Style,
+        content: NodeContent,
+        stats: &mut SyncStats,
+    ) -> Result<(), LayoutError> {
+        let restyled = self.style != style;
+        let geometry_changed = restyled && !self.style.same_layout(style);
+        let remeasured = self.content != content;
+        if geometry_changed {
+            tree.set_style(self.node, style.taffy())
+                .map_err(|error| LayoutError::Engine(error.to_string()))?;
+        }
+        if geometry_changed || remeasured {
+            tree.set_node_context(self.node, Some(context(id, style, &content)))
+                .map_err(|error| LayoutError::Engine(error.to_string()))?;
+        }
+        self.style = style;
+        self.content = content;
+        stats.restyled += usize::from(restyled);
+        stats.content_changed += usize::from(remeasured);
+        Ok(())
+    }
+}
+
+fn validate_input(
+    id: &WidgetId,
+    style: Style,
+    _content: &NodeContent,
+    _children: &[WidgetId],
+) -> Result<(), LayoutError> {
+    if let Some(field) = style.invalid_field() {
+        return Err(LayoutError::InvalidStyle {
+            widget: id.clone(),
+            field,
+        });
+    }
+    #[cfg(feature = "text")]
+    if !_children.is_empty() && matches!(_content, NodeContent::Text(_)) {
+        return Err(LayoutError::TextOnContainer(id.clone()));
+    }
+    Ok(())
+}
+
 struct Declaration {
     id: WidgetId,
     style: Style,
@@ -288,6 +335,8 @@ pub struct LayoutTree {
     entries: HashMap<WidgetId, Entry>,
     roots: Vec<WidgetId>,
     order: Vec<WidgetId>,
+    structure: Option<StructureRevision>,
+    changes: Vec<(usize, Style, NodeContent)>,
     viewport: Option<Size<Logical>>,
     snapshot: Option<LayoutSnapshot>,
 }
@@ -304,6 +353,8 @@ impl Default for LayoutTree {
             entries: HashMap::new(),
             roots: Vec::new(),
             order: Vec::new(),
+            structure: None,
+            changes: Vec::new(),
             viewport: None,
             snapshot: None,
         }
@@ -323,6 +374,9 @@ impl LayoutTree {
     /// Projects the whole scene. Styles (including intrinsic leaf sizes) are
     /// supplied by the caller; hover/focus/labels alone do not dirty layout.
     /// Invalid styles or a panicking style callback leave the tree unchanged.
+    /// With a stable hierarchy this visits each widget once in declaration
+    /// order, staging only changed inputs. An unchanged sync allocates nothing
+    /// internally and preserves the last computed snapshot.
     pub fn sync(
         &mut self,
         scene: &Scene,
@@ -352,6 +406,34 @@ impl LayoutTree {
         scene: &Scene,
         mut input: impl FnMut(&WidgetId) -> (Style, NodeContent),
     ) -> Result<SyncStats, LayoutError> {
+        let revision = scene.structure_revision();
+        if self.structure == Some(revision) {
+            // Keep callbacks transactional. Taking the scratch vector also
+            // drops any staged text on error or unwinding.
+            let mut changes = std::mem::take(&mut self.changes);
+            for (index, id) in self.order.iter().enumerate() {
+                let (style, content) = input(id);
+                let entry = &self.entries[id];
+                if entry.style != style || entry.content != content {
+                    validate_input(id, style, &content, &entry.children)?;
+                    changes.push((index, style, content));
+                }
+            }
+            let mut stats = SyncStats::default();
+            if !changes.is_empty() {
+                self.snapshot = None;
+                for (index, style, content) in changes.drain(..) {
+                    let id = &self.order[index];
+                    let entry = self
+                        .entries
+                        .get_mut(id)
+                        .ok_or_else(|| LayoutError::InvalidGeometry(id.clone()))?;
+                    entry.update(&mut self.tree, id, style, content, &mut stats)?;
+                }
+            }
+            self.changes = changes;
+            return Ok(stats);
+        }
         let mut declarations = Vec::with_capacity(scene.stats().nodes);
         let mut stack: Vec<_> = scene
             .roots()
@@ -361,14 +443,8 @@ impl LayoutTree {
             .collect();
         while let Some((id, parent)) = stack.pop() {
             let (style, content) = input(&id);
-            if let Some(field) = style.invalid_field() {
-                return Err(LayoutError::InvalidStyle { widget: id, field });
-            }
-            let children = scene.children(&id).expect("declared scene node").to_vec();
-            #[cfg(feature = "text")]
-            if !children.is_empty() && matches!(content, NodeContent::Text(_)) {
-                return Err(LayoutError::TextOnContainer(id));
-            }
+            let children = scene.children(&id).unwrap_or_default();
+            validate_input(&id, style, &content, children)?;
             stack.extend(
                 children
                     .iter()
@@ -379,7 +455,7 @@ impl LayoutTree {
                 id,
                 style,
                 parent,
-                children,
+                children: children.to_vec(),
                 content,
             });
         }
@@ -394,34 +470,13 @@ impl LayoutTree {
         // After validation, all Taffy operations address privately owned nodes.
         for declaration in &declarations {
             match self.entries.get_mut(&declaration.id) {
-                Some(entry) => {
-                    let restyled = entry.style != declaration.style;
-                    let geometry_changed = !entry.style.same_layout(declaration.style);
-                    let remeasured = entry.content != declaration.content;
-                    if restyled {
-                        stats.restyled += 1;
-                    }
-                    if geometry_changed {
-                        self.tree
-                            .set_style(entry.node, declaration.style.taffy())
-                            .expect("owned layout node");
-                    }
-                    if geometry_changed || remeasured {
-                        self.tree
-                            .set_node_context(
-                                entry.node,
-                                Some(context(
-                                    &declaration.id,
-                                    declaration.style,
-                                    &declaration.content,
-                                )),
-                            )
-                            .expect("owned layout node");
-                    }
-                    entry.style = declaration.style;
-                    entry.content = declaration.content.clone();
-                    stats.content_changed += usize::from(remeasured);
-                }
+                Some(entry) => entry.update(
+                    &mut self.tree,
+                    &declaration.id,
+                    declaration.style,
+                    declaration.content.clone(),
+                    &mut stats,
+                )?,
                 None => {
                     let node = self
                         .tree
@@ -491,6 +546,7 @@ impl LayoutTree {
             self.order = declarations.into_iter().map(|d| d.id).collect();
             self.snapshot = None;
         }
+        self.structure = Some(revision);
         Ok(stats)
     }
     /// Computes an unrounded snapshot, reusing retained Taffy caches. Identical
