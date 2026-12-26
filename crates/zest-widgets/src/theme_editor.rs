@@ -6,9 +6,10 @@ use std::{
 };
 
 /// Editor for a watched JSON file. The caller can also preview the draft with
-/// Ui::with_theme. Incoming edits never overwrite unsaved local changes.
+/// [Ui::with_theme]. Incoming edits never overwrite unsaved local changes.
 pub struct ThemeEditor {
     file: Option<(PathBuf, ThemeWatcher)>,
+    /// The editable, unsaved values used for live previews.
     pub draft: Theme,
     saved: Theme,
     token: usize,
@@ -16,6 +17,7 @@ pub struct ThemeEditor {
     error: Option<String>,
 }
 impl ThemeEditor {
+    /// Load a theme and start watching the file for external changes.
     pub fn open(path: impl Into<PathBuf>, signal: RepaintSignal) -> io::Result<Self> {
         let path = path.into();
         let saved = Theme::read_json(&path).map_err(io::Error::other)?;
@@ -52,25 +54,29 @@ impl ThemeEditor {
         self.error = None;
         Ok(())
     }
+    /// File associated with the draft, if opened or saved to disk.
     pub fn path(&self) -> Option<&std::path::Path> {
         self.file.as_ref().map(|(p, _)| p.as_path())
     }
+    /// Save through a temporary file in the same directory. A conflicting
+    /// theme on disk or a failed replacement leaves the local draft intact.
     pub fn save(&mut self) -> io::Result<()> {
         let text = self.draft.to_json().map_err(io::Error::other)?;
-        let path = self
-            .path()
+        let (path, watcher) = self
+            .file
+            .as_mut()
             .ok_or_else(|| io::Error::other("Choose a theme file first."))?;
-        if Theme::read_json(path).map_err(io::Error::other)? != self.saved {
-            return Err(io::Error::other("File has changed. Reload before saving."));
-        }
+        let path = path.as_path();
         let folder = path.parent().unwrap_or(std::path::Path::new("."));
         let mut tmp = tempfile::NamedTempFile::new_in(folder)?;
         tmp.write_all(text.as_bytes())?;
-        tmp.persist(path).map_err(|e| e.error)?;
-        if let Some((_, watcher)) = &self.file {
-            watcher.invalidate_pending();
-        }
-        self.saved = self.draft;
+        self.saved = watcher.sync_file(|| {
+            if Theme::read_json(path).map_err(io::Error::other)? != self.saved {
+                return Err(io::Error::other("File has changed. Reload before saving."));
+            }
+            tmp.persist(path).map_err(|e| e.error)?;
+            Ok((self.draft, text.into_bytes()))
+        })?;
         self.error = None;
         Ok(())
     }
@@ -78,21 +84,24 @@ impl ThemeEditor {
     pub fn reload(&mut self) -> io::Result<()> {
         let (path, watcher) = self
             .file
-            .as_ref()
+            .as_mut()
             .ok_or_else(|| io::Error::other("Choose a theme file first."))?;
-        let theme = Theme::read_json(path).map_err(io::Error::other)?;
-        watcher.invalidate_pending();
+        let theme = watcher.sync_file(|| Theme::read_source(path).map_err(io::Error::other))?;
         self.saved = theme;
         self.draft = theme;
         self.error = None;
         Ok(())
     }
+    /// The latest reported load, conflict or editor action error.
     pub fn error(&self) -> Option<&str> {
         self.error.as_deref()
     }
+    /// Whether the local draft differs from the last accepted theme.
     pub fn is_dirty(&self) -> bool {
         self.draft != self.saved
     }
+    /// Accept an available external edit if it does not conflict with local
+    /// changes. Returns true when the accepted theme changes.
     pub fn poll(&mut self) -> bool {
         let Some((_, watcher)) = &mut self.file else {
             return false;

@@ -168,3 +168,10 @@ updates automatically. If both versions change, the editor keeps the local
 draft and reports the conflict. Choose **Reload** to discard local edits or
 **Save as** in Studio to keep a separate copy. Failed reads preserve the draft.
 Only an explicit save writes to disk.
+
+The editor coordinates saves and reloads with its own background reader.
+Polling a frame only collects a completed update. A successful save records
+the exact bytes written, so restoring the previous file before the next
+poll still counts as an external edit. Saves check the on-disk theme just
+before replacement. Other processes can still change or lock the file.
+On a failed replacement the draft remains available for another save.

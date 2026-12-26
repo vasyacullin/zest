@@ -5,18 +5,23 @@ use std::{
     fmt,
     io::{self, Read},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, mpsc},
+    sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc},
     time::Duration,
 };
 
 const VERSION: u32 = 1;
 const MAX_BYTES: usize = 64 * 1024;
 
+/// Failure to load or validate a JSON theme.
 #[derive(Debug)]
 pub enum ThemeError {
+    /// The file could not be read.
     Io(io::Error),
+    /// The bytes did not describe a JSON theme.
     Json(serde_json::Error),
+    /// The file uses an unsupported version.
     Version(u32),
+    /// A token or the input size did not meet the theme constraints.
     Invalid(&'static str),
 }
 
@@ -217,7 +222,12 @@ impl Theme {
 
     /// Read a UTF-8 theme of up to 64 KiB once. Use [ThemeWatcher] for live edits.
     pub fn read_json(path: impl AsRef<Path>) -> Result<Self, ThemeError> {
-        parse(&read(path.as_ref()).map_err(ThemeError::Io)?)
+        Self::read_source(path.as_ref()).map(|(theme, _)| theme)
+    }
+
+    pub(crate) fn read_source(path: &Path) -> Result<(Self, Vec<u8>), ThemeError> {
+        let bytes = read(path).map_err(ThemeError::Io)?;
+        Ok((parse(&bytes)?, bytes))
     }
 
     /// Export all values so future changes to a base theme cannot affect this file.
@@ -245,10 +255,51 @@ struct Update {
     error: Option<String>,
 }
 
-#[derive(Default)]
-struct PendingUpdate {
-    revision: u64,
-    update: Option<Update>,
+struct Observed {
+    last: Option<Result<Vec<u8>, String>>,
+    theme: Theme,
+}
+
+// File operations take the observation lock before publishing a result.
+// Polling only takes the pending lock, so a frame never waits for disk I/O.
+struct WatchState {
+    observed: Mutex<Observed>,
+    pending: Mutex<Option<Update>>,
+}
+
+impl WatchState {
+    fn observed(&self) -> MutexGuard<'_, Observed> {
+        self.observed.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn pending(&self) -> MutexGuard<'_, Option<Update>> {
+        self.pending.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn check(&self, path: &Path) -> bool {
+        let mut observed = self.observed();
+        let bytes = read(path).map_err(|e| e.to_string());
+        if observed.last.as_ref() == Some(&bytes) {
+            return false;
+        }
+        let result = bytes
+            .as_ref()
+            .map_err(Clone::clone)
+            .and_then(|b| parse(b).map_err(|e| e.to_string()));
+        let error = match result {
+            Ok(next) => {
+                observed.theme = next;
+                None
+            }
+            Err(e) => Some(e),
+        };
+        observed.last = Some(bytes);
+        *self.pending() = Some(Update {
+            theme: observed.theme,
+            error,
+        });
+        true
+    }
 }
 
 /// One watched file. The worker reads on startup and every 350 ms. Only
@@ -256,7 +307,7 @@ struct PendingUpdate {
 /// Read [Self::theme] after [Self::poll] at a frame boundary.
 pub struct ThemeWatcher {
     current: Update,
-    pending: Arc<Mutex<PendingUpdate>>,
+    state: Arc<WatchState>,
     _stop: mpsc::Sender<()>,
 }
 
@@ -270,40 +321,20 @@ impl ThemeWatcher {
     ) -> io::Result<Self> {
         let path = path.into();
         let (stop, rx) = mpsc::channel();
-        let pending = Arc::new(Mutex::new(PendingUpdate::default()));
-        let output = pending.clone();
+        let state = Arc::new(WatchState {
+            observed: Mutex::new(Observed {
+                last: None,
+                theme: fallback,
+            }),
+            pending: Mutex::new(None),
+        });
+        let output = state.clone();
         std::thread::Builder::new()
             .name("zest-theme".into())
             .spawn(move || {
-                let mut last = None;
-                let mut theme = fallback;
                 loop {
-                    let revision = output.lock().unwrap().revision;
-                    let bytes = read(&path).map_err(|e| e.to_string());
-                    if last.as_ref() != Some(&bytes) {
-                        let result = bytes
-                            .as_ref()
-                            .map_err(Clone::clone)
-                            .and_then(|b| parse(b).map_err(|e| e.to_string()));
-                        let error = match result {
-                            Ok(next) => {
-                                theme = next;
-                                None
-                            }
-                            Err(e) => Some(e),
-                        };
-                        let mut pending = output.lock().unwrap();
-                        // An explicit save or reload may have raced this read.
-                        if pending.revision != revision {
-                            last = None;
-                            continue;
-                        }
-                        last = Some(bytes);
-                        pending.update = Some(Update { theme, error });
-                        drop(pending);
-                        if !signal.request() {
-                            break;
-                        }
+                    if output.check(&path) && !signal.request() {
+                        break;
                     }
                     if !matches!(
                         rx.recv_timeout(Duration::from_millis(350)),
@@ -318,29 +349,42 @@ impl ThemeWatcher {
                 theme: fallback,
                 error: None,
             },
-            pending,
+            state,
             _stop: stop,
         })
     }
 
-    pub(crate) fn invalidate_pending(&self) {
-        let mut pending = self.pending.lock().unwrap();
-        pending.update = None;
-        pending.revision = pending.revision.wrapping_add(1);
+    /// Commit an explicit save or reload while the watcher has no open reader.
+    /// On failure keep the previous observation and any undelivered update.
+    pub(crate) fn sync_file(
+        &mut self,
+        operation: impl FnOnce() -> io::Result<(Theme, Vec<u8>)>,
+    ) -> io::Result<Theme> {
+        let mut observed = self.state.observed();
+        let (theme, bytes) = operation()?;
+        // Compare the next read against the bytes actually saved. An external
+        // edit back to the previous file before the next poll is still a change.
+        observed.last = Some(Ok(bytes));
+        observed.theme = theme;
+        *self.state.pending() = None;
+        self.current = Update { theme, error: None };
+        Ok(theme)
     }
 
     /// Publish the latest update. Returns true once per new result, including errors.
     pub fn poll(&mut self) -> bool {
-        if let Some(next) = self.pending.lock().unwrap().update.take() {
+        if let Some(next) = self.state.pending().take() {
             self.current = next;
             true
         } else {
             false
         }
     }
+    /// Last successfully published theme, retained across failed reads.
     pub fn theme(&self) -> Theme {
         self.current.theme
     }
+    /// Error from the latest published read, cleared upon recovery.
     pub fn error(&self) -> Option<&str> {
         self.current.error.as_deref()
     }

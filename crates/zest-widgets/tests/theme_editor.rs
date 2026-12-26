@@ -36,6 +36,62 @@ fn preview_save_and_detect_external_change() {
 }
 
 #[test]
+fn a_save_supersedes_pending_reads_and_an_immediate_external_revert_is_seen() {
+    use std::{sync::mpsc, time::Duration};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("theme.json");
+    let original = Theme::light().to_json().unwrap();
+    std::fs::write(&path, &original).unwrap();
+    let mut ctx = Context::new();
+    let (tx, rx) = mpsc::channel();
+    ctx.set_repaint_callback(move || {
+        let _ = tx.send(());
+    });
+    let mut editor = ThemeEditor::open(&path, ctx.repaint_signal()).unwrap();
+    // Wait for the first observation but do not deliver it to the editor.
+    rx.recv_timeout(Duration::from_secs(8)).unwrap();
+    ctx.frame(Size::new(100., 100.), |_| {}).unwrap();
+
+    editor.draft = Theme::dark();
+    editor.save().unwrap();
+    assert!(!editor.poll());
+    assert_eq!(editor.draft, Theme::dark());
+    assert!(!editor.is_dirty());
+    std::fs::write(&path, original).unwrap();
+    rx.recv_timeout(Duration::from_secs(8)).unwrap();
+    assert!(editor.poll());
+    assert_eq!(editor.draft, Theme::light());
+    assert!(!editor.is_dirty());
+    assert!(editor.error().is_none());
+}
+
+#[cfg(windows)]
+#[test]
+fn an_external_file_lock_preserves_the_draft_and_allows_a_later_save() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("locked.json");
+    std::fs::write(&path, Theme::light().to_json().unwrap()).unwrap();
+    let ctx = Context::new();
+    let mut editor = ThemeEditor::open(&path, ctx.repaint_signal()).unwrap();
+    editor.draft = Theme::dark();
+    let reader = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(1 | 2) // FILE_SHARE_READ | FILE_SHARE_WRITE, no replacement.
+        .open(&path)
+        .unwrap();
+    assert!(editor.save().is_err());
+    assert!(editor.is_dirty());
+    assert_eq!(editor.draft, Theme::dark());
+    assert_eq!(Theme::read_json(&path).unwrap(), Theme::light());
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    drop(reader);
+    editor.save().unwrap();
+    assert_eq!(Theme::read_json(&path).unwrap(), Theme::dark());
+    assert!(!editor.is_dirty());
+}
+
+#[test]
 fn new_file_never_overwrites_a_theme_and_bad_reload_preserves_the_draft() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("new.json");
