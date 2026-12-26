@@ -3,6 +3,7 @@ use zest_widgets::prelude::*;
 #[cfg(target_arch = "wasm32")]
 mod browser;
 
+/// Persistent color, opacity and palette order for the browser studio sample.
 pub struct Studio {
     picker: ColorPicker,
     strength: f32,
@@ -18,6 +19,7 @@ impl Default for Studio {
     }
 }
 impl Studio {
+    /// Build the responsive controls and preview using the current content width.
     pub fn ui(&mut self, ui: &mut Ui<'_>) {
         let area = ui.content_rect().size;
         let width = (area.width - 48.).clamp(240., 1100.) as f32;
@@ -131,6 +133,7 @@ impl Studio {
         });
     }
 }
+/// Create the studio's scrollable root and paper-colored theme.
 pub fn context() -> Context {
     let mut ctx = Context::new();
     ctx.root = Panel::column()

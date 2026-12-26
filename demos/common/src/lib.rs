@@ -11,20 +11,26 @@ use zest::{
     prelude::*,
 };
 
+/// Result of parsing arguments, opening a window or rendering a demo.
 pub type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
+/// Synopsis of the switches shared by native demos.
 pub const USAGE: &str = "[--width W] [--height H] [--backend auto|dx12|metal|vulkan]\n  [--capture file.png] [--scale N] [--samples 1|4] [--smoke] [--window-smoke]";
 
+/// Shared display settings and smoke test state for a single demo.
 pub struct Options {
     size: Size<Logical>,
     scale: ScaleFactor,
     renderer: RendererOptions,
     capture: Option<PathBuf>,
+    /// Run an offscreen render for verification.
     pub smoke: bool,
+    /// Close the native window shortly after the first call to [Self::tick].
     pub window_smoke: bool,
     start: Option<Duration>,
 }
 
 impl Options {
+    /// Choose an initial logical size with the default GPU settings and unit scale.
     pub fn new(width: f64, height: f64) -> Self {
         Self {
             size: Size::new(width, height),
@@ -37,11 +43,14 @@ impl Options {
         }
     }
 
+    /// Request a renderer sample count. The renderer checks support at creation.
     pub fn with_samples(mut self, samples: u32) -> Self {
         self.renderer.sample_count = samples;
         self
     }
 
+    /// Apply a single flag, consuming a value only when required.
+    /// Unknown flags, malformed values and invalid dimensions return an error.
     pub fn parse(
         &mut self,
         flag: &str,
@@ -67,10 +76,12 @@ impl Options {
         Ok(())
     }
 
+    /// Whether the demo should render offscreen for a smoke test or a PNG capture.
     pub fn offscreen(&self) -> bool {
         self.smoke || self.capture.is_some()
     }
 
+    /// Build the first frame input at time zero and initialize the offscreen renderer.
     pub fn headless(&self) -> Result<(FrameInput, FrameRenderer)> {
         Ok((
             FrameInput {
@@ -82,6 +93,7 @@ impl Options {
         ))
     }
 
+    /// Render a frame, report draw and atlas statistics and optionally save an RGBA PNG.
     pub fn capture(&self, renderer: &mut FrameRenderer, ctx: &Context, frame: &Frame) -> Result {
         let image = renderer.capture(frame)?;
         println!(
@@ -108,6 +120,7 @@ impl Options {
         Ok(())
     }
 
+    /// Prepare a native window with the shared icon, size constraints and renderer settings.
     pub fn window(&self, title: &str, min_width: f64, min_height: f64) -> WindowOptions {
         let mut window = WindowOptions::new(title);
         window.icon = icon::window_icon();
@@ -117,6 +130,7 @@ impl Options {
         window
     }
 
+    /// Call once per frame to schedule and close a smoke test window after 650 ms.
     pub fn tick(&mut self, ui: &mut Ui<'_>) {
         if self.window_smoke {
             let elapsed = ui

@@ -6,6 +6,7 @@ use crate::{
 use std::{rc::Rc, time::Duration};
 use zest::prelude::*;
 
+/// Build a full-width journal context with touch-sized controls and a light palette.
 pub fn context() -> Context {
     let mut ctx = Context::new();
     let c = Color::rgb;
@@ -42,11 +43,13 @@ struct Browser {
     focus_row: bool,
 }
 
+/// State shared by the journal's list, entry details and draft editor.
 pub struct Journal {
     art: Rc<Art>,
     entries: Vec<Entry>,
     order: Vec<usize>,
     selected: usize,
+    /// Show the selected entry on narrow screens when no draft is open.
     pub detail: bool,
     browser: Browser,
     draft: Option<Draft>,
@@ -54,6 +57,7 @@ pub struct Journal {
 }
 
 impl Journal {
+    /// Load the sample entries and shared artwork, returning any paint error.
     pub fn new() -> Result<Self, PaintError> {
         let entries = journal::samples();
         Ok(Self {
@@ -68,6 +72,7 @@ impl Journal {
         })
     }
 
+    /// Start a fresh draft of the selected entry, replacing any unsaved draft.
     pub fn edit_selected(&mut self) {
         self.draft = Some(Draft::edit(&self.entries[self.selected]));
     }
@@ -91,6 +96,7 @@ impl Journal {
         self.detail = true;
     }
 
+    /// Declare the current view. At 780 logical pixels the list and detail panes fit side by side.
     pub fn ui(&mut self, ui: &mut Ui<'_>) {
         let wide = ui.viewport().width >= 780.;
         let column = (ui.viewport().width as f32 * 0.32).clamp(330., 390.);

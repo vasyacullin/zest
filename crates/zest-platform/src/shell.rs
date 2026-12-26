@@ -42,6 +42,7 @@ pub fn tray(tooltip: &str, image: &ImageData, items: &[(&str, &str)]) -> Result<
         .with_menu(Box::new(menu))
         .build()?)
 }
+/// Submit a notification to the desktop service. The host decides when to display it.
 pub fn notify(title: &str, body: &str) -> Result {
     Notification::new().summary(title).body(body).show()?;
     Ok(())

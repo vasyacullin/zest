@@ -67,6 +67,17 @@ pub enum PlatformStyle {
     Native,
 }
 
+/// Settings applied when the host opens a window. Start with [Self::new].
+///
+/// ```
+/// use zest_platform::{PlatformStyle, WindowOptions};
+/// use zest_core::geometry::Size;
+///
+/// let mut options = WindowOptions::new("Settings")
+///     .with_platform_style(PlatformStyle::Native);
+/// options.min_size = Some(Size::new(360., 240.));
+/// assert!(options.native_theme && options.decorations);
+/// ```
 #[derive(Clone, Debug)]
 pub struct WindowOptions {
     /// Follow the system appearance and prefer the platform UI font.
@@ -77,12 +88,16 @@ pub struct WindowOptions {
     pub decorations: bool,
     /// Native Windows caption background and foreground.
     pub caption_colors: Option<(Color, Color)>,
+    /// Title passed to the window manager.
     pub title: String,
     /// Native window icon. The Windows host also uses it in the taskbar.
     /// Platforms with application-wide icons use their bundle or launcher.
     pub icon: Option<crate::WindowIcon>,
+    /// Requested initial content size in logical pixels.
     pub size: Size<Logical>,
+    /// Smallest requested content size in logical pixels, or `None` for the platform default.
     pub min_size: Option<Size<Logical>>,
+    /// Device selection, presentation and rendering preferences for this window.
     pub renderer: RendererOptions,
 }
 impl WindowOptions {
@@ -92,11 +107,13 @@ impl WindowOptions {
         self.with_native_theme(style == PlatformStyle::Native)
     }
 
+    /// Enable or disable system theme integration without changing window decorations.
     pub fn with_native_theme(mut self, enabled: bool) -> Self {
         self.native_theme = enabled;
         self
     }
 
+    /// Create a decorated 960 × 680 window configuration using the application's theme.
     pub fn new(title: impl Into<String>) -> Self {
         Self {
             native_theme: false,
@@ -116,6 +133,9 @@ pub fn run(title: impl Into<String>, view: impl FnMut(&mut Ui<'_>)) -> Result {
     run_with(WindowOptions::new(title), Context::new(), view)
 }
 
+/// Run one window with an existing widget context and update it on demand.
+/// The view can borrow local state until the event loop returns. See [run_windows]
+/// for multiple windows.
 pub fn run_with(options: WindowOptions, context: Context, view: impl FnMut(&mut Ui<'_>)) -> Result {
     run_windows([DesktopWindow::new(options, context, view)])
 }
@@ -151,6 +171,7 @@ pub struct DesktopWindow<'a> {
 type WindowView<'a> = dyn FnMut(&mut Ui<'_>, &mut FrameRenderer) -> Result + 'a;
 
 impl<'a> DesktopWindow<'a> {
+    /// Pair a context and a view with the options for a future [run_windows] call.
     pub fn new(
         options: WindowOptions,
         context: Context,

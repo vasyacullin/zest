@@ -20,4 +20,5 @@ pub mod android;
 #[cfg(target_os = "ios")]
 pub mod ios;
 
+/// Result of a host operation, including window, renderer and native service errors.
 pub type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
