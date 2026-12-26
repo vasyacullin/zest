@@ -1,10 +1,17 @@
-# Zest widget guide
+# Zest widgets, input and wgpu integration
 
-Enable the `desktop` feature for everything in this guide. `widgets` is
-sufficient for the CPU-only examples. Add `gpu` to `widgets` to embed in
-an existing renderer without linking the desktop runner.
+[Zest](../README.md) · [Documentation](index.md) · **English** · [Русский](ru/widgets.md) · [简体中文](zh-CN/widgets.md) · [Español](es/widgets.md) · [日本語](ja/widgets.md) · [Português (Brasil)](pt-BR/widgets.md)
+
+**On this page** · [The frame contract](#the-frame-contract) · [Identity and input](#identity-and-input) · [Layout and custom widgets](#layout-and-custom-widgets) · [Editors, images and background work](#editors-images-and-background-work) · [Lists and headless testing](#lists-and-headless-testing) · [Embed in a wgpu application](#embed-in-a-wgpu-application) · [Grid and styled controls](#grid-and-styled-controls) · [Panels, images and effects](#panels-images-and-effects) · [Window chrome and desktop services](#window-chrome-and-desktop-services)
+
+Enable `desktop` for a native window. Use `widgets` for CPU-only frames or
+`widgets,gpu` to embed in an existing renderer. Add optional features such as
+`images` and `shell` for the corresponding examples. See the
+[Cargo feature table](reference.md#choose-a-feature-set).
 
 ## The frame contract
+
+[Multiple windows](#multiple-windows)
 
 The application owns the data. Each window has a persistent `Context` for
 input, identities, layout, text caches and animations. A `Ui` exists for one
@@ -56,6 +63,8 @@ Use `run_windows` once on the main thread. Each `DesktopWindow` has its own
 context, GPU device and repaint schedule. Share application data explicitly.
 For example, a button in one window can wake an otherwise idle second window.
 
+> **Copying Rust examples.** Lines starting with `# ` (a hash and a space) support rustdoc tests. For use in an existing function, copy the visible logic and keep your own error handling. Leave Rust attributes such as `#[derive(...)]` intact.
+
 ```no_run
 use std::cell::Cell;
 use zest::prelude::*;
@@ -92,6 +101,8 @@ application code, including validation failures without a device loss,
 propagate to the caller.
 
 ## Identity and input
+
+[Menus and shortcuts](#menus-and-shortcuts) · [Nested menus](#nested-menus) · [Pointer and touch](#pointer-and-touch) · [System bars and on-screen keyboards](#system-bars-and-on-screen-keyboards) · [File drops](#file-drops)
 
 Static controls use the caller's source location and surrounding identity path.
 Use `add_keyed` or `push_id` with stable business identifiers in loops and in
@@ -280,9 +291,11 @@ The first contact owns the gesture. A tap activates on release. Passing six
 logical pixels disarms a tap even at a scroll limit. A horizontal slider drag
 edits its value. A vertical drag over the slider scrolls its ancestors.
 Interactive canvases, tabs and scrollbar thumbs receive drags directly.
+
 Panning keeps the original scrollport even as rows unmount. Remaining motion
 passes to parents up to the modal boundary. Additional contacts are ignored
 except on a `CanvasView`, where a second finger can pinch and pan.
+
 Send `Event::Focus(false)` on focus loss or `Event::Cancel` on suspension.
 Blur cancels gestures and IME composition and blocks keyboard input.
 Send `Event::Focus(true)` when the window becomes active again. Zest restores
@@ -324,6 +337,8 @@ Check type and size before opening a dropped file. These window-level events
 can arrive while the source application still has keyboard focus.
 
 ## Layout and custom widgets
+
+[Color and custom sliders](#color-and-custom-sliders) · [Editing gradients](#editing-gradients) · [Layer effects](#layer-effects) · [Navigating a document](#navigating-a-document) · [Animation](#animation)
 
 When a composite control cannot represent an input, call
 `ui.report_invalid_widget(&response.id, "row height")` and return from
@@ -493,9 +508,8 @@ color field. `p.gradient(...)` interpolates two stops in linear light.
 
 ### Editing gradients
 
-In a local checkout, `ui.gradient_panel` applies a [multi-stop
-gradient](paths.md#multi-stop-gradients) to a panel. It replaces the background
-and follows the existing corner radius, border, shadow and transform. Use
+`ui.gradient_panel` applies a [multi-stop gradient](paths.md#multi-stop-gradients) to a panel.
+It replaces the background and follows the existing corner radius, border, shadow and transform. Use
 `p.fill_gradient(bounds, radius, &fill)` on a canvas.
 
 ```rust
@@ -534,8 +548,8 @@ End move it to the edges. Enter inserts in the widest gap. Delete removes a
 stop when more than two remain. The slider's semantic range is 0 to 100.
 
 `Response::changed()` reports edits to the ramp, including changes in stop
-order. Read `selected()` to track selection separately. The [Gallery
-example](../demos/gallery/src/gradients.rs) adds touch buttons for cycling,
+order. Read `selected()` to track selection separately.
+The [Gallery example](../demos/gallery/src/gradients.rs) adds touch buttons for cycling,
 inserting and removing stops, and exports a Rust expression for the fill.
 
 ### Layer effects
@@ -653,6 +667,8 @@ honor `Frame::repaint_after` until the transition settles. The
 
 ## Editors, images and background work
 
+[Images](#images) · [Background work](#background-work)
+
 `TextBuffer` retains the selection, undo history and IME preedit. A
 `TextEdit` borrows it for the declaration. `.multiline(height)` enables
 wrapping and internal scroll. `.byte_limit(n)` limits the size after
@@ -705,10 +721,13 @@ Create `ImageData` once and keep it with the application. Clones share the same
 bytes and upload identity. A custom canvas can call `ui.image_id(&pixels)`
 during declaration and pass the result to `zest::paint::Image::new` inside
 its paint callback. CPU frames retain their assets independently of a GPU.
+
 The default `ImageFilter::Nearest` preserves the original texels. Choose
 `ImageFilter::Linear` on an asset to smooth a scaled image. The renderer
 multiplies RGB by alpha in linear light before filtering, so transparent
-neighbors cannot tint the visible edge. The CPU asset stays in straight-alpha
+neighbors cannot tint the visible edge.
+
+The CPU asset stays in straight-alpha
 sRGB. A changed filter creates a new upload identity, so retain the returned
 value between frames. See [images.rs](../demos/gallery/src/images.rs).
 
@@ -754,6 +773,8 @@ producer. Cancellation is cooperative. Dropping an unfinished producer wakes
 the consumer with `LoadState::Cancelled`.
 
 ## Lists and headless testing
+
+[Select a group of rows](#select-a-group-of-rows) · [Drive an app without a window](#drive-an-app-without-a-window)
 
 `ListLayout::fixed` uses constant storage for row geometry. Change its count
 with `resize_fixed`. It retains overscan and removes pins for deleted rows.
@@ -907,6 +928,8 @@ and taps also check rounded corners at the actual point of contact.
 See the [journal scenarios](../demos/adaptive/src/tests.rs).
 
 ## Embed in a wgpu application
+
+[Glyph masks](#glyph-masks) · [Text atlas](#text-atlas) · [Memory pressure](#memory-pressure)
 
 Use the re-exported `zest::gpu::wgpu` types. Create one `FrameRenderer` per
 device integration and one `Context` per view. For standalone captures build

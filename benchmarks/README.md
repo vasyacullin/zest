@@ -1,4 +1,8 @@
-# CPU frame comparison
+# CPU frame comparison for Zest, GPUI, gpui-fast and dear-imgui-rs
+
+[Zest](../README.md) · [Documentation](../docs/index.md) · **English** · [Русский](../docs/ru/benchmarks.md) · [简体中文](../docs/zh-CN/benchmarks.md) · [Español](../docs/es/benchmarks.md) · [日本語](../docs/ja/benchmarks.md) · [Português (Brasil)](../docs/pt-BR/benchmarks.md)
+
+**On this page** · [Reproduce the published table](#reproduce-the-published-table) · [Run it](#run-it) · [What the cases do](#what-the-cases-do) · [Timing and interpretation](#timing-and-interpretation)
 
 The four release binaries consume the same [scene generator](src/lib.rs).
 The comparison has [its own Cargo workspace](Cargo.toml) and lockfile so

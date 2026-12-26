@@ -1,4 +1,6 @@
-# Inspecting a Zest window
+# Inspecting a Zest window and replaying input
+
+[Zest](../README.md) · [Documentation](index.md) · **English** · [Русский](ru/devtools.md) · [简体中文](zh-CN/devtools.md) · [Español](es/devtools.md) · [日本語](ja/devtools.md) · [Português (Brasil)](pt-BR/devtools.md)
 
 Press **F12** in an application that uses the native host. A custom host
 can forward `Event::Shortcut(Shortcut::function(12))` or set
@@ -32,6 +34,8 @@ or losing window focus stops it. **Discard** releases the saved trace.
 `Context::start_recording` starts an in-memory trace. Each completed frame
 stores the input snapshot and preceding events in order. Limit recording to
 the scenario you need. The trace may contain typed text and dropped paths.
+
+> **Copying Rust examples.** Lines starting with `# ` (a hash and a space) support rustdoc tests. For use in an existing function, copy the visible logic and keep your own error handling. Leave Rust attributes such as `#[derive(...)]` intact.
 
 ```rust
 use zest::prelude::*;

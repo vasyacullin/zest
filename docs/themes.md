@@ -1,4 +1,8 @@
-# Theme files
+# Zest themes, system appearance and live JSON editing
+
+[Zest](../README.md) · [Documentation](index.md) · **English** · [Русский](ru/themes.md) · [简体中文](zh-CN/themes.md) · [Español](es/themes.md) · [日本語](ja/themes.md) · [Português (Brasil)](pt-BR/themes.md)
+
+**On this page** · [Platform appearance](#platform-appearance) · [File format](#file-format) · [Live reload](#live-reload) · [Visual editing](#visual-editing)
 
 The optional `theme-files` feature provides JSON import and export on `Theme`.
 Add `desktop` for a native window. To try live editing, run the gallery with
@@ -24,6 +28,8 @@ require the local checkout. With `zest-ui` 0.3.0 from crates.io, use
 
 Platform styling is opt-in per window. The default leaves the context's theme
 and fonts unchanged. With the desktop feature, start a window like this.
+
+> **Copying Rust examples.** Lines starting with `# ` (a hash and a space) support rustdoc tests. For use in an existing function, copy the visible logic and keep your own error handling. Leave Rust attributes such as `#[derive(...)]` intact.
 
 ```no_run
 # #[cfg(feature = "desktop")] {

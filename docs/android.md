@@ -1,5 +1,9 @@
 # Running Zest on Android
 
+[Zest](../README.md) · [Documentation](index.md) · **English** · [Русский](ru/android.md) · [简体中文](zh-CN/android.md) · [Español](es/android.md) · [日本語](ja/android.md) · [Português (Brasil)](pt-BR/android.md)
+
+**On this page** · [Build the sample](#build-the-sample) · [Reuse the host](#reuse-the-host) · [Repeat the emulator checks](#repeat-the-emulator-checks)
+
 The [Android entry point](../demos/android/src/lib.rs) runs the same
 [Journal](../demos/adaptive/src/app.rs) as the desktop demo. The app keeps
 notes in memory. It needs no network or storage permissions.
@@ -93,8 +97,8 @@ cargo install cargo-apk --version 0.10.0 --locked
 cargo apk build -p zest-android --lib
 ```
 
-The debug APK is `target/debug/apk/zest-journal.apk`, relative to the Cargo
-target directory. It contains `arm64-v8a` and `x86_64` libraries and the
+With the default Cargo directory, the debug APK is
+`target/debug/apk/zest-journal.apk` relative to the workspace root. It contains `arm64-v8a` and `x86_64` libraries and the
 [font notices](../assets/fonts/licenses) in its `assets` folder. To build
 only the emulator library append `--target x86_64-linux-android`. The
 [manifest settings](../demos/android/Cargo.toml) select a minimum API level
@@ -118,7 +122,7 @@ Use a separate app identity and your own signing setup for distribution.
 
 In an Android `cdylib` depend on `zest` with feature `android`. Use the
 sample's `android_main` as the entry point. It receives
-[winit's AndroidApp](https://docs.rs/winit/0.30.13/winit/platform/android/index.html)
+[winit's AndroidApp](https://docs.rs/winit/0.30.13/winit/platform/android/)
 and retains a global activity reference for Java services. The unsafe pointer
 borrow stays inside the application entry point. The libraries use safe Rust.
 Avoid bringing in a second version of
@@ -129,6 +133,7 @@ Pass the app, activity, `WindowOptions`, `Context` and view closure to
 surface and GPU resources on suspension, then creates them again on resume.
 Suspension also [releases cached text pixels](widgets.md#memory-pressure).
 The same cleanup runs on winit memory warnings where available.
+
 [Android API 34 and later](https://developer.android.com/reference/android/content/ComponentCallbacks#onLowMemory%28%29)
 no longer deliver `onLowMemory` to NativeActivity. The host does not rely
 on that callback to free background surfaces and caches.
@@ -166,12 +171,16 @@ adb -s emulator-5554 shell /data/local/tmp/zest-adaptive
 For a Rust-only cross-check run
 `cargo check -p zest-android --target aarch64-linux-android --locked`.
 To exercise the rendered UI on Windows, use a dedicated, unlocked Android 15
-x86_64 emulator with gesture navigation and the default light keyboard. The
+x86_64 emulator with gesture navigation and the default light keyboard.
+
+The
 [PowerShell test](../demos/android/emulator-smoke.ps1) restarts the stock NativeActivity demo,
 types in a draft, sends the activity to the background and resumes editing.
 It checks the save state, cancel prompt, rotation and Back behavior, and
 verifies that resume keeps the same process. It checks the serial and AVD name before
-sending input. Sample setup for a disposable AVD named `zest_test` follows.
+sending input.
+
+Sample setup for a disposable AVD named `zest_test` follows.
 These display and keyboard settings persist on that AVD.
 
 ```powershell
