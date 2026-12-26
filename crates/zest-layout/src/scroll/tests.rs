@@ -82,6 +82,39 @@ fn zero() -> Point<Logical> {
 }
 
 #[test]
+fn overflow_uses_the_union_of_descendants_and_trailing_margins() {
+    let mut f = fixture();
+    f.scene
+        .update_children(&f.root, |ui| {
+            ui.container("inner", |ui| {
+                ui.button("leaf", "Leaf");
+            });
+        })
+        .unwrap();
+    let mut tree = LayoutTree::default();
+    for (clip, expected) in [
+        (false, Point::new(130., 110.)),
+        (true, Point::new(87., 69.)),
+    ] {
+        tree.sync(&f.scene, |id| {
+            let mut s = f.style(id, Point::new(999., 999.), clip, zero());
+            if id == &f.inner {
+                s.margin = Edges {
+                    right: 17.,
+                    bottom: 9.,
+                    ..Default::default()
+                };
+            }
+            s
+        })
+        .unwrap();
+        let frame = tree.compute(Size::new(100., 80.)).unwrap().snapshot;
+        assert_eq!(frame.scroll(&f.root).unwrap().offset, expected);
+        assert_eq!(frame.scroll(&f.root).unwrap().max_offset, expected);
+    }
+}
+
+#[test]
 fn positive_overflow_includes_unclipped_descendants_and_trailing_padding() {
     let f = fixture();
     let mut tree = LayoutTree::default();

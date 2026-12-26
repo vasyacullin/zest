@@ -24,6 +24,73 @@ fn center(ctx: &Context, name: &str) -> Point<Logical> {
 fn show(ctx: &mut Context, ui: impl FnOnce(&mut Ui<'_>)) -> Frame {
     ctx.frame(FrameInput::new(460.0, 340.0), ui).unwrap()
 }
+
+#[test]
+fn panel_weights_limits_and_outer_spacing_apply_to_real_regions() -> Result<(), UiError> {
+    let mut ctx = Context::new();
+    ctx.root = Panel::row().fill().align(Align::Start).gap(8.);
+    let mut ids = Vec::new();
+    let frame = ctx.frame(FrameInput::new(328., 120.), |ui| {
+        let panel = Panel::column().width(0.).margin_xy(5., 6.);
+        for (name, pane) in [
+            (
+                "Left",
+                panel.grow().min_width(80.).height(20.).min_height(48.),
+            ),
+            ("Right", panel.grow_by(2.).height(100.).max_height(80.)),
+        ] {
+            let (region, _) = ui.region(
+                name,
+                pane,
+                Role::Button,
+                SemanticProperties::default().named(name),
+                |_, _| {},
+            );
+            ids.push(region.id);
+        }
+    })?;
+    assert_eq!(
+        frame.layout.bounds(&ids[0]),
+        Some(Rect::from_xywh(5., 6., 100., 48.))
+    );
+    assert_eq!(
+        frame.layout.bounds(&ids[1]),
+        Some(Rect::from_xywh(123., 6., 200., 80.))
+    );
+    assert!(ctx.press_target(Point::new(4., 10.)).is_none());
+    assert!(ctx.press_target(Point::new(110., 10.)).is_none());
+    assert_eq!(
+        ctx.press_target(Point::new(123., 6.))
+            .as_ref()
+            .map(|t| t.id()),
+        Some(&ids[1])
+    );
+    Ok(())
+}
+
+#[test]
+fn grid_cells_respect_asymmetric_margins_and_recompute_on_resize() -> Result<(), UiError> {
+    let mut ctx = Context::new();
+    ctx.root = Panel::grid(&[Track::Fr(1.), Track::Fr(1.)], &[Track::Fr(1.)]).fill();
+    for (width, expected) in [(600., 180.), (300., 126.), (600., 180.)] {
+        let frame = ctx.frame(FrameInput::new(width, 200.), |ui| {
+            let pane = Panel::column().cell(2, 1).max_width(180.).margins(Edges {
+                left: 8.,
+                right: 16.,
+                top: 10.,
+                bottom: 12.,
+            });
+            ui.panel(pane, |_| {});
+        })?;
+        let bounds = frame.layout.boxes()[1].bounds;
+        assert_eq!(
+            bounds,
+            Rect::from_xywh(width / 2. + 8., 10., expected, 178.)
+        );
+    }
+    Ok(())
+}
+
 #[derive(Default)]
 struct Form {
     clicks: Vec<ActivationSource>,

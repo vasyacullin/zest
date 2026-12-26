@@ -6,6 +6,7 @@
 
 | Команда | Что попробовать |
 | --- | --- |
+| `cargo run --example dashboard --features desktop,extras --locked` | Откройте [панель задержек API](../examples/dashboard.rs), поменяйте интервал и сузьте окно, чтобы увидеть перестроение сетки. |
 | `cargo run -p zest-gallery --locked` | Откройте **Colors**, измените цвет заката и нажмите **Source**, чтобы посмотреть код этой страницы. |
 | `cargo run -p zest-gallery --locked -- --page menus` | Откройте [многоуровневое меню](menus.png) и измените рисунок через верхнюю строку или боковой список. |
 | `cargo run -p zest-gallery --locked -- --page gradients` | Настройте [градиент](gradients.png) и нажмите **Copy Rust**, чтобы скопировать код заливки. |

@@ -1,7 +1,7 @@
 use super::*;
 
 /// Logical content offsets for one clipping node. Ranges include positive
-/// descendant overflow and trailing padding. Clipping descendants bound their
+/// descendant overflow, trailing margins and padding. Clipping descendants bound their
 /// own overflow; their internal scrolling never expands an ancestor's range.
 ///
 /// ```
@@ -58,14 +58,18 @@ impl LayoutTree {
                     .tree
                     .layout(child_entry.node)
                     .expect("owned computed child");
-                let child_extent = if child_entry.style.clip_children {
-                    Size::new(
-                        f64::from(child_layout.size.width),
-                        f64::from(child_layout.size.height),
-                    )
-                } else {
-                    extents[child]
-                };
+                // Margins extend the child's border box. An overflowing
+                // descendant can already occupy this space.
+                let margin = child_entry.style.margin;
+                let mut child_extent = Size::<Logical>::new(
+                    f64::from(child_layout.size.width) + f64::from(margin.right),
+                    f64::from(child_layout.size.height) + f64::from(margin.bottom),
+                );
+                if !child_entry.style.clip_children {
+                    let overflow = extents[child];
+                    child_extent.width = child_extent.width.max(overflow.width);
+                    child_extent.height = child_extent.height.max(overflow.height);
+                }
                 extent.width = extent.width.max(
                     f64::from(child_layout.location.x)
                         + child_extent.width

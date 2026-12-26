@@ -62,6 +62,115 @@ fn equal_length_scenes_and_failed_structure_sync_cannot_alias_cached_order() {
 }
 
 #[test]
+fn margins_and_maxima_redistribute_flex_space_and_do_not_expand_hits() {
+    let (scene, root, a, b) = scene();
+    let mut tree = LayoutTree::default();
+    let style = |id: &WidgetId| {
+        if id == &root {
+            Style {
+                axis: Axis::Row,
+                gap: 5.,
+                ..fixed(300., 100.)
+            }
+        } else if id == &a {
+            Style {
+                grow: 1.,
+                max_width: Length::Percent(0.25),
+                max_height: Length::Px(44.),
+                margin: Edges::xy(10., 8.),
+                ..fixed(0., 80.)
+            }
+        } else {
+            Style {
+                grow: 1.,
+                ..fixed(0., 50.)
+            }
+        }
+    };
+    let viewport = Size::new(300., 100.);
+    tree.sync(&scene, style).unwrap();
+    let first = tree.compute(viewport).unwrap().snapshot;
+    assert_eq!(first.bounds(&a), Some(Rect::from_xywh(10., 8., 75., 44.)));
+    assert_eq!(first.bounds(&b), Some(Rect::from_xywh(100., 0., 200., 50.)));
+    for x in [9.99, 85., 92.] {
+        assert_eq!(first.hit_test(Point::new(x, 10.), |id| id != &root), None);
+    }
+    assert_eq!(first.hit_test(Point::new(10., 8.), |_| true), Some(&a));
+    tree.sync(&scene, |id| {
+        let mut s = style(id);
+        if id == &a {
+            s.min_size = Size::new(90., 60.);
+        }
+        s
+    })
+    .unwrap();
+    let changed = tree.compute(viewport).unwrap();
+    assert!(changed.stats.performed);
+    assert_eq!(
+        changed.snapshot.bounds(&a),
+        Some(Rect::from_xywh(10., 8., 90., 60.))
+    );
+    assert_eq!(
+        changed.snapshot.bounds(&b),
+        Some(Rect::from_xywh(115., 0., 185., 50.))
+    );
+}
+
+#[test]
+fn invalid_limits_and_margins_do_not_replace_cached_geometry() {
+    let (scene, _, a, _) = scene();
+    let mut tree = LayoutTree::default();
+    tree.sync(&scene, |_| Style::default()).unwrap();
+    let zero = Size::new(0., 0.);
+    let snapshot = tree.compute(zero).unwrap().snapshot;
+    for (field, invalid) in [
+        (
+            "max_width",
+            Style {
+                max_width: Length::Px(-1.),
+                ..Default::default()
+            },
+        ),
+        (
+            "max_height",
+            Style {
+                max_height: Length::Percent(f32::INFINITY),
+                ..Default::default()
+            },
+        ),
+        (
+            "margin.top",
+            Style {
+                margin: Edges::xy(0., f32::NAN),
+                ..Default::default()
+            },
+        ),
+        (
+            "margin.left",
+            Style {
+                margin: Edges::all(-1.),
+                ..Default::default()
+            },
+        ),
+    ] {
+        let result = tree.sync(&scene, |id| if id == &a { invalid } else { fixed(1., 1.) });
+        assert_eq!(
+            result,
+            Err(LayoutError::InvalidStyle {
+                widget: a.clone(),
+                field
+            })
+        );
+        assert!(
+            tree.compute(zero)
+                .unwrap()
+                .snapshot
+                .same_snapshot(&snapshot)
+        );
+    }
+}
+
+#[test]
 fn shrink_minimums_justify_and_padding_follow_flex_constraints() {
     let (scene, root, a, b) = scene();
     let mut tree = LayoutTree::default();

@@ -967,6 +967,39 @@ ctx.frame(FrameInput::new(680., 400.), |ui| {
 `transition` accepts milliseconds and honors a theme with motion disabled.
 [Component defaults](themes.md) also apply to the standard button helpers.
 
+### Size limits and margins
+
+Panel dimensions include padding. A margin sits outside the panel, so clicks
+in that space miss the control. Adjacent margins add to the parent's gap.
+Use `margin` for all sides, `margin_xy` for symmetric spacing or `margins`
+with individual `Edges`. Trailing margins contribute to the scroll range.
+All values must be finite and nonnegative.
+
+```rust
+use zest::prelude::*;
+
+let mut ctx = Context::new();
+ctx.frame(FrameInput::new(880., 480.), |ui| {
+    ui.panel(Panel::row().align(Align::Start).gap(12.), |ui| {
+        let pane = Panel::column().width(0.).padding(12.).margin_xy(4., 8.);
+        ui.panel(pane.grow().min_width(160.).max_width(240.), |ui| {
+            ui.heading("Sources");
+        });
+        ui.panel(pane.grow_by(2.).min_height(80.).max_height(300.).scroll(), |ui| {
+            ui.label("Readings");
+        });
+    });
+})?;
+# Ok::<(), UiError>(())
+```
+
+`grow_by` shares spare space by weight. The minimum size wins if a maximum
+on that axis is smaller. At the lower level, `Style::max_width` and
+`Style::max_height` also accept `Length::Percent` and default to `Length::Auto`.
+Use `..Style::default()` in struct literals to inherit new optional settings.
+The [dashboard example](../examples/dashboard.rs) combines a capped flex
+column with a grid that changes track count as the window narrows.
+
 ## Panels, images and effects
 
 Use `Panel::gradient(top, bottom)` for a vertical fill. A glass panel samples

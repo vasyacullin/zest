@@ -218,16 +218,19 @@ impl Panel {
         self.style.transform = self.style.transform.then(Affine::scale(factor, factor));
         self
     }
+    /// A grid with explicit column and row tracks. Empty slices use implicit tracks.
     pub fn grid(columns: &'static [Track], rows: &'static [Track]) -> Self {
         let mut panel = Self::column();
         panel.style.grid = Some(Grid { columns, rows });
         panel
     }
+    /// Set the starting grid lines. Lines start at one and zero selects automatic placement.
     pub fn cell(mut self, column: i16, row: i16) -> Self {
         self.style.cell.column = column;
         self.style.cell.row = row;
         self
     }
+    /// Span a number of tracks in the parent grid.
     pub fn span(mut self, columns: u16, rows: u16) -> Self {
         self.style.cell.columns = columns;
         self.style.cell.rows = rows;
@@ -250,63 +253,111 @@ impl Panel {
         self.style.height = fit(self.style.height, content.size.height);
         self.absolute(content.origin.x + offset.x, content.origin.y + offset.y)
     }
+    /// Stack children vertically and stretch them across the available width.
     pub fn column() -> Self {
         Self::default()
     }
+    /// Lay out children horizontally, centered along the vertical axis.
     pub fn row() -> Self {
         let mut p = Self::column();
         p.style.axis = Axis::Row;
         p.align(Align::Center)
     }
+    /// Preferred width in logical pixels, including padding and excluding margins.
     pub fn width(mut self, width: f32) -> Self {
         self.style.width = Length::Px(width);
         self
     }
+    /// Preferred height in logical pixels, including padding and excluding margins.
     pub fn height(mut self, height: f32) -> Self {
         self.style.height = Length::Px(height);
         self
     }
+    /// Minimum width in logical pixels, including padding. Takes priority over [Self::max_width].
+    pub fn min_width(mut self, width: f32) -> Self {
+        self.style.min_size.width = f64::from(width);
+        self
+    }
+    /// Minimum height in logical pixels, including padding. Takes priority over [Self::max_height].
+    pub fn min_height(mut self, height: f32) -> Self {
+        self.style.min_size.height = f64::from(height);
+        self
+    }
+    /// Limit the panel's width in logical pixels, even when growing or stretched.
+    pub fn max_width(mut self, width: f32) -> Self {
+        self.style.max_width = Length::Px(width);
+        self
+    }
+    /// Limit the panel's height in logical pixels. Combine with [Self::scroll]
+    /// to keep overflowing content reachable.
+    pub fn max_height(mut self, height: f32) -> Self {
+        self.style.max_height = Length::Px(height);
+        self
+    }
+    /// Request the full width and height of the parent, subject to size limits.
     pub fn fill(mut self) -> Self {
         self.style.height = Length::Percent(1.0);
         self.style.width = Length::Percent(1.0);
         self
     }
-    pub fn grow(mut self) -> Self {
-        self.style.grow = 1.0;
+    /// Share spare space with other growing flex children and allow shrinking.
+    pub fn grow(self) -> Self {
+        self.grow_by(1.)
+    }
+    /// Set the nonnegative flex grow factor and allow shrinking. A factor of
+    /// two receives twice the spare space of a sibling with a factor of one.
+    pub fn grow_by(mut self, factor: f32) -> Self {
+        self.style.grow = factor;
         self.style.shrink = 1.0;
         self
     }
+    /// Space between adjacent children or grid tracks in logical pixels.
     pub fn gap(mut self, gap: f32) -> Self {
         self.style.gap = gap;
         self
     }
+    /// Uniform space inside the panel on all sides.
     pub fn padding(self, all: f32) -> Self {
         self.edges(Edges::all(all))
     }
+    /// Symmetric inner spacing on each axis.
     pub fn padding_xy(self, horizontal: f32, vertical: f32) -> Self {
-        self.edges(Edges {
-            left: horizontal,
-            right: horizontal,
-            top: vertical,
-            bottom: vertical,
-        })
+        self.edges(Edges::xy(horizontal, vertical))
     }
+    /// Set the inner padding on each side independently.
     pub fn edges(mut self, edges: Edges) -> Self {
         self.style.padding = edges;
         self
     }
+    /// Uniform outer spacing. Margins are outside the painted and interactive bounds.
+    pub fn margin(self, all: f32) -> Self {
+        self.margins(Edges::all(all))
+    }
+    /// Symmetric outer spacing on each axis in logical pixels.
+    pub fn margin_xy(self, horizontal: f32, vertical: f32) -> Self {
+        self.margins(Edges::xy(horizontal, vertical))
+    }
+    /// Set nonnegative outer spacing independently on each side.
+    pub fn margins(mut self, margins: Edges) -> Self {
+        self.style.margin = margins;
+        self
+    }
+    /// Align children along the cross axis.
     pub fn align(mut self, align: Align) -> Self {
         self.style.align = align;
         self
     }
+    /// Distribute spare space along the main axis.
     pub fn justify(mut self, justify: Justify) -> Self {
         self.style.justify = justify;
         self
     }
+    /// Wrap flex children onto additional lines when space runs out.
     pub fn wrap(mut self) -> Self {
         self.style.wrap = true;
         self
     }
+    /// Clip descendants and allow scrolling through overflow on both axes.
     pub fn scroll(mut self) -> Self {
         self.style.clip_children = true;
         self

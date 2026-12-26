@@ -20,6 +20,7 @@ Use **Rust 1.95+** from the repository root.
 
 | Command | Try it |
 | --- | --- |
+| `cargo run --example dashboard --features desktop,extras --locked` | Resize the [latency dashboard](examples/dashboard.rs), switch time ranges and inspect individual samples. |
 | `cargo run -p zest-gallery --locked` | Explore the controls, change the [sunset palette](docs/colors.png) and open **Source** to see the Rust code. |
 | `cargo run -p zest-gallery --locked -- --page menus` | Try a [horizontal menu bar and vertical menus](docs/demos.md#nested-menus) with nested commands, keyboard navigation and touch. |
 | `cargo run -p zest-gallery --locked -- --page gradients` | [Edit a gradient](docs/demos.md#gradient-editor), preview linear, radial and conic fills and copy the Rust code. |

@@ -88,3 +88,8 @@ accessibility = ["desktop", "zest-platform/accessibility"]
 
 [lints]
 workspace = true
+
+[[example]]
+name = "dashboard"
+required-features = ["desktop", "extras"]
+test = true
