@@ -11,7 +11,11 @@ static ALLOCATOR: &StatsAlloc<System> = &INSTRUMENTED_SYSTEM;
 #[derive(Clone, Copy, Debug)]
 enum Case {
     Labels,
+    BorrowedLabels,
+    DistinctLabels,
     Buttons,
+    BorrowedButtons,
+    ClippedBorrowedButtons,
     Panels,
     AutoPanels,
     ClippedButtons,
@@ -155,7 +159,7 @@ fn commands(samples: usize) -> Result<(), zest_paint::PaintError> {
 fn frames(case: Case, keys: &[String], samples: usize) -> Result<(), UiError> {
     let mut ctx = Context::new();
     ctx.root = Panel::column().fill().gap(0.);
-    let input = if matches!(case, Case::ClippedButtons) {
+    let input = if matches!(case, Case::ClippedButtons | Case::ClippedBorrowedButtons) {
         ctx.root = ctx.root.scroll();
         FrameInput::new(430., 530.)
     } else {
@@ -174,6 +178,15 @@ fn frames(case: Case, keys: &[String], samples: usize) -> Result<(), UiError> {
                     }
                     Case::Buttons | Case::ClippedButtons => {
                         ui.add_keyed_ref(key, Button::new("Show details"));
+                    }
+                    Case::BorrowedLabels => {
+                        ui.add_keyed_ref(key, Label::borrowed("Filtered records"));
+                    }
+                    Case::DistinctLabels => {
+                        ui.add_keyed_ref(key, Label::borrowed(key));
+                    }
+                    Case::BorrowedButtons | Case::ClippedBorrowedButtons => {
+                        ui.add_keyed_ref(key, Button::borrowed("Show details"));
                     }
                     Case::Panels | Case::AutoPanels => {
                         let panel = Panel::row()
@@ -197,7 +210,10 @@ fn frames(case: Case, keys: &[String], samples: usize) -> Result<(), UiError> {
             assert_eq!(frame.stats.scene, UpdateStats::default());
             assert!(!frame.stats.layout.performed);
             assert_eq!((frame.stats.shaped, frame.stats.rasterized), (0, 0));
-            if matches!(case, Case::ClippedButtons) {
+            if matches!(case, Case::DistinctLabels) {
+                assert_eq!(frame.stats.textures, keys.len());
+            }
+            if matches!(case, Case::ClippedButtons | Case::ClippedBorrowedButtons) {
                 assert!((1..keys.len()).contains(&frame.stats.primitives));
             }
         }
@@ -206,6 +222,13 @@ fn frames(case: Case, keys: &[String], samples: usize) -> Result<(), UiError> {
         black_box(previous.replace(frame));
     }
     report(&format!("{case:?}"), total, samples);
+    if matches!(
+        case,
+        Case::BorrowedLabels | Case::BorrowedButtons | Case::ClippedBorrowedButtons
+    ) {
+        // One map for the owned frame's shared text texture.
+        assert!(total.allocations + total.reallocations <= samples);
+    }
     if matches!(case, Case::Panels)
         || (matches!(case, Case::AutoPanels) && file!().len() + 22 <= 128)
     {
@@ -225,7 +248,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     row_heights(samples)?;
     for case in [
         Case::Labels,
+        Case::BorrowedLabels,
+        Case::DistinctLabels,
         Case::Buttons,
+        Case::BorrowedButtons,
+        Case::ClippedBorrowedButtons,
         Case::Panels,
         Case::AutoPanels,
         Case::ClippedButtons,

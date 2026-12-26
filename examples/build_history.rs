@@ -72,17 +72,17 @@ impl History {
                     ui.caption("100,000 simulated builds");
                 });
                 ui.panel(Panel::row().gap(6.).wrap(), |ui| {
-                    if ui.button("Latest").clicked() {
+                    if ui.button_ref("Latest").clicked() {
                         self.rows.scroll_to(0);
                     }
                     if ui
-                        .enabled(self.expanded.is_some(), |ui| ui.button("Expanded"))
+                        .enabled(self.expanded.is_some(), |ui| ui.button_ref("Expanded"))
                         .clicked()
                         && let Some(row) = self.expanded
                     {
                         self.rows.scroll_to(row);
                     }
-                    if ui.button("Oldest").clicked() {
+                    if ui.button_ref("Oldest").clicked() {
                         self.rows.scroll_to(COUNT - 1);
                     }
                 });
@@ -171,7 +171,7 @@ fn build_row(ui: &mut Ui<'_>, number: usize, open: bool, compact: bool) -> Respo
                         .background(if open { colors.accent } else { colors.raised });
                     ui.panel(indicator, |ui| {
                         ui.add(
-                            Label::new(if open { "−" } else { "+" })
+                            Label::borrowed(if open { "−" } else { "+" })
                                 .font(Font::new(17., 600))
                                 .color(if open { colors.on_accent } else { colors.text }),
                         );
@@ -181,7 +181,7 @@ fn build_row(ui: &mut Ui<'_>, number: usize, open: bool, compact: bool) -> Respo
                         ui.panel(Panel::column().width(0.).grow(), |ui| {
                             ui.add(id.ellipsize());
                             ui.add(
-                                Label::new(workflow)
+                                Label::borrowed(workflow)
                                     .font(caption)
                                     .color(colors.muted)
                                     .ellipsize(),
@@ -191,7 +191,7 @@ fn build_row(ui: &mut Ui<'_>, number: usize, open: bool, compact: bool) -> Respo
                         ui.panel(Panel::column().width(94.), |ui| {
                             ui.add(id);
                         });
-                        ui.add(Label::new(workflow).grow().ellipsize());
+                        ui.add(Label::borrowed(workflow).grow().ellipsize());
                     }
                     let (status, ink, tint) = if failed {
                         ("Failed", colors.danger, Color::rgb(0xffe7ec))
@@ -206,7 +206,7 @@ fn build_row(ui: &mut Ui<'_>, number: usize, open: bool, compact: bool) -> Respo
                             .justify(Justify::Center)
                             .background(tint),
                         |ui| {
-                            ui.add(Label::new(status).font(Font::new(13., 650)).color(ink));
+                            ui.add(Label::borrowed(status).font(Font::new(13., 650)).color(ink));
                         },
                     );
                     if show_duration {

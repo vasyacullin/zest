@@ -4,7 +4,7 @@ use crate::{
     ui::Visual,
     *,
 };
-use std::ops::RangeInclusive;
+use std::{borrow::Cow, ops::RangeInclusive};
 use zest_core::semantics::{
     SemanticProperties, SemanticRange, SemanticRole as Role, SemanticValue as Value,
 };
@@ -26,12 +26,13 @@ fn control(height: f32, horizontal: f32) -> Style {
 /// A text label that wraps to the assigned width by default.
 #[derive(Clone, Debug)]
 #[must_use]
-pub struct Label {
-    text: String,
+pub struct Label<T = String> {
+    text: T,
     name: Option<String>,
     font: Option<Font>,
     color: Option<Color>,
     wrap: bool,
+    single_line: bool,
     ellipsis: bool,
     heading: bool,
     grow: bool,
@@ -40,12 +41,25 @@ pub struct Label {
 impl Label {
     /// Display a UTF-8 string using the theme's body font and text color.
     pub fn new(text: impl Into<String>) -> Self {
+        Self::with_text(text.into())
+    }
+
+    /// Borrow UTF-8 text until the label is added. The frame can outlive
+    /// the string. All styling, wrapping and fitting options remain available.
+    pub fn borrowed(text: &str) -> Label<&str> {
+        Label::with_text(text)
+    }
+}
+
+impl<T> Label<T> {
+    fn with_text(text: T) -> Self {
         Self {
-            text: text.into(),
+            text,
             name: None,
             font: None,
             color: None,
             wrap: true,
+            single_line: false,
             ellipsis: false,
             heading: false,
             grow: false,
@@ -76,7 +90,7 @@ impl Label {
     /// Replace hard line breaks with spaces and disable soft wrapping.
     /// CRLF becomes a single space. Use [Self::no_wrap] to retain breaks.
     pub fn single_line(mut self) -> Self {
-        self.text = lines::single_line(self.text);
+        self.single_line = true;
         self.no_wrap()
     }
     /// Fit a single line to the assigned width, replacing the hidden suffix
@@ -102,20 +116,23 @@ impl Label {
         self
     }
 }
-impl Widget for Label {
+impl<'a, T: Into<Cow<'a, str>>> Widget for Label<T> {
     fn ui(self, ui: &mut Ui<'_>) -> Response {
         let (role, font) = if self.heading {
             (Role::Heading, ui.theme.heading)
         } else {
             (Role::Label, ui.theme.body)
         };
-        let response = ui.interact(role, self.name.as_deref().unwrap_or(&self.text));
-        let string = if self.ellipsis {
-            lines::single_line(self.text)
-        } else {
-            self.text
-        };
-        let mut text = Run::new(string, self.font.unwrap_or(font));
+        let mut string = self.text.into();
+        if self.single_line {
+            string = lines::single_line(string);
+        }
+        // Ellipsis alone keeps the original hard breaks in the accessible name.
+        let response = ui.interact(role, self.name.as_deref().unwrap_or(&string));
+        if self.ellipsis && !self.single_line {
+            string = lines::single_line(string);
+        }
+        let mut text = ui.cache.run(string, self.font.unwrap_or(font));
         text.wrap = self.wrap;
         text.ellipsis = self.ellipsis;
         text.align = self.align;
@@ -134,13 +151,19 @@ impl Widget for Label {
     }
 }
 
+/// Appearance and interaction role for a [Button].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ButtonStyle {
+    /// Standard action.
     #[default]
     Secondary,
+    /// Emphasized action.
     Primary,
+    /// Low-emphasis action, useful in toolbars.
     Quiet,
+    /// Destructive action.
     Danger,
+    /// An item with a selection state, controlled by [Button::selected].
     Selectable,
 }
 
@@ -148,16 +171,17 @@ pub enum ButtonStyle {
 pub type Icon =
     fn(&mut zest_paint::Painter<'_>, Rect<Logical>, Color) -> Result<(), zest_paint::PaintError>;
 
+/// A clickable control with an optional icon, selected state and semantic name.
 #[derive(Clone, Debug)]
 #[must_use]
-pub struct Button {
+pub struct Button<T = String> {
     bg: Option<Color>,
     radius: Option<f32>,
     padding: Option<f32>,
     shadow: Option<zest_paint::Shadow>,
     transition: Option<u64>,
     icon: Option<Icon>,
-    text: String,
+    text: T,
     style: ButtonStyle,
     selected: bool,
     width: Option<f32>,
@@ -167,29 +191,22 @@ pub struct Button {
     semantics: SemanticProperties,
 }
 impl Button {
-    pub fn bg(mut self, color: Color) -> Self {
-        self.bg = Some(color);
-        self
-    }
-    pub fn rounded(mut self, radius: f32) -> Self {
-        self.radius = Some(radius);
-        self
-    }
-    pub fn padding(mut self, px: f32) -> Self {
-        self.padding = Some(px);
-        self
-    }
-    pub fn shadow(mut self, shadow: zest_paint::Shadow) -> Self {
-        self.shadow = Some(shadow);
-        self
-    }
-    pub fn transition(mut self, ms: u64) -> Self {
-        self.transition = Some(ms);
-        self
-    }
+    /// Create a secondary button that owns its caption.
     pub fn new(text: impl Into<String>) -> Self {
+        Self::with_text(text.into())
+    }
+
+    /// Borrow a caption until the button is added. Use this for repeated
+    /// controls backed by application strings or string literals.
+    pub fn borrowed(text: &str) -> Button<&str> {
+        Button::with_text(text)
+    }
+}
+
+impl<T> Button<T> {
+    fn with_text(text: T) -> Self {
         Self {
-            text: text.into(),
+            text,
             bg: None,
             radius: None,
             padding: None,
@@ -205,54 +222,93 @@ impl Button {
             semantics: SemanticProperties::default(),
         }
     }
+    /// Override the button background color.
+    pub fn bg(mut self, color: Color) -> Self {
+        self.bg = Some(color);
+        self
+    }
+    /// Override the corner radius in logical pixels.
+    pub fn rounded(mut self, radius: f32) -> Self {
+        self.radius = Some(radius);
+        self
+    }
+    /// Use the same logical padding on all four sides.
+    pub fn padding(mut self, px: f32) -> Self {
+        self.padding = Some(px);
+        self
+    }
+    /// Paint a shadow outside the button without changing its hit area.
+    pub fn shadow(mut self, shadow: zest_paint::Shadow) -> Self {
+        self.shadow = Some(shadow);
+        self
+    }
+    /// Set the state transition duration in milliseconds. A theme with
+    /// motion disabled keeps the transition disabled.
+    pub fn transition(mut self, ms: u64) -> Self {
+        self.transition = Some(ms);
+        self
+    }
+    /// Emphasize the main action using the primary style.
     pub fn primary(self) -> Self {
         self.style(ButtonStyle::Primary)
     }
+    /// Paint a leading icon and align the caption to the start. Use
+    /// [Self::named] to describe a button whose caption is empty.
     pub fn icon(mut self, icon: Icon) -> Self {
         self.icon = Some(icon);
         self.align = Align::Start;
         self
     }
+    /// Choose a button appearance from the current theme.
     pub fn style(mut self, style: ButtonStyle) -> Self {
         self.style = style;
         self
     }
+    /// Show this button as a selectable item and expose its selection
+    /// state to accessibility tools.
     pub fn selected(mut self, selected: bool) -> Self {
         self.selected = selected;
         self.style = ButtonStyle::Selectable;
         self.align = Align::Start;
         self
     }
+    /// Set horizontal alignment inside the button.
     pub fn align(mut self, align: Align) -> Self {
         self.align = align;
         self
     }
+    /// Request a width in logical pixels.
     pub fn width(mut self, width: f32) -> Self {
         self.width = Some(width);
         self
     }
+    /// Request a height in logical pixels.
     pub fn height(mut self, height: f32) -> Self {
         self.height = Some(height);
         self
     }
+    /// Use spare space in a flex container and allow the button to shrink.
     pub fn grow(mut self) -> Self {
         self.grow = true;
         self
     }
+    /// Override the accessible name without changing the visible caption.
     pub fn named(mut self, name: impl Into<String>) -> Self {
         self.semantics = self.semantics.named(name);
         self
     }
+    /// Assign a stable identifier for semantic queries in tests.
     pub fn test_id(mut self, id: impl Into<String>) -> Self {
         self.semantics = self.semantics.test_id(id);
         self
     }
+    /// Provide additional accessible help for this action.
     pub fn description(mut self, hint: impl Into<String>) -> Self {
         self.semantics = self.semantics.described(hint);
         self
     }
 }
-impl Widget for Button {
+impl<'a, T: Into<Cow<'a, str>>> Widget for Button<T> {
     fn ui(self, ui: &mut Ui<'_>) -> Response {
         let selectable = self.style == ButtonStyle::Selectable;
         let role = if selectable {
@@ -260,7 +316,8 @@ impl Widget for Button {
         } else {
             Role::Button
         };
-        let response = ui.interact(role, &self.text);
+        let caption = self.text.into();
+        let response = ui.interact(role, &caption);
         let mut properties = self.semantics;
         if selectable {
             properties = properties.value(Value::Selected(self.selected));
@@ -290,7 +347,7 @@ impl Widget for Button {
             style.grow = 1.0;
             style.shrink = 1.0;
         }
-        let icon_only = self.icon.is_some() && self.text.is_empty();
+        let icon_only = self.icon.is_some() && caption.is_empty();
         if icon_only {
             if self.width.is_none() && !self.grow {
                 style.width = style.height;
@@ -300,7 +357,7 @@ impl Widget for Button {
             style.padding.left = 42.0;
         }
         let font = Font::new(ui.theme.body.size, if selectable { 550 } else { 620 });
-        let mut text = Run::new(self.text, font);
+        let mut text = ui.cache.run(caption, font);
         text.align = self.align;
         ui.install(
             &response.id,
@@ -527,9 +584,17 @@ impl Widget for ProgressBar {
 }
 
 impl Ui<'_> {
+    /// Display text using the body font and wrap it to the available width.
     #[track_caller]
     pub fn label(&mut self, text: impl Into<String>) -> Response {
         self.add(Label::new(text))
+    }
+
+    /// Display a [borrowed label](Label::borrowed) with the same ID as
+    /// [Self::label] at the same source location.
+    #[track_caller]
+    pub fn label_ref(&mut self, text: &str) -> Response {
+        self.add(Label::borrowed(text))
     }
     #[track_caller]
     pub fn heading(&mut self, text: impl Into<String>) -> Response {
@@ -543,9 +608,17 @@ impl Ui<'_> {
                 .color(self.theme.colors.muted),
         )
     }
+    /// Add a secondary button with the supplied caption.
     #[track_caller]
     pub fn button(&mut self, text: impl Into<String>) -> Response {
         self.add(Button::new(text))
+    }
+
+    /// Add a [button with a borrowed caption](Button::borrowed). The text
+    /// can be modified again as soon as this method returns.
+    #[track_caller]
+    pub fn button_ref(&mut self, text: &str) -> Response {
+        self.add(Button::borrowed(text))
     }
     #[track_caller]
     pub fn primary_button(&mut self, text: impl Into<String>) -> Response {

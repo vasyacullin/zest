@@ -195,6 +195,13 @@ stack. Longer source locations use the full string on the heap and skip
 the automatic-key allocation assertion. Use `-- --smoke` to reduce the
 measured frames from 72 to four.
 
+The text cases compare owned and borrowed captions and include 256
+distinct borrowed strings. Borrowed captions share a reusable UTF-8
+buffer for measurement and positioning. Owned strings move into the frame.
+When `single_line()` or `ellipsize()` replaces a hard break, normalization
+creates a new string. The low-level scene stores accessible names
+separately. `Context::trim_memory` releases the shared text buffer.
+
 Natural text measurement, menu sizing and painting use the same shape
 cache. Lookup borrows the label and includes font size and weight. A scale
 change clears the cache. Wrapped and ellipsized paragraphs retain separate

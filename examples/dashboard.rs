@@ -165,7 +165,7 @@ impl Dashboard {
                 });
                 ui.panel(Panel::row().wrap().gap(6.), |ui| {
                     for (minutes, label) in [(1, "1 min"), (5, "5 min"), (15, "15 min")] {
-                        let select = Button::new(label).selected(self.data.minutes == minutes);
+                        let select = Button::borrowed(label).selected(self.data.minutes == minutes);
                         if ui.add_keyed(minutes, select).clicked() && self.data.minutes != minutes {
                             self.change_range(minutes);
                             ui.request_repaint();
@@ -195,7 +195,7 @@ impl Dashboard {
                 for (label, value) in labels.into_iter().zip(&self.data.readings) {
                     ui.panel_with_ref(label, surface(tile), |ui, _| {
                         ui.caption(label);
-                        ui.add(Label::new(value).heading().ellipsize());
+                        ui.add(Label::borrowed(value).heading().ellipsize());
                     });
                 }
             });
@@ -209,16 +209,16 @@ impl Dashboard {
                         .justify(Justify::SpaceBetween)
                 };
                 ui.panel(toolbar.gap(6.), |ui| {
-                    ui.label("Response time (ms)");
+                    ui.label_ref("Response time (ms)");
                     ui.panel(Panel::row().wrap().gap(6.), |ui| {
-                        if ui.add(Button::new("Show peak")).clicked() {
+                        if ui.button_ref("Show peak").clicked() {
                             self.data.chart.set_selection(Some(self.data.peak_index));
                             if self.show_rows {
                                 self.reveal_selection();
                             }
                         }
                         let switch = if self.show_rows { "Chart" } else { "Samples" };
-                        if ui.add_keyed_ref("view", Button::new(switch)).clicked() {
+                        if ui.add_keyed_ref("view", Button::borrowed(switch)).clicked() {
                             self.show_rows = !self.show_rows;
                             ui.request_repaint();
                             if self.show_rows {

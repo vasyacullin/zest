@@ -77,11 +77,11 @@ pub(crate) fn replacement(
     (Cow::Owned(out), mapped)
 }
 
-/// Keep the caller's allocation for the common case of an ordinary label.
-pub(crate) fn single_line(text: String) -> String {
+/// Keep both borrowed and owned labels unchanged when there are no breaks.
+pub(crate) fn single_line(text: Cow<'_, str>) -> Cow<'_, str> {
     match normalize(&text, false) {
         Cow::Borrowed(_) => text,
-        Cow::Owned(flattened) => flattened,
+        Cow::Owned(flattened) => Cow::Owned(flattened),
     }
 }
 
@@ -95,7 +95,11 @@ mod tests {
         let ptr = source.as_ptr();
         assert!(matches!(normalize(&source, false), Cow::Borrowed(_)));
         assert!(matches!(normalize("a\nb", true), Cow::Borrowed(_)));
-        let output = single_line(source);
+        assert!(matches!(
+            single_line(Cow::Borrowed(&source)),
+            Cow::Borrowed(_)
+        ));
+        let output = single_line(Cow::Owned(source));
         assert_eq!(output.as_ptr(), ptr);
     }
 

@@ -332,6 +332,26 @@ cross axis. A column stretches them. Use `.grow()` for leftover space,
 axes. Wheel movement left over at an inner edge reaches the parent. In a
 desktop window Shift+wheel moves horizontally.
 
+Use `ui.label_ref(title)` and `ui.button_ref(action)` for text that already
+lives in your model. For styling or a custom key use `Label::borrowed` or
+`Button::borrowed`. The source only has to live until the control is added.
+A label or button built with `new` still owns its text, which works well
+with `format!` and when returning widgets from helper functions.
+
+```rust
+use zest::prelude::*;
+
+let mut ctx = Context::new();
+let mut name = String::from("Quarterly report");
+ctx.frame(Size::new(320., 100.), |ui| {
+    ui.add_keyed_ref("title", Label::borrowed(&name).heading().ellipsize());
+    name.clear();
+    name.push_str("Download");
+    ui.add_keyed_ref("download", Button::borrowed(&name).primary());
+})?;
+# Ok::<(), UiError>(())
+```
+
 Use `Label::new(title).single_line()` to flatten hard line breaks to spaces,
 or `.no_wrap()` to keep explicit breaks and disable soft wrapping.
 Use `Label::new(title).ellipsize()` for a shrinking, single-line label.

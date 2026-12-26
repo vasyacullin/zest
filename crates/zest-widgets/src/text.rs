@@ -7,7 +7,7 @@ use crate::{
 };
 use hashbrown::{Equivalent, hash_map::EntryRef};
 use smallvec::SmallVec;
-use std::{collections::HashMap, hash::RandomState, sync::Arc};
+use std::{borrow::Cow, collections::HashMap, hash::RandomState, ops::Range, sync::Arc};
 use unicode_segmentation::UnicodeSegmentation;
 use zest_core::resource::ResourceArena;
 use zest_layout::{LayoutBox, TextContent};
@@ -17,8 +17,24 @@ use zest_text::raster::{
     TextMeasurement,
 };
 
+// Ranges always belong to the TextCache that built this frame. Only
+// owned paragraphs and tiles survive the end of text positioning.
+enum RunText {
+    Owned(String),
+    Packed(Range<usize>),
+}
+
+impl RunText {
+    fn resolve<'a>(&'a self, labels: &'a str) -> Result<&'a str, RasterError> {
+        match self {
+            Self::Owned(text) => Ok(text),
+            Self::Packed(range) => labels.get(range.clone()).ok_or(RasterError::InvalidOptions),
+        }
+    }
+}
+
 pub(crate) struct Run {
-    pub text: String,
+    text: RunText,
     pub font: Font,
     pub color: Option<Color>,
     pub align: Align,
@@ -28,6 +44,10 @@ pub(crate) struct Run {
 }
 impl Run {
     pub fn new(text: String, font: Font) -> Self {
+        Self::from_text(RunText::Owned(text), font)
+    }
+
+    fn from_text(text: RunText, font: Font) -> Self {
         Self {
             text,
             font,
@@ -88,10 +108,11 @@ impl Ui<'_> {
         text: impl Into<String>,
         font: Font,
     ) -> Result<CanvasText, RasterError> {
-        let run = Run::new(text.into(), font);
+        let text = text.into();
         let stats = &mut self.build.stats;
-        let natural = &self.cache.shape(&run.text, run.font, stats)?.natural;
+        let natural = &self.cache.shape(&text, font, stats)?.natural;
         let size = Size::new(f64::from(natural.width), f64::from(natural.height));
+        let run = Run::new(text, font);
         let rect = Rect::new(Point::new(0., 0.), size);
         let prepared = self.cache.prepare(&run, rect, rect, None, stats)?;
         for tile in &prepared.tiles {
@@ -242,7 +263,8 @@ fn ellipsize(
     rasterizer: &mut Rasterizer,
     families: &[String],
     scale: f32,
-    run: &Run,
+    text: &str,
+    font: Font,
     width: f32,
     stats: &mut FrameStats,
 ) -> Result<ParagraphLayout, RasterError> {
@@ -255,10 +277,10 @@ fn ellipsize(
                 text,
                 &families,
                 ShapeOptions {
-                    font_size: run.font.size,
+                    font_size: font.size,
                     scale,
                 },
-                run.font.weight,
+                font.weight,
             )?
             .reflow(MeasureWidth::MaxContent)
     };
@@ -268,8 +290,7 @@ fn ellipsize(
     }
     // Exponential search bounds work by the visible prefix even for very
     // long strings. Never split an extended grapheme or exceed the text cap.
-    let mut starts = run
-        .text
+    let mut starts = text
         .grapheme_indices(true)
         .map(|(i, _)| i)
         .take_while(|&i| i + MARK.len() <= zest_text::raster::MAX_TEXT_BYTES);
@@ -287,7 +308,7 @@ fn ellipsize(
         }
         let check = |i, value: &mut String| {
             value.clear();
-            value.push_str(run.text[..cuts[i]].trim_end());
+            value.push_str(text[..cuts[i]].trim_end());
             value.push_str(MARK);
         };
         check(high, &mut candidate);
@@ -373,6 +394,7 @@ impl Fonts {
 /// Fonts are immutable during a cache's lifetime. All shapes are tied to
 /// the current DPI. Only entries referenced in this frame survive the sweep.
 pub(crate) struct TextCache {
+    labels: String,
     fonts: Fonts,
     shapes: ShapeMap,
     ids: ResourceArena<ImageResource, ()>,
@@ -392,6 +414,7 @@ impl TextCache {
             return Err(RasterError::InvalidOptions);
         }
         Ok(Self {
+            labels: String::new(),
             fonts: Fonts {
                 rasterizer,
                 families,
@@ -411,6 +434,7 @@ impl TextCache {
     }
 
     pub fn trim_memory(&mut self) {
+        self.labels = String::new();
         self.fonts.rasterizer.trim_memory();
         for shape in self.shapes.values_mut() {
             for paragraph in shape.paragraphs.values_mut() {
@@ -422,6 +446,8 @@ impl TextCache {
     }
 
     pub fn begin(&mut self, scale: ScaleFactor) {
+        // A failed frame can skip finish().
+        self.labels.clear();
         if scale.get() as f32 != self.fonts.scale {
             self.shapes.clear();
             self.ids = ResourceArena::default();
@@ -458,11 +484,26 @@ impl TextCache {
         ))
     }
 
+    // Take ownership of formatted strings, packing borrowed labels into a
+    // single reusable UTF-8 buffer. Ranges stay valid if that buffer grows.
+    pub(crate) fn run(&mut self, text: Cow<'_, str>, font: Font) -> Run {
+        let text = match text {
+            Cow::Owned(text) => RunText::Owned(text),
+            Cow::Borrowed(text) => {
+                let start = self.labels.len();
+                self.labels.push_str(text);
+                RunText::Packed(start..self.labels.len())
+            }
+        };
+        Run::from_text(text, font)
+    }
+
     pub fn measure(&mut self, node: &mut Node, stats: &mut FrameStats) -> Result<(), RasterError> {
         let Some(run) = &mut node.text else {
             return Ok(());
         };
-        let shape = self.shape(&run.text, run.font, stats)?;
+        let text = run.text.resolve(&self.labels)?;
+        let shape = self.fonts.shape(&mut self.shapes, text, run.font, stats)?;
         if matches!(node.visual, Visual::Editor(_)) {
             // Text entry boxes retain their width while the user types.
             return Ok(());
@@ -513,9 +554,8 @@ impl TextCache {
         editor: Option<(&crate::editor::EditorVisual, bool)>,
         stats: &mut FrameStats,
     ) -> Result<Positioned, RasterError> {
-        let shape = self
-            .fonts
-            .shape(&mut self.shapes, &run.text, run.font, stats)?;
+        let text = run.text.resolve(&self.labels)?;
+        let shape = self.fonts.shape(&mut self.shapes, text, run.font, stats)?;
         let width = rect.size.width as f32;
         let flow = if width >= shape.natural.width {
             Flow::Natural
@@ -537,7 +577,8 @@ impl TextCache {
                         &mut self.fonts.rasterizer,
                         &self.fonts.families,
                         self.fonts.scale,
-                        run,
+                        text,
+                        run.font,
                         width,
                         stats,
                     )?,
@@ -612,6 +653,7 @@ impl TextCache {
     }
 
     pub fn finish(&mut self) {
+        self.labels.clear();
         self.shapes.retain(|_, shape| {
             shape.paragraphs.retain(|_, entry| {
                 entry.tiles.retain(|_, cached| {
