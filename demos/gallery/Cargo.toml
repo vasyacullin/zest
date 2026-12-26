@@ -19,6 +19,10 @@ name = "dock_windows"
 test = true
 
 [[example]]
+name = "settings"
+test = true
+
+[[example]]
 name = "studio"
 test = true
 required-features = ["studio"]

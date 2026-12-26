@@ -18,6 +18,10 @@ leaves the original file untouched.
 
 ## Platform appearance
 
+The snippets using `PlatformStyle`, `apply_native_theme` and macOS controls
+require the local checkout. With `zest-ui` 0.3.0 from crates.io, use
+`WindowOptions::new("Notes").with_native_theme(true)` for system styling.
+
 Platform styling is opt-in per window. The default leaves the context's theme
 and fonts unchanged. With the desktop feature, start a window like this.
 
@@ -25,7 +29,7 @@ and fonts unchanged. With the desktop feature, start a window like this.
 # #[cfg(feature = "desktop")] {
 use zest::prelude::*;
 
-let options = WindowOptions::new("Notes").with_native_theme(true);
+let options = WindowOptions::new("Notes").with_platform_style(PlatformStyle::Native);
 run_with(options, Context::new(), |ui| {
     ui.heading("Notes");
     ui.primary_button("Create");
@@ -34,7 +38,9 @@ run_with(options, Context::new(), |ui| {
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
-The host reads the system appearance when opening the window and updates the
+The existing `.with_native_theme(true)` enables the same setting.
+`PlatformStyle::Classic` leaves your context intact. The host reads the
+system appearance when opening the window and updates the
 theme on supported appearance changes. Zest draws its own controls using
 the resulting colors, fonts, spacing and corner radii. Windows uses
 UISettings and looks for Segoe UI. macOS uses AppKit colors and font size.
@@ -43,8 +49,10 @@ Android uses the system font scale and, on API 31 or later, system palette
 resources. UIKit supplies appearance information on iOS. The host keeps
 bundled fallback fonts if a system font is unavailable.
 
-For a one-time palette without changing the font collection, call
-`zest::desktop::native_theme(dark)`. Explicit styles on a button take
+For a one-time theme without changing the font collection, call
+`zest::desktop::native_theme(dark)`. Use
+`zest::desktop::apply_native_theme(&mut ctx, dark)` to also try loading the
+system font for an embedded or offscreen view. Explicit styles on a button take
 precedence over its component defaults. To try the editor and compare
 the two startup modes, run [Studio](demos.md#studio).
 
@@ -55,6 +63,41 @@ palette and system bar icons when Android switches modes.
   <img src="android-native-light.png" width="32%" alt="Journal in the Android light theme">
   <img src="android-native-dark.png" width="32%" alt="Same journal after Android switched to dark mode">
 </p>
+
+### macOS controls
+
+On macOS the [settings example](demos.md#macos-settings) uses the system
+window frame and reads AppKit colors, font metrics, Increase Contrast and
+Reduce Motion. The host checks for changes when the window regains focus.
+Zest renders the controls and handles their input, focus and
+accessibility tree. This works without a SwiftUI view hierarchy.
+
+Use `Theme::macos(false)` for a portable light preview or `Theme::macos(true)`
+for dark. The controls include compact buttons, trailing switches, checkboxes,
+radio buttons, sliders, combo boxes and text fields. To try a different
+accent, call `theme.with_accent(Color::rgb(0x0069da))`. This updates the
+selection, focus and foreground colors together.
+
+```rust
+use zest::prelude::*;
+
+let mut ctx = Context::new();
+ctx.theme = Theme::macos(false);
+let mut query = TextBuffer::new("");
+let mut size = 1;
+let mut icons = true;
+ctx.frame(FrameInput::new(420., 220.), |ui| {
+    ui.add(TextEdit::search(&mut query).named("Search").placeholder("Search"));
+    ui.segmented("Size", &mut size, &["Small", "Medium", "Large"]);
+    ui.switch(&mut icons, "Show icons");
+})?;
+# Ok::<(), zest::widgets::UiError>(())
+```
+
+`TextEdit::search` uses the regular editor and reports `submitted()` on Enter.
+`ui.segmented` reports `changed()` when the bound index changes.
+With a segment focused, use Left, Right, Home or End to move the selection.
+Both widgets also work with classic themes.
 
 ## File format
 
@@ -103,7 +146,9 @@ The color tokens are `background`, `surface`, `raised`, `text`, `muted`,
 The optional `components` object accepts `button_background`,
 `button_text`, `label_text` and `heading_text` as hex colors, plus
 `button_radius` and `button_padding` from 0 to 512 logical pixels and
-`editor_height` from 1 to 512 logical pixels.
+`editor_height` from 1 to 512 logical pixels. Set `control_style` to
+`"macos"` for macOS control geometry and painting with your own palette,
+or `"classic"` for the default. Legacy files use `"classic"`.
 Omit a field to use the normal component style. The Rust equivalents live
 on `Theme::components`.
 

@@ -28,6 +28,7 @@ mod list;
 mod motion;
 mod paint;
 mod popup;
+mod segmented;
 mod shortcut;
 pub mod testing;
 mod text;
@@ -51,7 +52,7 @@ pub use motion::Transition;
 pub use popup::{ComboBox, MenuItem};
 pub use shortcut::Shortcut;
 pub use text::CanvasText;
-pub use theme::{Color, Components, Font, Palette, Theme};
+pub use theme::{Color, Components, ControlStyle, Font, Palette, Theme};
 #[cfg(feature = "theme-files")]
 pub use theme_file::{ThemeError, ThemeWatcher};
 pub use ui::{CanvasInfo, Panel, Response, Ui, Widget, WindowCommands};
@@ -67,9 +68,9 @@ pub use zest_layout::{
 pub mod prelude {
     pub use crate::{
         Affine, Align, Axis, Button, ButtonStyle, Canvas, CanvasInfo, CanvasProjection, CanvasText,
-        CanvasTransform, CanvasView, Color, ColorPicker, Context, Edges, Event, Font, Frame,
-        FrameInput, GradientEditor, Image, ImageData, ImageFilter, ImageFit, Justify, Key, Label,
-        Length, ListLayout, Logical, Modifiers, Panel, Point, ProgressBar, Rect, Response,
+        CanvasTransform, CanvasView, Color, ColorPicker, Context, ControlStyle, Edges, Event, Font,
+        Frame, FrameInput, GradientEditor, Image, ImageData, ImageFilter, ImageFit, Justify, Key,
+        Label, Length, ListLayout, Logical, Modifiers, Panel, Point, ProgressBar, Rect, Response,
         ScaleFactor, Size, Slider, SliderInfo, Style, TextEdit, Theme, TouchPhase, Transition, Ui,
         UiError, Widget, WidgetId,
     };

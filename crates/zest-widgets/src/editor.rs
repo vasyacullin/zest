@@ -19,6 +19,7 @@ use zest_text::{
 pub struct TextEdit<'a> {
     buffer: &'a mut TextBuffer,
     placeholder: String,
+    search: bool,
     name: String,
     height: Option<f32>,
     width: Option<f32>,
@@ -33,12 +34,21 @@ impl<'a> TextEdit<'a> {
         Self {
             buffer,
             placeholder: String::new(),
+            search: false,
             name: String::new(),
             height: None,
             width: None,
             grow: false,
             test_id: None,
             byte_limit: MAX_TEXT_BYTES,
+        }
+    }
+    /// Single-line search field with a leading magnifier. Keeps normal editor
+    /// selection, IME, undo and accessibility behavior.
+    pub fn search(buffer: &'a mut TextBuffer) -> Self {
+        Self {
+            search: true,
+            ..Self::new(buffer)
         }
     }
     /// Set the accessible name, independent of the current value.
@@ -95,6 +105,7 @@ type Drag = (LayoutSelection, SelectionGranularity);
 pub(crate) struct EditorVisual {
     pub syntax: Option<crate::code::Syntax>,
     pub multiline: bool,
+    pub search: bool,
     pub placeholder: bool,
     selection: Option<Selection>,
     visual: Option<LayoutSelection>,
@@ -409,6 +420,7 @@ impl Widget for TextEdit<'_> {
         let mut visual = EditorVisual {
             syntax: None,
             multiline: self.height.is_some(),
+            search: self.search && self.height.is_none(),
             placeholder: false,
             selection: None,
             preedit: None,
@@ -473,6 +485,9 @@ impl Widget for TextEdit<'_> {
         if visual.placeholder {
             run.color = Some(ui.theme.colors.muted);
         }
+        let mac = ui.theme.is_macos() && !visual.multiline;
+        let side = if mac { 8. } else { 12. };
+        let vertical = if mac { 3. } else { 6. };
         let style = Style {
             width: self.width.map_or(Length::Auto, Length::Px),
             height: Length::Px(
@@ -482,10 +497,10 @@ impl Widget for TextEdit<'_> {
             ),
             intrinsic_size: Size::new(180.0, 0.0),
             padding: Edges {
-                left: 12.0,
-                right: 12.0,
-                top: 6.0,
-                bottom: 6.0,
+                left: if visual.search { 26. } else { side },
+                right: side,
+                top: vertical,
+                bottom: vertical,
             },
             shrink: if self.grow { 1.0 } else { 0.0 },
             grow: if self.grow { 1.0 } else { 0.0 },

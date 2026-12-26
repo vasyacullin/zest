@@ -1,3 +1,5 @@
+mod macos;
+
 use crate::{
     input::{Input, scrollbar},
     motion::Motion,
@@ -182,6 +184,7 @@ fn control(
             }
         }
         Visual::Label => {}
+        Visual::ComboBox(open) if theme.is_macos() => macos::combo(p, info, *open)?,
         Visual::ComboBox(open) => {
             let border = if *open {
                 c.accent
@@ -210,39 +213,45 @@ fn control(
         }
         Visual::Separator(color) => fill(p, b, *color, 0.0)?,
         Visual::Button(kind, selected, icon, _) => {
-            let (fill, edge, foreground) = match kind {
-                ButtonStyle::Primary => (c.accent, Color::TRANSPARENT, c.on_accent),
-                ButtonStyle::Secondary => (c.surface, c.border, c.text),
-                ButtonStyle::Danger => (c.danger, Color::TRANSPARENT, c.surface),
-                ButtonStyle::Quiet => (Color::TRANSPARENT, Color::TRANSPARENT, c.text),
-                ButtonStyle::Selectable if *selected => (c.selection, Color::TRANSPARENT, c.accent),
-                ButtonStyle::Selectable => (Color::TRANSPARENT, Color::TRANSPARENT, c.muted),
-            };
-            let fill = theme.components.button_background.unwrap_or(fill);
-            let foreground = theme.components.button_text.unwrap_or(foreground);
-            let (bg, border) = if enabled {
-                ink = foreground;
-                let bg = if fill == Color::TRANSPARENT {
-                    c.accent.alpha((255.0 * intensity) as u8)
-                } else {
-                    fill.mix(foreground, intensity)
-                };
-                (bg, edge)
+            if theme.is_macos() {
+                ink = macos::button(p, info, *kind, *selected, t)?;
             } else {
-                (c.raised, c.border)
-            };
-            rect(
-                p,
-                b,
-                bg,
-                theme.radius,
-                if border == Color::TRANSPARENT {
-                    0.0
+                let (fill, edge, foreground) = match kind {
+                    ButtonStyle::Primary => (c.accent, Color::TRANSPARENT, c.on_accent),
+                    ButtonStyle::Secondary => (c.surface, c.border, c.text),
+                    ButtonStyle::Danger => (c.danger, Color::TRANSPARENT, c.surface),
+                    ButtonStyle::Quiet => (Color::TRANSPARENT, Color::TRANSPARENT, c.text),
+                    ButtonStyle::Selectable if *selected => {
+                        (c.selection, Color::TRANSPARENT, c.accent)
+                    }
+                    ButtonStyle::Selectable => (Color::TRANSPARENT, Color::TRANSPARENT, c.muted),
+                };
+                let fill = theme.components.button_background.unwrap_or(fill);
+                let foreground = theme.components.button_text.unwrap_or(foreground);
+                let (bg, border) = if enabled {
+                    ink = foreground;
+                    let bg = if fill == Color::TRANSPARENT {
+                        c.accent.alpha((255.0 * intensity) as u8)
+                    } else {
+                        fill.mix(foreground, intensity)
+                    };
+                    (bg, edge)
                 } else {
-                    1.0
-                },
-                border,
-            )?;
+                    (c.raised, c.border)
+                };
+                rect(
+                    p,
+                    b,
+                    bg,
+                    theme.radius,
+                    if border == Color::TRANSPARENT {
+                        0.0
+                    } else {
+                        1.0
+                    },
+                    border,
+                )?;
+            }
             if let Some(icon) = icon {
                 icon(
                     p,
@@ -250,6 +259,8 @@ fn control(
                         b.origin.x
                             + if node.text.is_none() {
                                 (b.size.width - 18.) * 0.5
+                            } else if theme.is_macos() {
+                                9.
                             } else {
                                 13.
                             },
@@ -260,6 +271,24 @@ fn control(
                     ink,
                 )?;
             }
+        }
+        Visual::Segment(selected) => {
+            let radius = (theme.radius - 1.).max(0.);
+            if *selected {
+                let bg = if theme.is_macos() {
+                    macos::face(theme).mix(c.text, intensity)
+                } else if active || !enabled {
+                    c.raised
+                } else {
+                    c.surface
+                };
+                rect(p, b, bg, radius, 0.7, c.border)?;
+            } else {
+                fill(p, b, c.text.alpha((intensity * 255.) as u8), radius)?;
+            }
+        }
+        Visual::Toggle(_) if theme.is_macos() && id.role() != Role::Disclosure => {
+            macos::toggle(p, info, id.role(), t)?;
         }
         Visual::Toggle(_) => {
             if state.hovered() || active {
@@ -299,6 +328,8 @@ fn control(
             };
             if let Some(draw) = paint {
                 draw(p, slider)?;
+            } else if theme.is_macos() {
+                macos::slider(p, slider, t)?;
             } else {
                 let mut track = slider.track(5.);
                 fill(p, track, c.border, 2.5)?;
@@ -311,20 +342,42 @@ fn control(
                 p.circle(center, 3.0, c.on_accent.linear())?;
             }
         }
-        Visual::Editor(_) => {
-            let (line, width) = if state.focused() {
-                (c.focus, 2.0)
+        Visual::Editor(editor) => {
+            if theme.is_macos() {
+                macos::editor(p, info, editor.search, t)?;
             } else {
-                (c.control.mix(c.accent, t), 1.0)
-            };
-            rect(
-                p,
-                b,
-                if enabled { c.surface } else { c.raised },
-                theme.radius,
-                width,
-                line,
-            )?;
+                let (line, width) = if state.focused() {
+                    (c.focus, 2.0)
+                } else {
+                    (c.control.mix(c.accent, t), 1.0)
+                };
+                rect(
+                    p,
+                    b,
+                    if enabled { c.surface } else { c.raised },
+                    theme.radius,
+                    width,
+                    line,
+                )?;
+            }
+            if editor.search {
+                let x = b.origin.x + 12.;
+                let y = b.origin.y + b.size.height * 0.5 - 1.;
+                rect(
+                    p,
+                    Bounds::from_xywh(x - 5., y - 5., 10., 10.),
+                    Color::TRANSPARENT,
+                    5.,
+                    1.5,
+                    c.muted,
+                )?;
+                p.line(Line::new(
+                    Point::new(x + 3.3, y + 3.3),
+                    Point::new(x + 6.8, y + 6.8),
+                    1.6,
+                    c.muted.linear(),
+                ))?;
+            }
         }
         Visual::Image(picture) => picture.paint(p, b)?,
         Visual::Canvas(draw) => draw(p, info)?,
@@ -591,6 +644,21 @@ impl PaintTree<'_, '_> {
                 ..
             } => Some((*radius, *s)),
             Visual::Button(_, _, _, Some(s)) => Some((node.theme.radius, *s)),
+            Visual::Segment(true) if node.theme.is_macos() => Some((
+                (node.theme.radius - 1.).max(0.),
+                zest_paint::Shadow::new(1.5, [0., 0., 0., 0.16]).offset(0., 1.),
+            )),
+            Visual::Button(
+                ButtonStyle::Secondary | ButtonStyle::Primary | ButtonStyle::Danger,
+                _,
+                _,
+                None,
+            ) if node.theme.is_macos() && node.theme.components.button_background.is_none() => {
+                Some((
+                    node.theme.radius,
+                    zest_paint::Shadow::new(2., [0., 0., 0., 0.13]).offset(0., 1.),
+                ))
+            }
             _ => None,
         };
         if let Some((radius, shadow)) = shadow
@@ -648,6 +716,9 @@ impl PaintTree<'_, '_> {
             }
             if self.paint.input.keyboard_focus && state.focused() && id.role() != Role::TextField {
                 let c = node.theme.colors;
+                if node.theme.is_macos() {
+                    return macos::focus(p, layout.bounds, node.theme.radius, c.focus);
+                }
                 rect(
                     p,
                     inset(layout.bounds, 1.0),

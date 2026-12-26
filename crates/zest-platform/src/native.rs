@@ -16,11 +16,14 @@ pub(crate) fn resolve(appearance: Option<Appearance>) -> Theme {
 /// Use `WindowOptions::with_native_theme(true)` to also load the system UI font
 /// at startup and follow changes reported by the window system.
 pub fn native_theme(dark: bool) -> Theme {
+    platform_theme(dark)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn platform_theme(dark: bool) -> Theme {
     let mut t = if dark { Theme::dark() } else { Theme::light() };
     let (radius, height, size, accent) = if cfg!(target_os = "windows") {
         (4., 32., 14., 0x0067c0)
-    } else if cfg!(target_os = "macos") {
-        (6., 28., 13., 0x007aff)
     } else if cfg!(target_os = "ios") {
         (10., 44., 17., 0x007aff)
     } else if cfg!(target_os = "android") {
@@ -69,34 +72,6 @@ pub fn native_theme(dark: bool) -> Theme {
             }
         }
     }
-    #[cfg(target_os = "macos")]
-    {
-        use objc2_app_kit::{NSColor, NSColorSpace, NSFont};
-        t.body.size = NSFont::systemFontSize() as f32;
-        let get = |color: &NSColor, fallback: Color| {
-            color
-                .colorUsingColorSpace(&NSColorSpace::sRGBColorSpace())
-                .map(|v| {
-                    Color(
-                        [
-                            v.redComponent(),
-                            v.greenComponent(),
-                            v.blueComponent(),
-                            v.alphaComponent(),
-                        ]
-                        .map(|n| (n.clamp(0., 1.) * 255.).round() as u8),
-                    )
-                })
-                .unwrap_or(fallback)
-        };
-        c.accent = get(&NSColor::controlAccentColor(), c.accent);
-        let bg = get(&NSColor::windowBackgroundColor(), c.background);
-        if (bg.0[0] < 128) == dark {
-            c.background = bg;
-            c.text = get(&NSColor::labelColor(), c.text);
-            c.surface = get(&NSColor::textBackgroundColor(), c.surface);
-        }
-    }
     #[cfg(target_os = "linux")]
     linux::customize(&mut t);
     #[cfg(target_os = "ios")]
@@ -120,6 +95,7 @@ pub fn native_theme(dark: bool) -> Theme {
     t
 }
 
+#[cfg(not(target_os = "macos"))]
 pub(crate) fn finish(t: &mut Theme) {
     t.heading = Font::new(t.body.size * 1.55, 650);
     t.caption = Font::new((t.body.size * 0.87).max(11.), 400);
@@ -130,15 +106,74 @@ pub(crate) fn finish(t: &mut Theme) {
     c.muted = c.text.mix(c.surface, 0.32);
     c.border = c.surface.mix(c.text, 0.2);
     c.control = c.surface.mix(c.text, 0.56);
-    c.selection = c.surface.mix(c.accent, 0.18);
-    c.focus = c.accent;
-    let [r, g, b, _] = c.accent.linear();
-    c.on_accent = if 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.179 {
-        Color::BLACK
-    } else {
-        Color::WHITE
-    };
+    let accent = c.accent;
+    *t = t.with_accent(accent);
 }
+
+#[cfg(target_os = "macos")]
+fn platform_theme(dark: bool) -> Theme {
+    use objc2_app_kit::{NSColor, NSColorSpace, NSFont, NSWorkspace};
+    let mut t = Theme::macos(dark);
+    let workspace = NSWorkspace::sharedWorkspace();
+    if workspace.accessibilityDisplayShouldReduceMotion() {
+        t.transition = std::time::Duration::ZERO;
+    }
+    t.body.size = NSFont::systemFontSize() as f32;
+    t.heading.size = t.body.size * 1.55;
+    t.caption.size = (t.body.size * 0.88).max(11.);
+    t.control_height = t.control_height.max(t.body.size * 1.55 + 6.);
+    let c = &mut t.colors;
+    let get = |color: &NSColor, fallback: Color| {
+        color
+            .colorUsingColorSpace(&NSColorSpace::sRGBColorSpace())
+            .map(|v| {
+                Color(
+                    [
+                        v.redComponent(),
+                        v.greenComponent(),
+                        v.blueComponent(),
+                        v.alphaComponent(),
+                    ]
+                    .map(|n| (n.clamp(0., 1.) * 255.).round() as u8),
+                )
+            })
+            .unwrap_or(fallback)
+    };
+    c.accent = get(&NSColor::controlAccentColor(), c.accent);
+    let bg = get(&NSColor::windowBackgroundColor(), c.background);
+    if (bg.0[0] < 128) == dark {
+        c.text = get(&NSColor::labelColor(), c.text);
+        if dark {
+            // Dark text fields sit below the page. Grouped content belongs
+            // on a lighter surface, with a third level for raised controls.
+            c.background = get(&NSColor::underPageBackgroundColor(), c.background);
+            c.surface = bg;
+            c.raised = get(
+                &NSColor::unemphasizedSelectedContentBackgroundColor(),
+                c.raised,
+            );
+        } else {
+            c.background = bg;
+            c.surface = get(&NSColor::textBackgroundColor(), c.surface);
+        }
+        c.border = get(&NSColor::separatorColor(), c.border);
+        c.muted = get(&NSColor::secondaryLabelColor(), c.muted);
+    }
+    if workspace.accessibilityDisplayShouldIncreaseContrast() {
+        c.border = c.text.mix(c.surface, 0.36);
+        c.control = c.border;
+        c.muted = c.text;
+    }
+    let accent = c.accent;
+    t.with_accent(accent)
+}
+
+/// Apply the native appearance and load the UI font once for an embedded or
+/// offscreen context. Desktop windows can follow the system via `PlatformStyle::Native`.
+pub fn apply_native_theme(ctx: &mut Context, dark: bool) {
+    apply(ctx, native_theme(dark), true);
+}
+
 pub(crate) fn apply(ctx: &mut Context, theme: Theme, fonts: bool) {
     let previous = ctx.theme;
     ctx.theme = theme;

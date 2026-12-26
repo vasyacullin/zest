@@ -3,7 +3,7 @@
 pub mod accessibility;
 mod app;
 mod native;
-pub use native::native_theme;
+pub use native::{apply_native_theme, native_theme};
 #[cfg(any(target_os = "ios", test))]
 mod insets;
 mod keyboard;
@@ -11,7 +11,7 @@ mod keyboard;
 mod mobile;
 #[cfg(all(feature = "shell", not(any(target_os = "android", target_os = "ios"))))]
 pub mod shell;
-pub use app::{DesktopWindow, WindowOptions, run, run_windows, run_with};
+pub use app::{DesktopWindow, PlatformStyle, WindowOptions, run, run_windows, run_with};
 pub use winit::window::Icon as WindowIcon;
 pub use zest_gpu::FrameRenderer;
 

@@ -1,6 +1,30 @@
 # Zest demos
 
-[Studio](#studio) · [Two-window docking](#two-window-docking) · [Component gallery](#component-gallery) · [Material Lab](#material-lab) · [Field journal](#adaptive-field-journal) · [Back to Zest](../README.md)
+[macOS settings](#macos-settings) · [Studio](#studio) · [Two-window docking](#two-window-docking) · [Component gallery](#component-gallery) · [Material Lab](#material-lab) · [Field journal](#adaptive-field-journal) · [Back to Zest](../README.md)
+
+## macOS settings
+
+```sh
+cargo run -p zest-gallery --example settings --locked
+```
+
+<p align="center">
+  <a href="settings-light.png"><img src="settings-light.png" width="49%" alt="Light Zest settings with a sidebar, appearance previews and switches"></a>
+  <a href="settings-dark.png"><img src="settings-dark.png" width="49%" alt="Dark Zest settings with the same controls"></a>
+</p>
+
+The [settings example](../demos/gallery/examples/settings.rs) opens a
+Russian-language preferences window. Try **⌘F**, type `шрифт` and press
+Enter to open the text settings. Use Up and Down in the sidebar or press
+**⌘1** through **⌘5** to jump between sections. Use Ctrl for these
+shortcuts on Windows and Linux. **Предпросмотр**
+opens a preview. Changes stay in this window until you close it.
+
+On macOS, **Авто** follows the system appearance. On other desktops the
+example starts with the [portable macOS theme](themes.md#macos-controls).
+Pass `-- --dark` or `-- --light` to choose the initial mode.
+Use `-- --page 3 --preview` to open the text settings with the preview
+dialog. For a Retina capture, append `-- --scale 2 --capture settings.png`.
 
 ## Studio
 
@@ -14,6 +38,8 @@ cargo run -p zest-gallery --example studio --features studio --locked
 </p>
 
 [Studio](../demos/gallery/examples/studio.rs) follows the system appearance.
+On macOS it keeps the system title bar and window buttons. Classic mode
+uses the custom title bar on every desktop.
 Append `-- --classic` to use the Zest default, `-- --source` to open the code
 editor or `-- --theme` to start in the theme editor. Edit a run size in
 **Editions** to update the bar chart. Move columns with the arrow beside
