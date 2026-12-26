@@ -43,6 +43,137 @@ fn chart_frame(ctx: &mut Context, leading: usize, content: (f32, f32)) -> Frame 
     .unwrap()
 }
 
+fn nested(ctx: &mut Context) -> Frame {
+    let port = Panel::column().width(240.).height(140.).scroll();
+    ctx.frame(FrameInput::new(300., 200.), |ui| {
+        ui.panel_with("outer", port, |ui, _| {
+            ui.panel_with("inner", port, |ui, _| {
+                ui.canvas(
+                    "chart",
+                    Style {
+                        width: Length::Px(240.),
+                        height: Length::Px(500.),
+                        shrink: 0.,
+                        ..Style::default()
+                    },
+                    true,
+                    |_, _| Ok(()),
+                );
+            });
+            ui.panel(Panel::column().height(280.), |_| {});
+        });
+    })
+    .unwrap()
+}
+
+#[test]
+fn the_outer_scrollbar_is_painted_above_the_nested_thumb_and_canvas() {
+    for touch in [false, true] {
+        let mut ctx = support::context();
+        ctx.root = Panel::column().fill();
+        let f = nested(&mut ctx);
+        let outer = &f.layout.boxes()[1];
+        let inner = &f.layout.boxes()[2];
+        assert_eq!(outer.bounds, inner.bounds);
+        assert!(outer.scroll.max_offset.y > 0. && inner.scroll.max_offset.y > 0.);
+        let start = Point::new(234., 14.);
+        let end = Point::new(234., 70.);
+        assert!(ctx.press_target(start).is_none());
+        let motion = |phase, position| Event::Touch {
+            id: 1,
+            phase,
+            position,
+        };
+        if touch {
+            assert!(ctx.handle_event(motion(TouchPhase::Start, start)));
+            assert!(ctx.handle_event(motion(TouchPhase::Move, end)));
+            assert!(ctx.handle_event(motion(TouchPhase::End, end)));
+        } else {
+            assert!(ctx.handle_event(Event::press(start)));
+            assert!(ctx.handle_event(Event::Move(end)));
+            assert!(ctx.handle_event(Event::Release(end)));
+        }
+        let after = nested(&mut ctx);
+        assert!(after.layout.scroll(&outer.id).unwrap().offset.y > 0.);
+        assert_eq!(after.layout.scroll(&inner.id).unwrap().offset.y, 0.);
+    }
+}
+
+#[test]
+fn wheel_starts_at_the_exposed_scrollbar_or_the_innermost_content() {
+    for over_track in [true, false] {
+        let mut ctx = support::context();
+        ctx.root = Panel::column().fill();
+        nested(&mut ctx);
+        assert!(ctx.handle_event(Event::Scroll {
+            position: Point::new(if over_track { 234. } else { 130. }, 14.),
+            delta: Point::new(0., 25.),
+        }));
+        let f = nested(&mut ctx);
+        let outer = f.layout.boxes()[1].scroll.offset.y;
+        let inner = f.layout.boxes()[2].scroll.offset.y;
+        assert_eq!(
+            (outer, inner),
+            if over_track { (25., 0.) } else { (0., 25.) }
+        );
+    }
+}
+
+#[test]
+fn a_later_enabled_control_can_cover_a_scrollbar() {
+    for above in [true, false] {
+        for enabled in [true, false] {
+            let mut ctx = support::context();
+            ctx.root = Panel::column().fill();
+            let mut overlay = None;
+            let f = ctx
+                .frame(FrameInput::new(300., 200.), |ui| {
+                    for last in [false, true] {
+                        if last == above {
+                            ui.enabled(enabled, |ui| {
+                                let response = ui.canvas(
+                                    "overlay",
+                                    Style {
+                                        absolute: Some(Point::new(220., 0.)),
+                                        width: Length::Px(36.),
+                                        height: Length::Px(64.),
+                                        ..Style::default()
+                                    },
+                                    true,
+                                    |_, _| Ok(()),
+                                );
+                                overlay = Some(response.id);
+                            });
+                        } else {
+                            ui.panel(Panel::column().width(240.).height(140.).scroll(), |ui| {
+                                ui.panel(Panel::column().height(420.), |_| {});
+                            });
+                        }
+                    }
+                })
+                .unwrap();
+            assert_eq!(f.layout.scrollable_boxes().count(), 1);
+            let point = Point::new(234., 14.);
+            let visible = above && enabled;
+            let id = overlay.as_ref().unwrap();
+            assert_eq!(
+                ctx.press_target(point).as_ref().map(|target| target.id()),
+                visible.then_some(id)
+            );
+            assert!(ctx.handle_event(Event::press(point)));
+            assert_eq!(ctx.scene().focused(), visible.then_some(id));
+            assert!(ctx.handle_event(Event::Release(point)));
+            assert_eq!(
+                ctx.handle_event(Event::Scroll {
+                    position: point,
+                    delta: Point::new(0., 20.),
+                }),
+                !visible
+            );
+        }
+    }
+}
+
 #[test]
 fn scrollbars_follow_clips_transforms_and_reordered_boxes() {
     for horizontal in [false, true] {

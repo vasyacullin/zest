@@ -122,6 +122,7 @@ pub enum Event {
     /// Deliver one file path for [Ui::take_dropped_files].
     DroppedFile(PathBuf),
     /// Scroll the content under the pointer, propagating unused motion to ancestors.
+    /// Over a visible scrollbar, start with the panel that owns the track.
     Scroll {
         /// Logical window position used to choose a scroll target.
         position: Point<Logical>,
@@ -305,7 +306,7 @@ fn bar_at<'a>(
     scene: &Scene,
     point: Point<Logical>,
 ) -> Option<(&'a LayoutBox, ScrollbarGeometry)> {
-    layout.scrollable_boxes().rev().find_map(|node| {
+    let track = |node: &'a LayoutBox| {
         if !node.contains(point) {
             return None;
         }
@@ -316,7 +317,33 @@ fn bar_at<'a>(
                 bar.track().contains(node.local_point(point)) && scene.input_allowed(&node.id)
             })
             .map(|bar| (node, bar))
-    })
+    };
+    // PaintTree draws each scrollbar after its descendants. Once we
+    // find a track, only its ancestors can paint another one above it.
+    let mut ports = layout.scrollable_boxes().rev();
+    let mut top = ports.find_map(track)?;
+    if ports.next().is_some() {
+        for parent in layout.path_to_root(&top.0.id).skip(1) {
+            let max = parent.scroll.max_offset;
+            if (max.x > 0. || max.y > 0.)
+                && let Some(hit) = track(parent)
+            {
+                top = hit;
+            }
+        }
+    }
+    let (owner, bar) = top;
+    // A track in the last subtree has no controls above it. Otherwise,
+    // stop at the first hit inside that subtree or at an enabled control.
+    if !layout.boxes().last()?.id.is_within(&owner.id) {
+        let upper = layout.hit_test(point, |id| {
+            id.is_within(&owner.id) || (id.role().focusable() && scene.input_allowed(id))
+        })?;
+        if !upper.is_within(&owner.id) {
+            return None;
+        }
+    }
+    Some((owner, bar))
 }
 
 fn hit(layout: &LayoutSnapshot, scene: &Scene, point: Point<Logical>) -> Option<WidgetId> {
@@ -832,10 +859,8 @@ impl Input {
                 }
                 self.pointer = Some(position);
                 self.press = Some(position);
-                self.hover(scene, layout);
-                if self.bar.is_some()
-                    && let Some((node, bar)) = bar_at(layout, scene, position)
-                {
+                if let Some((node, bar)) = bar_at(layout, scene, position) {
+                    self.apply_hover(scene, Some((node.id.clone(), bar.axis())), None);
                     self.activation.cancel(scene);
                     let position = node.local_point(position);
                     if let Some(drag) = ThumbDrag::start(&node.id, bar, position) {
@@ -848,6 +873,8 @@ impl Input {
                     }
                     return true;
                 }
+                let next = hit(layout, scene, position);
+                self.apply_hover(scene, None, next);
                 self.keyboard_focus = false;
                 if let Some(id) = self.hovered.clone() {
                     scene.focus(&id);
@@ -926,13 +953,13 @@ impl Input {
                     return false;
                 }
                 self.pointer = Some(position);
+                if let Some((owner, _)) = bar_at(layout, scene, position) {
+                    return self.scroll(scene, layout, &owner.id, delta);
+                }
                 let Some(target) = layout.hit_test(position, |id| scene.input_allowed(id)) else {
                     return false;
                 };
-                if self.navigation.contains(target)
-                    && self.captured().is_none()
-                    && bar_at(layout, scene, position).is_none()
-                {
+                if self.navigation.contains(target) && self.captured().is_none() {
                     let from = layout.local_point(target, position);
                     let to = Point::new(from.x - delta.x, from.y);
                     let factor = (-delta.y / 144.).clamp(-8., 8.).exp2();
@@ -1105,6 +1132,8 @@ impl Context {
     /// Which interactive widget would receive a new primary press on this
     /// displayed frame? Disabled widgets, scrollbars and held gestures are
     /// excluded. A nested control takes precedence over its parent region.
+    /// A scrollbar covers its own descendants. An enabled control painted
+    /// later outside that subtree can receive presses on top of the track.
     pub fn press_target(&self, position: Point<Logical>) -> Option<SemanticTarget> {
         let layout = self.layout.snapshot()?;
         if self.input.blurred
