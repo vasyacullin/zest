@@ -597,7 +597,7 @@ after dispatch and the original selection default, then refreshes input. Queuein
 is independent of default prevention: handlers must explicitly choose whether
 their intents should run when the event default was prevented.
 
-`Scene::needs_paint()` reports pending scene appearance or structural changes.
+`Scene::needs_paint()` reports pending appearance or structural changes in O(1).
 `paint_invalidation()` returns a non-consuming `PaintInvalidation` snapshot:
 `widgets` lists current dirty nodes in declaration preorder (including disabled or
 modal-blocked nodes), while `structure_changed` records additions, removals and
@@ -608,18 +608,21 @@ display-list extraction are not implemented.
 
 `take_paint_invalidation()` returns that work and clears only the paint flags and
 structural signal. Focus, hover, pressed state and input ownership are preserved.
-Later changes accumulate separately. This is a CPU drain, not a GPU acknowledgement:
-if draining before rendering, retain the returned work across failure/suspension
-and retry it. Alternatively inspect first, then drain after a successful complete
-frame without intervening scene edits. The layout demo follows the latter rule;
-skipped, suspended, resize-required and smoke clear-only frames retain work.
+Later changes accumulate separately. When draining before rendering, retain the
+returned work across failure or suspension and retry it. A full-frame renderer
+can instead call `clear_paint_invalidation()` after a successful frame without
+intervening scene edits. This clears the flags without allocating an ID list.
+The Quad layout demo uses this path. Skipped, suspended, resize-required and
+smoke clear-only frames retain work.
 
 Changing application-owned visual state requires `invalidate_paint(id)` after
 event dispatch. Repeated marks coalesce; unknown IDs return false and known nodes
 may be marked regardless of input eligibility. The preview marks both previous and
 new selection and its parent interception decoration. Invalidating/consuming paint
-does not affect layout, paragraphs, GPU images or ECS archetypes. Initial queries
-scan nodes; collecting/draining traverses the hierarchy. Window exposure, external
+does not affect layout, paragraphs, GPU images or ECS archetypes. On stable trees,
+clearing visits each dirty widget once. A structural edit discards the queue
+and the next clear checks all live nodes. Requesting an ordered list for a
+dirty scene traverses the hierarchy. Window exposure, external
 style/layout changes, resizing and device recovery can require repaint independently
 of clean scene flags. The caller still schedules redraws and chooses repaint bounds.
 

@@ -109,7 +109,9 @@ impl Scene {
         self.clear_focus();
         for (id, &entity) in &self.entities {
             let allowed = self.input_allowed(id);
-            let mut state = self.world.get_mut::<WidgetState>(entity).unwrap();
+            let Some(mut state) = self.world.get_mut::<WidgetState>(entity) else {
+                continue;
+            };
             state.0 &=
                 !(WidgetState::PRESSED | WidgetState::POINTER_CAPTURE | WidgetState::KEY_CAPTURE);
             if !allowed {
@@ -117,7 +119,7 @@ impl Scene {
             }
             // Eligibility and caller-painted scope decoration can change even
             // on a node with no hover/focus/press flags.
-            state.set(WidgetState::PAINT_DIRTY, true);
+            self.paint.mark(entity, &mut state);
         }
         if let Some(previous) =
             previous.filter(|target| target.live(self) && self.input_allowed(&target.id))

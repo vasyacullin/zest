@@ -884,7 +884,7 @@ impl LayoutDemo {
     /// An unsuccessful/clear-only frame must retain the pending CPU work.
     pub fn finish_frame(&mut self, status: RenderStatus, scene_painted: bool) {
         if scene_painted && status == RenderStatus::Presented {
-            self.scene.take_paint_invalidation();
+            self.scene.clear_paint_invalidation();
         }
     }
     pub fn paint(&self) -> Result<DisplayList, PaintError> {

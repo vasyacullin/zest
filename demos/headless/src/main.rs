@@ -132,6 +132,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     assert!(!changes.order_changed && !changes.roots_changed && !changes.modal_changed);
     assert_eq!(current.find(query.enabled(false))?.id, retained);
     assert!(before.node(&retained).unwrap().state.enabled);
+    // A full-frame renderer can acknowledge a successful repaint directly.
+    assert!(scene.needs_paint());
+    scene.clear_paint_invalidation();
+    assert!(!scene.needs_paint());
+    assert!(!scene.state(&retained).unwrap().enabled());
     println!("Deferred scene command applied after dispatch: {stats:?}.");
     println!(
         "Semantic query found the disabled button by stable test ID/name; old snapshot remains enabled."

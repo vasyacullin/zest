@@ -141,8 +141,9 @@ from reallocations. Use a memory profiler to measure peak and resident
 memory. Timing benchmarks run separately with the normal allocator.
 
 The first case checks zero heap allocations for a warmed low-level scene
-of 256 borrowed buttons. The next checks the same bound when recording
-10,000 quads again. The other cases measure whole CPU frames while
+of 256 borrowed buttons. The same bound applies to marking, checking and
+acknowledging one dirty widget on a stable tree and to recording 10,000
+quads again. The other cases measure whole CPU frames while
 holding the previous frame alive. They use 256 labels, buttons or panels,
 or a clipped column of 256 buttons in a 530-pixel viewport. They check
 that repeated frames reuse layout and text. Use `-- --smoke` to reduce

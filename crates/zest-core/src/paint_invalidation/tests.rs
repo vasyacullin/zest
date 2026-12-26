@@ -222,3 +222,136 @@ fn retained_batches_do_not_consume_later_changes_and_event_models_can_invalidate
     assert!(scene.needs_paint());
     assert_eq!(scene.take_paint_invalidation().widgets, [two]);
 }
+
+#[test]
+fn sparse_marks_coalesce_across_trims_and_disappear_on_structural_edits() {
+    let (mut scene, panel, one, two) = fixture();
+    scene.clear_paint_invalidation();
+    for _ in 0..100 {
+        assert!(scene.invalidate_paint(&two));
+    }
+    assert!(scene.focus(&one));
+    assert!(scene.set_hovered(&one, true));
+    scene.trim_memory();
+    assert_eq!(scene.paint.widgets.len(), 2);
+    assert_eq!(
+        scene.paint_invalidation().widgets,
+        [one.clone(), two.clone()]
+    );
+
+    scene.update_children(&panel, |_| {}).unwrap();
+    for _ in 0..12 {
+        scene
+            .update_children(&panel, |ui| {
+                ui.button("one", "New");
+            })
+            .unwrap();
+        assert!(scene.invalidate_paint(&one));
+        assert!(scene.paint.widgets.is_empty());
+        scene.update_children(&panel, |_| {}).unwrap();
+    }
+    scene
+        .update_children(&panel, |ui| {
+            ui.button("two", "Replacement");
+        })
+        .unwrap();
+    assert_eq!(scene.paint_invalidation().widgets, [panel, two.clone()]);
+    scene.clear_paint_invalidation();
+    assert!(!scene.state(&two).unwrap().paint_dirty());
+    assert!(!scene.needs_paint());
+    assert!(scene.invalidate_paint(&two));
+    assert_eq!(scene.take_paint_invalidation().widgets, [two]);
+    scene.trim_memory();
+    assert_eq!(scene.paint.widgets.capacity(), 0);
+}
+
+#[test]
+fn sparse_acknowledgements_match_a_full_scan_during_mixed_input() {
+    let mut scene = Scene::default();
+    let mut ids = Vec::new();
+    scene
+        .update(|ui| {
+            for group in 0..6 {
+                ui.container(group.to_string(), |ui| {
+                    ui.container_ref("nested", |ui| {
+                        for child in 0..4 {
+                            ids.push(ui.button(child.to_string(), "Action"));
+                        }
+                    });
+                    ids.push(ui.button_ref("sibling", "Sibling"));
+                });
+            }
+            ids.push(ui.button_ref("footer", "Footer"));
+        })
+        .unwrap();
+    scene.clear_paint_invalidation();
+    let mut activation = ActivationState::default();
+    let mut seed = 42u32;
+    for step in 0..512 {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        let id = &ids[(seed >> 8) as usize % ids.len()];
+        let root = scene.roots()[(seed >> 16) as usize % 6].clone();
+        match seed % 12 {
+            0 => {
+                scene.invalidate_paint(id);
+            }
+            1 => {
+                scene.set_hovered(id, seed & 128 != 0);
+            }
+            2 => {
+                scene.focus(id);
+            }
+            3 => scene.clear_focus(),
+            4 => {
+                scene.set_enabled(&root, seed & 64 != 0);
+            }
+            5 => {
+                scene.push_modal(&root);
+            }
+            6 => {
+                scene.pop_modal();
+            }
+            7 => {
+                activation.pointer_press(&mut scene, Some(id));
+            }
+            8 => {
+                activation.pointer_release(&mut scene, Some(id));
+            }
+            9 => {
+                scene.focus_next(crate::FocusDirection::Forward, |_| true);
+            }
+            10 => scene.trim_memory(),
+            _ => scene.clear_paint_invalidation(),
+        }
+
+        let mut expected = Vec::new();
+        let mut stack: Vec<_> = scene.roots().iter().rev().collect();
+        while let Some(id) = stack.pop() {
+            if scene.state(id).unwrap().paint_dirty() {
+                expected.push(id.clone());
+            }
+            stack.extend(scene.children(id).unwrap_or_default().iter().rev());
+        }
+        assert_eq!(scene.needs_paint(), !expected.is_empty());
+        let work = scene.paint_invalidation();
+        assert_eq!(work.widgets, expected);
+        assert!(!work.structure_changed);
+        assert_eq!(scene.paint.widgets.len(), expected.len());
+        if step % 3 == 0 {
+            let states: Vec<_> = scene
+                .entities
+                .keys()
+                .map(|id| {
+                    let mut state = scene.state(id).unwrap();
+                    state.set(WidgetState::PAINT_DIRTY, false);
+                    (id.clone(), state)
+                })
+                .collect();
+            scene.clear_paint_invalidation();
+            assert!(!scene.needs_paint());
+            for (id, state) in states {
+                assert_eq!(scene.state(&id), Some(state));
+            }
+        }
+    }
+}

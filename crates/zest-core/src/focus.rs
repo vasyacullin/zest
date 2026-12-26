@@ -41,7 +41,9 @@ impl Scene {
         let Some(&entity) = self.entities.get(id) else {
             return false;
         };
-        let mut state = self.world.get_mut::<WidgetState>(entity).unwrap();
+        let Some(mut state) = self.world.get_mut::<WidgetState>(entity) else {
+            return false;
+        };
         if (state.0 & WidgetState::LOCAL_DISABLED == 0) == enabled {
             return true;
         }
@@ -49,21 +51,22 @@ impl Scene {
         let parent_disabled = self
             .world
             .get::<Node>(entity)
-            .unwrap()
-            .parent
-            .as_ref()
-            .is_some_and(|parent| !self.state(parent).unwrap().enabled());
+            .and_then(|node| node.parent.as_ref())
+            .and_then(|parent| self.state(parent))
+            .is_some_and(|state| !state.enabled());
         let mut pending = vec![(id.clone(), parent_disabled)];
         while let Some((id, inherited)) = pending.pop() {
-            let mut state = self
-                .world
-                .get_mut::<WidgetState>(self.entities[&id])
-                .unwrap();
+            let Some(&entity) = self.entities.get(&id) else {
+                continue;
+            };
+            let Some(mut state) = self.world.get_mut::<WidgetState>(entity) else {
+                continue;
+            };
             let disabled = inherited || state.0 & WidgetState::LOCAL_DISABLED != 0;
             let was_disabled = !state.enabled();
             if was_disabled != disabled {
                 state.set(WidgetState::DISABLED, disabled);
-                state.set(WidgetState::PAINT_DIRTY, true);
+                self.paint.mark(entity, &mut state);
             }
             if disabled {
                 state.0 &= !(WidgetState::HOVERED
@@ -95,13 +98,9 @@ impl Scene {
         direction: FocusDirection,
         mut accepts: impl FnMut(&WidgetId) -> bool,
     ) -> bool {
-        let mut siblings = self
-            .modal_root()
-            .map_or_else(|| self.roots(), std::slice::from_ref);
         let (mut first, mut last, mut previous, mut next) = (None, None, None, None);
-        while let Some((id, rest)) = siblings.split_first() {
-            let enabled = self.state(id).is_some_and(WidgetState::enabled);
-            if enabled && id.role().focusable() && accepts(id) {
+        self.visit_preorder(self.modal_root(), |id, state| {
+            if state.enabled() && id.role().focusable() && accepts(id) {
                 first.get_or_insert(id);
                 if self.focused() == Some(id) {
                     previous = last;
@@ -111,18 +110,8 @@ impl Scene {
                 }
                 last = Some(id);
             }
-            if enabled
-                && id.kind().is_container()
-                && let Some(children) = self.children.get(&Some(id.clone()))
-                && !children.is_empty()
-            {
-                siblings = children;
-            } else if rest.is_empty() {
-                siblings = self.after_sibling_group(id).unwrap_or_default();
-            } else {
-                siblings = rest;
-            }
-        }
+            state.enabled()
+        });
         let target = match direction {
             FocusDirection::Forward => next.or(first),
             FocusDirection::Backward => previous.or(last),
@@ -136,34 +125,5 @@ impl Scene {
             self.clear_focus();
         }
         true
-    }
-
-    // A sibling slice handles the common flat case. On the last sibling use
-    // retained parent links and ordinals to resume after the enclosing group.
-    // Each edge is followed at most once in each direction, without recursion.
-    fn after_sibling_group<'a>(&'a self, mut id: &'a WidgetId) -> Option<&'a [WidgetId]> {
-        let scope = self.modal_root();
-        while Some(id) != scope {
-            let node = self.world.get::<Node>(*self.entities.get(id)?)?;
-            let parent = node.parent.as_ref()?;
-            if Some(parent) == scope {
-                break;
-            }
-            let group = self.world.get::<Node>(*self.entities.get(parent)?)?;
-            let siblings = self.children.get(&group.parent)?;
-            // Replacing a builder inside a container can restart its ordinal
-            // counter. Never resume at the same group in that case.
-            let position = if siblings.get(group.order) == Some(parent) {
-                group.order
-            } else {
-                siblings.iter().position(|sibling| sibling == parent)?
-            };
-            let rest = siblings.get(position + 1..)?;
-            if !rest.is_empty() {
-                return Some(rest);
-            }
-            id = parent;
-        }
-        None
     }
 }

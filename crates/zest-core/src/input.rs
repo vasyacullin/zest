@@ -82,11 +82,13 @@ impl Target {
         if !self.valid(scene) {
             return false;
         }
-        let mut state = scene.world.get_mut::<WidgetState>(self.entity).unwrap();
+        let Some(mut state) = scene.world.get_mut::<WidgetState>(self.entity) else {
+            return false;
+        };
         let changed = state.pressed() != pressed;
         if changed {
             state.set(WidgetState::PRESSED, pressed);
-            state.set(WidgetState::PAINT_DIRTY, true);
+            scene.paint.mark(self.entity, &mut state);
         }
         changed
     }

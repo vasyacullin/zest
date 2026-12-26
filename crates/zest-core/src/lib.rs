@@ -10,6 +10,7 @@ pub mod input;
 mod modal;
 mod paint_invalidation;
 mod reconcile;
+mod traversal;
 pub use paint_invalidation::PaintInvalidation;
 pub mod resource;
 pub mod semantics;
@@ -451,7 +452,7 @@ pub struct Scene {
     children: HashMap<Option<WidgetId>, Vec<WidgetId>>,
     focused: Option<WidgetId>,
     modals: Vec<modal::ModalFrame>,
-    paint_structure_changed: bool,
+    paint: paint_invalidation::Pending,
     structure_revision: u64,
     reusable: Ui,
 }
@@ -472,10 +473,11 @@ impl Scene {
         std::mem::take(&mut self.reusable)
     }
 
-    /// Release declaration buffers without changing widgets or input state.
-    /// The next complete update repopulates them.
+    /// Release declaration buffers and unused space in the paint queue.
+    /// Pending invalidations, widgets and interaction state are preserved.
     pub fn trim_memory(&mut self) {
         self.reusable = Ui::default();
+        self.paint.trim_memory();
     }
 
     /// Apply a separately prepared full declaration. The builder may be
@@ -574,13 +576,12 @@ impl Scene {
         let Some(&entity) = self.entities.get(id) else {
             return false;
         };
-        let mut state = self
-            .world
-            .get_mut::<WidgetState>(entity)
-            .expect("scene state");
+        let Some(mut state) = self.world.get_mut::<WidgetState>(entity) else {
+            return false;
+        };
         if state.hovered() != hovered {
             state.set(WidgetState::HOVERED, hovered);
-            state.set(WidgetState::PAINT_DIRTY, true);
+            self.paint.mark(entity, &mut state);
         }
         true
     }
@@ -592,28 +593,30 @@ impl Scene {
         if self.focused.as_ref() == Some(id) {
             return true;
         }
+        let Some(&entity) = self.entities.get(id) else {
+            return false;
+        };
         self.clear_focus();
-        let mut state = self
-            .world
-            .get_mut::<WidgetState>(self.entities[id])
-            .expect("scene state");
+        let Some(mut state) = self.world.get_mut::<WidgetState>(entity) else {
+            return false;
+        };
         state.set(WidgetState::FOCUSED, true);
-        state.set(WidgetState::PAINT_DIRTY, true);
+        self.paint.mark(entity, &mut state);
         self.focused = Some(id.clone());
         true
     }
+    /// Clear the current focus and cancel any associated keyboard press.
     pub fn clear_focus(&mut self) {
-        if let Some(id) = self.focused.take() {
-            let mut state = self
-                .world
-                .get_mut::<WidgetState>(self.entities[&id])
-                .expect("scene state");
+        if let Some(id) = self.focused.take()
+            && let Some(&entity) = self.entities.get(&id)
+            && let Some(mut state) = self.world.get_mut::<WidgetState>(entity)
+        {
             state.set(WidgetState::FOCUSED, false);
             if state.0 & WidgetState::KEY_CAPTURE != 0 {
                 state.set(WidgetState::KEY_CAPTURE, false);
                 state.set(WidgetState::PRESSED, false);
             }
-            state.set(WidgetState::PAINT_DIRTY, true);
+            self.paint.mark(entity, &mut state);
         }
     }
     pub fn focused(&self) -> Option<&WidgetId> {

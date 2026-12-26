@@ -133,7 +133,7 @@ impl Scene {
             }
         }
         if paint_changed && let Some(mut state) = self.world.get_mut::<WidgetState>(entity) {
-            state.set(WidgetState::PAINT_DIRTY, true);
+            self.paint.mark(entity, &mut state);
         }
         true
     }
@@ -282,7 +282,7 @@ impl Scene {
             }
         }
         if structure_changed {
-            self.paint_structure_changed = true;
+            self.paint.structural_change();
             self.structure_revision = self.structure_revision.wrapping_add(1);
         }
         if scope.is_some() {

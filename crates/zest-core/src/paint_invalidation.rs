@@ -1,4 +1,34 @@
-use crate::{Scene, WidgetId, WidgetState};
+use crate::{Entity, Scene, WidgetId, WidgetState};
+
+// WidgetState remains the source of truth. Only the first clean-to-dirty
+// transition on a stable tree queues an entity. Any structural change switches
+// the next acknowledgement to a sweep over the surviving entities, so stale
+// generations never accumulate across partial updates or removals.
+#[derive(Default)]
+pub(super) struct Pending {
+    structure_changed: bool,
+    widgets: Vec<Entity>,
+}
+
+impl Pending {
+    pub(super) fn mark(&mut self, entity: Entity, state: &mut WidgetState) {
+        if !state.paint_dirty() {
+            state.set(WidgetState::PAINT_DIRTY, true);
+            if !self.structure_changed {
+                self.widgets.push(entity);
+            }
+        }
+    }
+
+    pub(super) fn structural_change(&mut self) {
+        self.structure_changed = true;
+        self.widgets.clear();
+    }
+
+    pub(super) fn trim_memory(&mut self) {
+        self.widgets.shrink_to_fit();
+    }
+}
 
 /// Pending CPU paint work. Widgets are current dirty nodes in declaration
 /// preorder, including disabled/modal-blocked nodes, without identity-only scopes.
@@ -7,25 +37,22 @@ use crate::{Scene, WidgetId, WidgetState};
 /// using current geometry, or redraw the complete frame.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PaintInvalidation {
+    /// Dirty nodes in current declaration order, with each ID appearing once.
     pub widgets: Vec<WidgetId>,
     /// Additions, removals or order changes since the last drain.
     pub structure_changed: bool,
 }
 impl PaintInvalidation {
+    /// Whether both widget flags and structural changes are absent.
     pub fn is_empty(&self) -> bool {
         self.widgets.is_empty() && !self.structure_changed
     }
 }
 
 impl Scene {
-    /// Whether scene structure or any node's appearance needs paint. Reads the
-    /// current flags without consuming them; this initial query scans nodes.
+    /// Check for pending paint work in constant time without consuming it.
     pub fn needs_paint(&self) -> bool {
-        self.paint_structure_changed
-            || self
-                .entities
-                .values()
-                .any(|&entity| self.world.get::<WidgetState>(entity).unwrap().paint_dirty())
+        self.paint.structure_changed || !self.paint.widgets.is_empty()
     }
 
     /// Mark a known widget's paint dirty after changing application-owned visual
@@ -36,29 +63,54 @@ impl Scene {
         let Some(&entity) = self.entities.get(id) else {
             return false;
         };
-        self.world
-            .get_mut::<WidgetState>(entity)
-            .unwrap()
-            .set(WidgetState::PAINT_DIRTY, true);
+        let Some(mut state) = self.world.get_mut::<WidgetState>(entity) else {
+            return false;
+        };
+        self.paint.mark(entity, &mut state);
         true
     }
 
-    /// Copy pending invalidation without consuming it. This traverses the full
-    /// current hierarchy; removed nodes are represented by structure_changed.
+    /// Copy pending invalidation without consuming it. For a dirty scene this
+    /// walks the hierarchy in declaration order, including modal-blocked and
+    /// disabled nodes. Removed nodes are represented by `structure_changed`.
     pub fn paint_invalidation(&self) -> PaintInvalidation {
-        let mut widgets = Vec::new();
-        let mut pending: Vec<_> = self.roots().iter().rev().collect();
-        while let Some(id) = pending.pop() {
-            if self.state(id).unwrap().paint_dirty() {
+        if !self.needs_paint() {
+            return PaintInvalidation::default();
+        }
+        let mut widgets = Vec::with_capacity(self.paint.widgets.len());
+        self.visit_preorder(None, |id, state| {
+            if state.paint_dirty() {
                 widgets.push(id.clone());
             }
-            if let Some(children) = self.children(id) {
-                pending.extend(children.iter().rev());
-            }
-        }
+            true
+        });
         PaintInvalidation {
             widgets,
-            structure_changed: self.paint_structure_changed,
+            structure_changed: self.paint.structure_changed,
+        }
+    }
+
+    /// Acknowledge all pending paint work without building a list of IDs.
+    /// Use this after a successful full repaint if the scene has not changed
+    /// since drawing. Use [Self::take_paint_invalidation] to retain work for
+    /// retry when acknowledging before rendering.
+    ///
+    /// This preserves all interaction state and allocates no memory. With a
+    /// stable hierarchy it visits only the distinct dirty widgets. Following
+    /// a structural change it checks the entire live scene once.
+    pub fn clear_paint_invalidation(&mut self) {
+        let clear = |entity| {
+            if let Some(mut state) = self.world.get_mut::<WidgetState>(entity)
+                && state.paint_dirty()
+            {
+                state.set(WidgetState::PAINT_DIRTY, false);
+            }
+        };
+        if self.paint.structure_changed {
+            self.entities.values().copied().for_each(clear);
+            self.paint.structure_changed = false;
+        } else {
+            self.paint.widgets.drain(..).for_each(clear);
         }
     }
 
@@ -87,13 +139,7 @@ impl Scene {
     /// ```
     pub fn take_paint_invalidation(&mut self) -> PaintInvalidation {
         let work = self.paint_invalidation();
-        for id in &work.widgets {
-            self.world
-                .get_mut::<WidgetState>(self.entities[id])
-                .unwrap()
-                .set(WidgetState::PAINT_DIRTY, false);
-        }
-        self.paint_structure_changed = false;
+        self.clear_paint_invalidation();
         work
     }
 }

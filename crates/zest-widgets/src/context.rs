@@ -623,7 +623,7 @@ impl Context {
         if let Some(start) = start {
             self.inspector.performance.frame_ms = start.elapsed().as_secs_f32() * 1000.;
         }
-        self.scene.take_paint_invalidation();
+        self.scene.clear_paint_invalidation();
         if let Some(theme) = build.theme
             && self.theme != theme
         {

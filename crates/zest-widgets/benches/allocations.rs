@@ -44,6 +44,21 @@ fn declarations(keys: &[String], samples: usize) -> Result<(), zest_core::Reconc
     let total = region.change();
     report("Borrowed declarations", total, samples);
     assert_eq!((total.allocations, total.reallocations), (0, 0));
+
+    scene.clear_paint_invalidation();
+    let id = scene.roots()[0].clone();
+    assert!(scene.invalidate_paint(&id));
+    scene.clear_paint_invalidation();
+    let region = Region::new(ALLOCATOR);
+    for _ in 0..samples {
+        assert!(scene.invalidate_paint(&id));
+        assert!(scene.needs_paint());
+        scene.clear_paint_invalidation();
+        assert!(scene.take_paint_invalidation().is_empty());
+    }
+    let total = region.change();
+    report("Mark, check and clear one widget", total, samples);
+    assert_eq!((total.allocations, total.reallocations), (0, 0));
     Ok(())
 }
 
