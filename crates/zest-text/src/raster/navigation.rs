@@ -9,22 +9,34 @@ use unicode_segmentation::UnicodeSegmentation;
 /// toward the requested visual edge before moving further.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Navigation {
+    /// Move to the visual left, skipping stops inside a grapheme.
     Left,
+    /// Move to the visual right, skipping stops inside a grapheme.
     Right,
+    /// Move toward the word boundary to the visual left.
     WordLeft,
+    /// Move toward the word boundary to the visual right.
     WordRight,
+    /// Move up one displayed line, preserving the preferred horizontal position.
     Up,
+    /// Move down one displayed line, preserving the preferred horizontal position.
     Down,
+    /// Move to the logical beginning of the current displayed line.
     LineStart,
+    /// Move to the logical end of the current displayed line.
     LineEnd,
+    /// Move to the first byte of the paragraph.
     DocumentStart,
+    /// Move to the end of the paragraph.
     DocumentEnd,
 }
 
 /// Direction for viewport-sized movement through displayed lines.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PageDirection {
+    /// Move toward the first displayed line.
     Up,
+    /// Move toward the last displayed line.
     Down,
 }
 
@@ -32,9 +44,12 @@ pub enum PageDirection {
 /// line break if present. Grapheme places a caret at a grapheme boundary.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SelectionGranularity {
+    /// Place a caret at a grapheme boundary near the pointer.
     #[default]
     Grapheme,
+    /// Select the pointed word, expanding to whole graphemes.
     Word,
+    /// Select the displayed line, including a hard line break when present.
     Line,
 }
 
@@ -51,6 +66,8 @@ pub struct LayoutSelection {
     vertical_goal: Option<f64>,
 }
 impl LayoutSelection {
+    /// Return the directional UTF-8 byte offsets. Retain this [`LayoutSelection`]
+    /// for subsequent motion to preserve visual affinity and the vertical goal.
     pub fn selection(&self) -> Selection {
         Selection::new(self.inner.anchor().index(), self.inner.focus().index())
     }

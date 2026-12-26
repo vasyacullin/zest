@@ -4,7 +4,9 @@ use parley::{FontFamilyName, StyleProperty};
 /// Logical font size and physical pixels per logical unit, independent of width.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ShapeOptions {
+    /// Positive logical font size up to 256. Scaling must yield 1 to 512 pixels.
     pub font_size: f32,
+    /// Physical pixels per logical unit, greater than zero and at most 8.
     pub scale: f32,
 }
 impl Default for ShapeOptions {
@@ -31,6 +33,7 @@ impl ShapeOptions {
         Ok(())
     }
 }
+/// Line-breaking constraint for measuring or reflowing [`ShapedText`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum MeasureWidth {
     /// Break at every permitted line break, preserving unbreakable segments.
@@ -81,11 +84,14 @@ impl ParagraphLayout {
         })
     }
 }
+/// Typographic dimensions of a shaped string after applying a [`MeasureWidth`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TextMeasurement {
     /// Logical typographic width including trailing whitespace, excluding ink overhangs.
     pub width: f32,
+    /// Combined height of the displayed lines in logical units.
     pub height: f32,
+    /// Number of displayed lines after wrapping.
     pub lines: usize,
 }
 /// Immutable font-resolved glyph shaping. Measurement reflows a copy of the
@@ -97,9 +103,11 @@ pub struct ShapedText {
     pub(super) scale: f32,
 }
 impl ShapedText {
+    /// Borrow the original UTF-8 input before line breaking.
     pub fn text(&self) -> &str {
         &self.text
     }
+    /// Return the physical pixels per logical unit used when shaping.
     pub fn scale(&self) -> f32 {
         self.scale
     }
@@ -113,6 +121,8 @@ impl ShapedText {
             width.physical(self.scale)?,
         )
     }
+    /// Measure at an intrinsic or definite width without allocating a bitmap.
+    /// A definite width can be zero. An unbreakable segment may exceed the constraint.
     pub fn measure(&self, width: MeasureWidth) -> Result<TextMeasurement, RasterError> {
         let width = width.physical(self.scale)?;
         let mut layout = self.layout.clone();

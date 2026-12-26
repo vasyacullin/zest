@@ -5,7 +5,9 @@ use std::collections::VecDeque;
 /// removed UTF-8, excluding allocation overhead. Zero in either field disables it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct HistoryLimits {
+    /// Maximum number of undo and redo steps combined. Defaults to 128.
     pub edits: usize,
+    /// Maximum combined number of inserted and removed UTF-8 bytes. Defaults to 1 MiB.
     pub bytes: usize,
 }
 impl Default for HistoryLimits {
@@ -17,10 +19,15 @@ impl Default for HistoryLimits {
     }
 }
 
+/// Current occupancy of a buffer's edit history. Undo and redo move steps
+/// between the two stacks without changing the combined payload.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct HistoryStats {
+    /// Number of retained edits that can be undone.
     pub undo_edits: usize,
+    /// Number of previously undone edits that can be reapplied.
     pub redo_edits: usize,
+    /// Total UTF-8 payload on both stacks, excluding bookkeeping and spare capacity.
     pub payload_bytes: usize,
 }
 

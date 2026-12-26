@@ -26,17 +26,28 @@ const MAX_FONT_BYTES: usize = 16 * 1024 * 1024;
 const MAX_DIMENSION: u32 = 4096;
 const MAX_PIXELS: usize = 4 * 1024 * 1024;
 
+/// Failure to register a font, shape, measure, navigate or rasterize text.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RasterError {
+    /// An option such as size, scale, weight, coordinates or family count is invalid.
     InvalidOptions,
+    /// The paragraph exceeds [`MAX_TEXT_BYTES`] in UTF-8.
     InputTooLarge,
+    /// Registering the font would exceed the 16 MiB budget for input font data.
     FontBudgetExceeded,
+    /// The font data has no usable face at the required index.
     InvalidFont,
+    /// The named fallback family has not been registered with this rasterizer.
     UnknownFamily(String),
+    /// Geometry is unrepresentable or exceeds the dimension, pixel or glyph mask budget.
     LayoutTooLarge,
+    /// A glyph ID, position or mask cannot be represented by the rasterizer.
     InvalidRaster,
+    /// The given byte offset falls outside the text or splits a UTF-8 scalar.
     InvalidOffset(usize),
+    /// The byte offset is not an extended grapheme boundary in this paragraph.
     InvalidGraphemeOffset(usize),
+    /// The selection was created for a different layout, even if its text is identical.
     ForeignSelection,
 }
 impl fmt::Display for RasterError {
@@ -74,8 +85,11 @@ impl std::error::Error for RasterError {}
 /// Logical font size/wrapping width and physical pixels per logical unit.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RasterOptions {
+    /// Positive logical font size up to 256. The scaled size must be in `1..=512` pixels.
     pub font_size: f32,
+    /// Logical wrapping width. The scaled width must be in `1..=4096` pixels.
     pub width: f32,
+    /// Physical pixels per logical unit, greater than zero and at most 8.
     pub scale: f32,
 }
 impl Default for RasterOptions {
@@ -108,12 +122,19 @@ impl RasterOptions {
 /// CPU layout counters; sizes are logical typographic bounds, not ink bounds.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct TextMetrics {
+    /// Widest line in logical units, excluding trailing whitespace.
     pub width: f32,
+    /// Total line height in logical units.
     pub height: f32,
+    /// Number of displayed lines, including soft wraps.
     pub lines: usize,
+    /// Number of positioned glyphs, including spaces and missing glyphs.
     pub glyphs: usize,
+    /// Number of occurrences of glyph ID zero in the shaped result.
     pub missing_glyphs: usize,
+    /// Number of positioned glyph runs with right-to-left direction.
     pub rtl_runs: usize,
+    /// Distinct font faces used across all runs, counting collection indices separately.
     pub fonts: usize,
 }
 
@@ -123,21 +144,32 @@ pub struct TextMetrics {
 /// (width/scale, height/scale). Retain/reuse it until content, fonts or DPI change.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RasterizedText {
+    /// Row length in physical pixels.
     pub width: u32,
+    /// Number of physical pixel rows.
     pub height: u32,
+    /// Horizontal bitmap offset from the paragraph origin in physical pixels.
     pub origin_x: i32,
+    /// Vertical bitmap offset from the paragraph origin in physical pixels.
     pub origin_y: i32,
+    /// Physical pixels per logical unit at rasterization time.
     pub scale: f32,
+    /// Tightly packed, row-major RGBA bytes with unpremultiplied alpha.
     pub rgba8: Vec<u8>,
+    /// Metrics for the full paragraph, including when this bitmap covers only a tile.
     pub metrics: TextMetrics,
 }
 
 /// Logical rectangle relative to the paragraph origin (not the bitmap origin).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TextRect {
+    /// Logical distance from the paragraph origin to the left edge.
     pub x: f64,
+    /// Logical distance from the paragraph origin to the top edge.
     pub y: f64,
+    /// Horizontal extent in logical units.
     pub width: f64,
+    /// Vertical extent in logical units.
     pub height: f64,
 }
 
@@ -150,9 +182,11 @@ pub struct Paragraph {
 }
 
 impl Paragraph {
+    /// Borrow the rendered pixels while retaining the layout for editing.
     pub fn bitmap(&self) -> &RasterizedText {
         &self.bitmap
     }
+    /// Take the bitmap without copying its pixels, discarding the layout.
     pub fn into_bitmap(self) -> RasterizedText {
         self.bitmap
     }
@@ -176,9 +210,11 @@ pub struct ParagraphLayout {
 }
 
 impl ParagraphLayout {
+    /// Borrow the exact display string used by this layout.
     pub fn text(&self) -> &str {
         &self.text
     }
+    /// Return the number of physical pixels per logical coordinate unit.
     pub fn scale(&self) -> f32 {
         self.scale
     }
@@ -231,11 +267,16 @@ impl ParagraphLayout {
                 .max(caret.y + caret.height),
         )
     }
+    /// Find the downstream caret at a UTF-8 byte offset. Scalar boundaries inside
+    /// a grapheme are accepted for IME use. The rectangle is in logical units.
     pub fn caret(&self, offset: usize) -> Result<TextRect, RasterError> {
         self.validate_offset(offset)?;
         let cursor = Cursor::from_byte_index(&self.layout, offset, Affinity::Downstream);
         Ok(self.rect(cursor.geometry(&self.layout, self.scale)))
     }
+    /// Return the logical highlight rectangles for the selected byte range.
+    /// Both endpoints must be UTF-8 scalar boundaries. Wrapping and mixed text
+    /// directions may produce several rectangles for a single range.
     pub fn selection_rects(
         &self,
         selection: crate::Selection,
@@ -254,8 +295,9 @@ impl ParagraphLayout {
             .collect())
     }
     /// Hit tests logical coordinates and snaps forward to an extended grapheme
-    /// boundary accepted by TextBuffer. Affinity at bidi/soft-wrap boundaries
-    /// is canonicalized; visual-arrow navigation is not part of this API yet.
+    /// boundary accepted by [`crate::TextBuffer`]. Use [`Self::selection_at`]
+    /// followed by [`Self::move_selection`] to preserve the clicked side of a
+    /// bidi or soft-wrap boundary during visual navigation.
     pub fn hit_test(&self, x: f64, y: f64) -> Result<usize, RasterError> {
         let scale = f64::from(self.scale);
         if !x.is_finite()
@@ -305,6 +347,8 @@ impl Default for Rasterizer {
     }
 }
 impl Rasterizer {
+    /// Create an empty font collection with the default 1 MiB glyph mask cache.
+    /// Register fonts with [`Self::register_font`] before shaping a new string.
     pub fn new() -> Self {
         Self {
             fonts: FontContext {
@@ -327,6 +371,7 @@ impl Rasterizer {
         self.masks.set_budget(bytes);
     }
 
+    /// Return cumulative lookup counts and current glyph mask occupancy.
     pub fn glyph_cache_stats(&self) -> GlyphCacheStats {
         self.masks.stats()
     }
@@ -363,8 +408,8 @@ impl Rasterizer {
 
     /// Families are an ordered explicit fallback list. All must be registered.
     /// Unsupported characters use the font's missing-glyph outline and are
-    /// counted in metrics. Only grayscale outlines are rendered; color emoji,
-    /// decorations, rich styles and a persistent glyph atlas are future work.
+    /// counted in metrics. This path renders grayscale outlines and reuses
+    /// their masks across calls. Apply tint and decorations when drawing the bitmap.
     pub fn rasterize(
         &mut self,
         text: &str,

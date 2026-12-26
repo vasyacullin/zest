@@ -17,12 +17,16 @@ const GENERATION_LIMIT: usize = 2048;
 /// miss counters include blank outlines and survive a memory trim.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GlyphCacheStats {
+    /// Lookups served from either cache generation.
     pub hits: u64,
+    /// Lookups that required a mask calculation, including results that bypass storage.
     pub misses: u64,
+    /// Number of cached glyph keys in both generations, including blank glyphs.
     pub entries: usize,
     /// Sum of pixel capacities and normalized variation coordinates charged
     /// to the cache. Shared coordinates are conservatively charged per glyph.
     pub bytes: usize,
+    /// Configured limit in bytes for the combined generations. Zero disables retention.
     pub budget: usize,
 }
 

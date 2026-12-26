@@ -6,10 +6,15 @@ use unicode_segmentation::UnicodeSegmentation;
 /// relative to the paragraph, including whitespace, rather than glyph ink.
 #[derive(Clone, Debug, PartialEq)]
 pub struct GraphemeBox {
+    /// Half-open UTF-8 byte range of the extended grapheme in the display string.
     pub bytes: Range<usize>,
+    /// Logical advance rectangle, including this grapheme's share of a ligature.
     pub bounds: TextRect,
+    /// Zero-based displayed line index after wrapping.
     pub line: usize,
+    /// Whether the grapheme begins in a right-to-left run.
     pub rtl: bool,
+    /// Whether the first shaping cluster flags a word boundary at this grapheme.
     pub word_start: bool,
 }
 
