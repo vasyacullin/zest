@@ -25,6 +25,7 @@ rustc-ice-*.txt
 examples
 !/examples/
 /examples/*
+!/examples/build_history.rs
 !/examples/dashboard.rs
 !/examples/reply_editor.rs
 !demos/gallery/examples/

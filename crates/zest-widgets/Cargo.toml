@@ -45,3 +45,7 @@ required-features = ["default-fonts"]
 name = "allocations"
 harness = false
 required-features = ["default-fonts"]
+
+[[bench]]
+name = "row_heights"
+harness = false

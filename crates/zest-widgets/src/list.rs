@@ -1,4 +1,7 @@
+mod dynamic;
+
 use crate::*;
+use dynamic::DynamicRows;
 use std::ops::Range;
 use zest_core::semantics::SemanticRole;
 
@@ -6,10 +9,11 @@ use zest_core::semantics::SemanticRole;
 enum Heights {
     Fixed { count: usize, height: f64 },
     Variable(Vec<f64>),
+    Dynamic(DynamicRows),
 }
 
 /// Fixed-height rows have constant storage and lookup. A variable-height
-/// index stores prefix sums and locates a row with a binary search.
+/// index uses either static prefix sums or a tree for incremental resizing.
 #[derive(Clone, Debug)]
 pub struct ListLayout {
     heights: Heights,
@@ -107,6 +111,69 @@ impl ListLayout {
         })
     }
 
+    /// Build a variable-height list with allocation-free point updates.
+    /// Use this for expandable rows or for heights measured as rows mount.
+    /// Construction takes O(n) time and storage. Position, lookup and
+    /// [Self::set_row_height] take O(log n), and [Self::row_height] takes O(1).
+    ///
+    /// Heights must be finite and positive. Returns `None` if the total cannot
+    /// fit in `f32`, if storage cannot be reserved, or if the ratio of total
+    /// height to the smallest row is too large to guarantee exact `f64`
+    /// boundaries. [Self::variable] retains its simpler static prefix index.
+    ///
+    /// ```
+    /// use zest_widgets::ListLayout;
+    /// let mut rows = ListLayout::dynamic([24., 36., 24.]).unwrap();
+    /// let anchor = rows.anchor(28., |row| row).unwrap();
+    /// assert!(rows.set_row_height(0, 80.));
+    /// assert_eq!(rows.position(1), 80.);
+    /// assert_eq!(rows.index_at(80.), Some(1));
+    /// assert!(rows.restore(&anchor, |&row| Some(row)));
+    /// ```
+    pub fn dynamic(heights: impl IntoIterator<Item = f32>) -> Option<Self> {
+        Some(Self {
+            heights: Heights::Dynamic(DynamicRows::new(heights)?),
+            overscan: 2,
+            scroll_to: None,
+            pins: Vec::new(),
+        })
+    }
+
+    /// Height of a single row in logical pixels, or `None` outside the list.
+    pub fn row_height(&self, row: usize) -> Option<f32> {
+        match &self.heights {
+            Heights::Fixed { count, height } => (row < *count).then_some(*height as f32),
+            Heights::Variable(prefix) => {
+                (row < self.len()).then(|| (prefix[row + 1] - prefix[row]) as f32)
+            }
+            Heights::Dynamic(index) => index.height(row),
+        }
+    }
+
+    /// Set one [dynamic](Self::dynamic) row's height. Returns `true` for an
+    /// accepted value, including a no-op. Static layouts, unknown rows and
+    /// invalid heights or totals return `false` without changing the list.
+    ///
+    /// Pins and queued reveal targets keep their row indices. A pending
+    /// anchor offset outside the resized row resets to the row's top.
+    /// To keep the visible record steady as earlier rows resize, capture
+    /// [Self::anchor] before editing and call [Self::restore] afterwards.
+    pub fn set_row_height(&mut self, row: usize, height: f32) -> bool {
+        let Heights::Dynamic(index) = &mut self.heights else {
+            return false;
+        };
+        if !index.set(row, height) {
+            return false;
+        }
+        if let Some(Scroll::Top(target, within)) = &mut self.scroll_to
+            && *target == row
+            && *within >= f64::from(height)
+        {
+            *within = 0.;
+        }
+        true
+    }
+
     /// Include this many rows above and below the viewport. Defaults to two.
     #[must_use]
     pub fn overscan(mut self, rows: usize) -> Self {
@@ -171,6 +238,7 @@ impl ListLayout {
         match &self.heights {
             Heights::Fixed { height, .. } => (offset / height).floor() as usize,
             Heights::Variable(prefix) => prefix.partition_point(|y| *y <= offset).saturating_sub(1),
+            Heights::Dynamic(index) => index.locate(offset).0,
         }
     }
 
@@ -198,6 +266,7 @@ impl ListLayout {
         match &self.heights {
             Heights::Fixed { count, .. } => *count,
             Heights::Variable(prefix) => prefix.len() - 1,
+            Heights::Dynamic(index) => index.len(),
         }
     }
     /// Whether the list contains no rows.
@@ -211,6 +280,7 @@ impl ListLayout {
         match &self.heights {
             Heights::Fixed { height, .. } => *height * row as f64,
             Heights::Variable(prefix) => prefix[row],
+            Heights::Dynamic(index) => index.position(row),
         }
     }
     /// Compute the visible rows plus overscan without consuming a scroll request.
@@ -231,6 +301,10 @@ impl ListLayout {
         let last = match &self.heights {
             Heights::Fixed { height, .. } => (end / height).ceil() as usize,
             Heights::Variable(prefix) => prefix.partition_point(|y| *y < end),
+            Heights::Dynamic(index) => {
+                let (row, top) = index.locate(end);
+                row + usize::from(top < end)
+            }
         };
         let rows =
             first.saturating_sub(self.overscan)..last.saturating_add(self.overscan).min(self.len());
@@ -311,7 +385,9 @@ impl ListLayout {
                     self.position(index) - self.position(next),
                 );
             }
-            let row_height = (self.position(index + 1) - self.position(index)) as f32;
+            let Some(row_height) = self.row_height(index) else {
+                continue;
+            };
             let row = Panel::column()
                 .height(row_height)
                 .justify(Justify::Center)

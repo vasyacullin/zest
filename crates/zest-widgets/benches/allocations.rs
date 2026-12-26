@@ -110,6 +110,24 @@ fn projection(keys: &[String], samples: usize) -> Result<(), Box<dyn std::error:
     Ok(())
 }
 
+fn row_heights(samples: usize) -> Result<(), &'static str> {
+    let mut list =
+        ListLayout::dynamic(std::iter::repeat_n(25., 100_000)).ok_or("invalid row heights")?;
+    let region = Region::new(ALLOCATOR);
+    for step in 0..samples {
+        let row = (step * 1_537) % list.len();
+        assert!(list.set_row_height(row, 72.));
+        let y = list.position(row);
+        assert_eq!(list.index_at(y), Some(row));
+        assert!(list.range(y, 250.).rows.contains(&row));
+        assert!(list.set_row_height(row, 25.));
+    }
+    let total = region.change();
+    report("Resize and locate a virtual row", total, samples);
+    assert_eq!((total.allocations, total.reallocations), (0, 0));
+    Ok(())
+}
+
 fn commands(samples: usize) -> Result<(), zest_paint::PaintError> {
     use zest_paint::{DisplayList, Painter, Quad};
     let draw = |p: &mut Painter<'_>| {
@@ -194,6 +212,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     declarations(&keys, samples)?;
     commands(samples)?;
     projection(&keys, samples)?;
+    row_heights(samples)?;
     for case in [
         Case::Labels,
         Case::Buttons,

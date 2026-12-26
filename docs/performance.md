@@ -95,6 +95,23 @@ clips and the traversal needs no temporary vectors. Call `reveal_plan`
 for the destination to obtain any required scroll adjustments. Both APIs
 work in logical layout coordinates, independently of rounded paint masks.
 
+## Variable row heights
+
+Run `cargo bench -p zest-widgets --bench row_heights --locked` to compare
+rebuilding a static prefix index and updating a dynamic list. The
+[benchmark](../crates/zest-widgets/benches/row_heights.rs) times one
+expansion or collapse, locating the row and computing the visible range
+among 10,000, 100,000 and 1,000,000 rows. It excludes initial construction,
+widget declarations and rendering.
+
+`ListLayout::fixed` uses constant storage. `ListLayout::variable` stores
+one cumulative height per boundary. `ListLayout::dynamic` stores the row
+heights as contiguous `f32` values and a segment tree over blocks of 32
+rows. An update recomputes one block and its ancestors without allocating.
+The index checks that `f64` can represent every prefix exactly using the
+spacing at the smallest row height. It conservatively rejects extreme
+height ratios. Display geometry still has the layout engine's `f32` precision.
+
 ## Plot frames
 
 Run `cargo bench -p zest-extras --bench plot --locked` to compare 300,

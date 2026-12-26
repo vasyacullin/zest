@@ -90,6 +90,11 @@ accessibility = ["desktop", "zest-platform/accessibility"]
 workspace = true
 
 [[example]]
+name = "build_history"
+required-features = ["desktop"]
+test = true
+
+[[example]]
 name = "dashboard"
 required-features = ["desktop", "extras"]
 test = true

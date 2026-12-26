@@ -729,6 +729,29 @@ the consumer with `LoadState::Cancelled`.
 with `resize_fixed`. It retains overscan and removes pins for deleted rows.
 An invalid total height or a variable layout returns `false` without changes.
 `ListLayout::variable` takes row heights and uses a prefix sum with binary search.
+
+For expandable rows, choose `ListLayout::dynamic`. Read the current height
+with `row_height` and change it with `set_row_height` in O(log n) time.
+Only dynamic lists accept individual changes. Invalid heights and indices
+leave the list intact. A successful update keeps pins and reveal requests.
+
+```rust
+use zest::prelude::*;
+
+let mut list = ListLayout::dynamic(std::iter::repeat_n(32., 100_000)).unwrap();
+let range = list.range(1604., 320.);
+let anchor = list.anchor(range.offset, |i| i).unwrap();
+assert!(list.set_row_height(12, 96.));
+assert_eq!(list.row_height(12), Some(96.));
+assert_eq!(list.position(anchor.key) + anchor.offset, 1668.);
+assert!(list.restore(&anchor, |&i| Some(i)));
+```
+
+When a click changes a row, record its index in the builder and resize it
+after `show` returns. Call `ui.request_repaint()` for the next frame.
+The [build history example](../examples/build_history.rs) keeps the same
+record visible when closing an expanded row above the viewport.
+
 The visible range, overscan and explicit pins invoke the row builder. Keep
 data and selections outside the rows. Use `show_keyed` to receive the same
 key used to identify each row. A duplicate pin never causes a second lookup.
