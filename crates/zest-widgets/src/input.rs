@@ -258,6 +258,48 @@ fn with_axis(node: &LayoutBox, axis: Axis, value: f64) -> Point<Logical> {
     }
 }
 
+// Store the grab point relative to the thumb. A virtual list can acquire
+// more rows between pointer events, shrinking the thumb below an old absolute grab.
+struct ThumbDrag {
+    owner: WidgetId,
+    axis: Axis,
+    fraction: f64,
+}
+
+impl ThumbDrag {
+    fn length(bar: ScrollbarGeometry) -> f64 {
+        match bar.axis() {
+            Axis::Column => bar.thumb().size.height,
+            Axis::Row => bar.thumb().size.width,
+        }
+    }
+
+    fn start(owner: &WidgetId, bar: ScrollbarGeometry, point: Point<Logical>) -> Option<Self> {
+        let grab = bar.grab_offset(point)?;
+        // ScrollbarGeometry guarantees a positive, finite thumb length.
+        Some(Self {
+            owner: owner.clone(),
+            axis: bar.axis(),
+            fraction: (grab / Self::length(bar)).clamp(0., 1.),
+        })
+    }
+
+    fn geometry<'a>(
+        &self,
+        layout: &'a LayoutSnapshot,
+    ) -> Option<(&'a LayoutBox, ScrollbarGeometry)> {
+        let node = layout.path_to_root(&self.owner).next()?;
+        Some((node, scrollbar(node, self.axis)?))
+    }
+
+    fn offset(&self, layout: &LayoutSnapshot, point: Point<Logical>) -> Option<Point<Logical>> {
+        let (node, bar) = self.geometry(layout)?;
+        let grab = self.fraction * Self::length(bar);
+        let offset = bar.drag_offset(node.local_point(point), grab)?;
+        Some(with_axis(node, self.axis, offset))
+    }
+}
+
 fn bar_at<'a>(
     layout: &'a LayoutSnapshot,
     scene: &Scene,
@@ -307,7 +349,7 @@ pub(crate) struct Input {
     resume_focus: Option<SemanticTarget>,
     pub editors: HashMap<WidgetId, ScrollMetrics>,
     pub bar: Option<(WidgetId, Axis)>,
-    bar_drag: Option<(WidgetId, Axis, f64)>,
+    bar_drag: Option<ThumbDrag>,
     touch: Option<touch::Contact>,
     activation: ActivationState,
 }
@@ -403,13 +445,8 @@ impl Input {
         if let Some(contact) = &mut self.touch {
             contact.reconcile(scene);
         }
-        if self.bar_drag.as_ref().is_some_and(|(id, axis, _)| {
-            !scene.input_allowed(id)
-                || layout
-                    .path_to_root(id)
-                    .next()
-                    .and_then(|node| scrollbar(node, *axis))
-                    .is_none()
+        if self.bar_drag.as_ref().is_some_and(|drag| {
+            !scene.input_allowed(&drag.owner) || drag.geometry(layout).is_none()
         }) {
             self.bar_drag = None;
         }
@@ -431,13 +468,9 @@ impl Input {
         // motion along its underlying headers, outside the popup columns.
         let mut changed = self.hover(scene, layout)
             || scene.modal_root().is_some_and(|id| id.role() == Role::Menu);
-        if let Some((id, axis, grab)) = &self.bar_drag {
-            if let Some(node) = layout.path_to_root(id).next()
-                && let Some(offset) =
-                    scrollbar(node, *axis).and_then(|b| b.drag_offset(node.local_point(p), *grab))
-            {
-                self.offsets
-                    .insert(id.clone(), with_axis(node, *axis, offset));
+        if let Some(drag) = &self.bar_drag {
+            if let Some(offset) = drag.offset(layout, p) {
+                self.offsets.insert(drag.owner.clone(), offset);
                 changed = true;
             }
         } else if let Some(id) = self.activation.captured().cloned()
@@ -805,8 +838,8 @@ impl Input {
                 {
                     self.activation.cancel(scene);
                     let position = node.local_point(position);
-                    if let Some(grab) = bar.grab_offset(position) {
-                        self.bar_drag = Some((node.id.clone(), bar.axis(), grab));
+                    if let Some(drag) = ThumbDrag::start(&node.id, bar, position) {
+                        self.bar_drag = Some(drag);
                     } else if let Some(part) = bar.hit_test(position) {
                         self.offsets.insert(
                             node.id.clone(),

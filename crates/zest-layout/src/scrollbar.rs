@@ -13,8 +13,9 @@ pub enum ScrollbarPart {
 }
 
 /// Shared logical geometry for painting/hitting a scrollbar. This owns no scene
-/// state or pointer capture. The caller retains the grab offset during a drag
-/// and cancels it when the track, viewport or content range changes.
+/// state or pointer capture. A grab offset is relative to the current thumb.
+/// If its length changes during a drag, scale the offset by the ratio of
+/// new to old length or cancel the drag. Cancel when the track disappears.
 ///
 /// ```
 /// use zest_core::geometry::{Point, Rect};

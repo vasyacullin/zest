@@ -3,6 +3,14 @@ mod support;
 use zest_widgets::prelude::*;
 
 fn scroll_frame(ctx: &mut Context, leading: usize, overflow: bool) -> Frame {
+    chart_frame(
+        ctx,
+        leading,
+        if overflow { (520., 460.) } else { (240., 140.) },
+    )
+}
+
+fn chart_frame(ctx: &mut Context, leading: usize, content: (f32, f32)) -> Frame {
     ctx.frame(FrameInput::new(480., 640.), |ui| {
         for n in 0..leading {
             ui.push_id(n, |ui| {
@@ -21,8 +29,8 @@ fn scroll_frame(ctx: &mut Context, leading: usize, overflow: bool) -> Frame {
                 ui.canvas(
                     "chart",
                     Style {
-                        width: Length::Px(if overflow { 520. } else { 240. }),
-                        height: Length::Px(if overflow { 460. } else { 140. }),
+                        width: Length::Px(content.0),
+                        height: Length::Px(content.1),
                         shrink: 0.,
                         ..Style::default()
                     },
@@ -144,4 +152,74 @@ fn clicking_the_scroll_track_pages_without_capturing_the_thumb() {
     ctx.handle_event(Event::Release(point));
     let after = scroll_frame(&mut ctx, 0, true);
     assert!(after.layout.boxes()[1].scroll.offset.y > 0.);
+}
+
+#[test]
+fn dragging_keeps_the_relative_grab_point_when_the_thumb_shrinks_or_grows() {
+    for horizontal in [false, true] {
+        for grow in [false, true] {
+            for touch in [false, true] {
+                let mut ctx = support::context();
+                ctx.root = Panel::column().fill();
+                let (short, long) = ((300., 190.), (2400., 1400.));
+                let (before, after) = if grow { (long, short) } else { (short, long) };
+                let frame = chart_frame(&mut ctx, 0, before);
+                let viewport = &frame.layout.boxes()[1];
+                let bounds = viewport.transformed_bounds();
+                let track = |distance: f64| {
+                    let origin = bounds.origin;
+                    if horizontal {
+                        Point::new(origin.x + 2. + distance, origin.y + bounds.size.height - 6.)
+                    } else {
+                        Point::new(origin.x + bounds.size.width - 6., origin.y + 2. + distance)
+                    }
+                };
+                // Both axes have tracks. Their lengths exclude the end cap and corner.
+                let extent = if horizontal {
+                    bounds.size.width
+                } else {
+                    bounds.size.height
+                };
+                let length = extent - 14.;
+                let thumb = |size: (f32, f32)| {
+                    let content = if horizontal { size.0 } else { size.1 };
+                    (length * extent / f64::from(content)).max(24.)
+                };
+                let press = track(0.75 * thumb(before));
+                let motion = |phase, position| Event::Touch {
+                    id: 7,
+                    phase,
+                    position,
+                };
+                assert!(ctx.handle_event(if touch {
+                    motion(TouchPhase::Start, press)
+                } else {
+                    Event::press(press)
+                }));
+                assert!(ctx.pointer_captured());
+                chart_frame(&mut ctx, 0, after);
+                assert!(ctx.pointer_captured());
+                // Hold the same point three quarters along the new thumb and
+                // drag it to 60% of its available travel.
+                let end = track(0.6 * (length - thumb(after)) + 0.75 * thumb(after));
+                if touch {
+                    assert!(ctx.handle_event(motion(TouchPhase::Move, end)));
+                    assert!(ctx.handle_event(motion(TouchPhase::End, end)));
+                } else {
+                    assert!(ctx.handle_event(Event::Move(end)));
+                    assert!(ctx.handle_event(Event::Release(end)));
+                }
+                let result = chart_frame(&mut ctx, 0, after);
+                let metrics = result.layout.scroll(&viewport.id).unwrap();
+                let expected: Point<Logical> = if horizontal {
+                    Point::new(metrics.max_offset.x * 0.6, 0.)
+                } else {
+                    Point::new(0., metrics.max_offset.y * 0.6)
+                };
+                assert!((metrics.offset.x - expected.x).abs() < 1e-8);
+                assert!((metrics.offset.y - expected.y).abs() < 1e-8);
+                assert!(!ctx.pointer_captured());
+            }
+        }
+    }
 }
