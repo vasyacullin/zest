@@ -139,7 +139,7 @@ impl NativeRenderer {
             ));
         }
         self.validate_extent(width, height)?;
-        let batch = self.prepare(primitives, list, scale, width, height)?;
+        self.prepare_frame(primitives, list, scale, [width, height])?;
         let row = width * 4;
         let pitch = row.next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
         let size = u64::from(pitch) * u64::from(height);
@@ -171,7 +171,7 @@ impl NativeRenderer {
         });
         self.check()?;
         let view = target.create_view(&Default::default());
-        let (mut encoder, stats) = self.encode(&view, batch)?;
+        let (mut encoder, stats) = self.encode(&view)?;
         encoder.copy_texture_to_buffer(
             target.as_image_copy(),
             wgpu::TexelCopyBufferInfo {

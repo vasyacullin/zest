@@ -70,6 +70,8 @@ pub(crate) struct NativeRenderer {
     images: ResourceArena<ImageResource, wgpu::BindGroup>,
     retired: Vec<(u64, wgpu::BindGroup)>,
     uploads: upload::UploadRing,
+    // CPU storage can be reused as soon as queue writes have copied it.
+    batch: Batch,
     instances: [Option<wgpu::Buffer>; 2],
     mask_slots: [Option<masks::Slot>; 2],
     slot: usize,
@@ -241,6 +243,7 @@ impl NativeRenderer {
             images: ResourceArena::default(),
             retired: Vec::new(),
             uploads,
+            batch: Batch::default(),
             instances: [None, None],
             mask_slots: [None, None],
             slot: 0,
@@ -327,6 +330,7 @@ impl NativeRenderer {
             self.poll(wgpu::PollType::Poll)?;
         }
         self.multisampled = None;
+        self.batch = Batch::default();
         self.instances = [None, None];
         self.mask_slots = [None, None];
         self.surfaces.clear();
@@ -364,12 +368,12 @@ impl NativeRenderer {
 
     fn prepare(
         &self,
+        batch: &mut Batch,
         primitives: impl ExactSizeIterator<Item = Primitive>,
         list: &DisplayList,
         scale: ScaleFactor,
-        width: u32,
-        height: u32,
-    ) -> Result<Batch, RenderError> {
+        size: [u32; 2],
+    ) -> Result<(), RenderError> {
         self.check()?;
         let limits = self.device.limits();
         let needs_table = !list.rounded_clips().is_empty() || !list.gradients().is_empty();
@@ -386,15 +390,15 @@ impl NativeRenderer {
         } else {
             batch::PaintTable::default()
         };
-        let batch = batch::prepare(
+        batch::prepare_into(
+            batch,
             primitives,
             scale,
-            width,
-            height,
+            size,
             limits.max_buffer_size,
             table,
         )?;
-        for draw in batch.plan.passes.iter().flat_map(|pass| &pass.draws) {
+        for draw in batch.plan.passes().iter().flat_map(|pass| &pass.draws) {
             if let batch::Source::Texture(Some(id)) = draw.source
                 && self.images.get(&id).is_none()
             {
@@ -405,8 +409,28 @@ impl NativeRenderer {
             self.clipped.get_or_init(|| masks::Pipeline::new(self));
             self.check()?;
         }
-        self.prepare_targets(&batch.plan, needs_table)?;
-        Ok(batch)
+        self.prepare_targets(&batch.plan, needs_table)
+    }
+
+    fn prepare_frame(
+        &mut self,
+        primitives: impl ExactSizeIterator<Item = Primitive>,
+        list: &DisplayList,
+        scale: ScaleFactor,
+        size: [u32; 2],
+    ) -> Result<(), RenderError> {
+        // Preparation also needs the renderer's resources and pipelines.
+        // Return the buffers even on validation failure or skipped presentation.
+        let mut batch = std::mem::take(&mut self.batch);
+        let result = self.prepare(&mut batch, primitives, list, scale, size);
+        self.batch = batch;
+        result
+    }
+
+    fn presentation(&self) -> Result<&Presentation, RenderError> {
+        self.presentation
+            .as_ref()
+            .ok_or_else(|| error("present", "no window surface"))
     }
 
     pub(crate) fn render(
@@ -415,20 +439,17 @@ impl NativeRenderer {
         list: &DisplayList,
         scale: ScaleFactor,
     ) -> Result<RenderStatus, RenderError> {
-        let p = self
-            .presentation
-            .as_ref()
-            .ok_or_else(|| error("present", "no window surface"))?;
+        let p = self.presentation()?;
         let (width, height) = (p.config.width, p.config.height);
         if width == 0 || height == 0 {
             return Ok(RenderStatus::Suspended);
         }
-        let batch = self.prepare(primitives, list, scale, width, height)?;
+        self.prepare_frame(primitives, list, scale, [width, height])?;
         use wgpu::CurrentSurfaceTexture as Current;
         use zest_core::frame_trace::{self, Phase};
         let acquired = {
             let _acquire = frame_trace::span(Phase::Wsi);
-            p.surface.get_current_texture()
+            self.presentation()?.surface.get_current_texture()
         };
         let (frame, suboptimal) = match acquired {
             Current::Success(frame) => (frame, false),
@@ -437,7 +458,10 @@ impl NativeRenderer {
             Current::Outdated => return Ok(RenderStatus::NeedsResize),
             Current::Lost => {
                 self.check()?;
-                let p = self.presentation.as_mut().unwrap();
+                let p = self
+                    .presentation
+                    .as_mut()
+                    .ok_or_else(|| error("present", "no window surface"))?;
                 p.surface = p
                     .instance
                     .create_surface(p.window.clone())
@@ -450,7 +474,7 @@ impl NativeRenderer {
             }
         };
         let view = frame.texture.create_view(&Default::default());
-        let (encoder, stats) = self.encode(&view, batch)?;
+        let (encoder, stats) = self.encode(&view)?;
         {
             let _submit = frame_trace::span(Phase::Submit);
             self.submit(encoder)?;
@@ -471,9 +495,9 @@ impl NativeRenderer {
     fn encode(
         &mut self,
         view: &wgpu::TextureView,
-        batch: Batch,
     ) -> Result<(wgpu::CommandEncoder, FrameStats), RenderError> {
         self.ensure_attachment(view.texture().size())?;
+        let batch = &self.batch;
         let bytes = batch.bytes.len() as u64;
         let slot = &mut self.instances[self.slot];
         if bytes > slot.as_ref().map_or(0, wgpu::Buffer::size) {
@@ -544,7 +568,7 @@ impl NativeRenderer {
             });
             if bytes > 0 {
                 let buffer = self.instances[self.slot].as_ref().unwrap();
-                let root = &batch.plan.passes[0];
+                let root = &batch.plan.passes()[0];
                 self.record(
                     &mut pass,
                     buffer,
@@ -589,7 +613,8 @@ impl NativeRenderer {
     ) -> Result<PreparedBundle, RenderError> {
         use wgpu::util::DeviceExt;
         self.validate_extent(width, height)?;
-        let batch = self.prepare(primitives, list, scale, width, height)?;
+        let mut batch = Batch::default();
+        self.prepare(&mut batch, primitives, list, scale, [width, height])?;
         // A bundle can be replayed in any order. Never point it at a mutable
         // frame slot that another render could overwrite before submission.
         let instances = (!batch.bytes.is_empty()).then(|| {

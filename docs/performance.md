@@ -26,6 +26,21 @@ per widget. A label can change text metrics without changing the hierarchy.
 When all inputs match, sync allocates no internal storage and computing at
 the same viewport reuses the previous snapshot.
 
+## GPU batch preparation
+
+Each renderer keeps CPU space for packed instances (88 bytes each), layer
+passes, draw commands, the nesting stack and offscreen target descriptions.
+Only passes used by the current frame can submit draws. An empty frame
+retains the capacity of previous layers, so hiding and showing a panel can
+reuse those buffers. The CPU storage is shared by presentation and capture.
+Prepared render bundles have independent storage and can be replayed in
+any order. Call `Renderer::trim_memory()` under memory pressure or after
+closing a large scene to release the retained space.
+
+The GPU still alternates two instance buffers. `FrameStats::uploaded_bytes`
+measures the current payload and `vertex_capacity` reports GPU capacity
+for the active slot. Neither value measures CPU allocation traffic.
+
 ## Widget frames
 
 Run the [CPU benchmark](../crates/zest-widgets/benches/frames.rs) from the

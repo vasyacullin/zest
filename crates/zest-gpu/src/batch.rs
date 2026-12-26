@@ -20,6 +20,7 @@ pub(crate) struct Draw {
     pub first: u32,
     pub count: u32,
 }
+#[derive(Default)]
 pub(crate) struct Batch {
     pub bytes: Vec<u8>,
     pub plan: Plan,
@@ -27,14 +28,14 @@ pub(crate) struct Batch {
     pub clip_bytes: usize,
 }
 
-pub(crate) fn prepare(
+pub(crate) fn prepare_into(
+    batch: &mut Batch,
     primitives: impl ExactSizeIterator<Item = Primitive>,
     scale: ScaleFactor,
-    width: u32,
-    height: u32,
+    [width, height]: [u32; 2],
     max_bytes: u64,
     mut table: PaintTable<'_>,
-) -> Result<Batch, RenderError> {
+) -> Result<(), RenderError> {
     if width == 0 || height == 0 {
         return Err(error("batch", "nonzero target dimensions are required"));
     }
@@ -48,11 +49,12 @@ pub(crate) fn prepare(
                 "instance data exceeds adapter buffer or draw limits",
             )
         })?;
-    let mut bytes = Vec::new();
+    let bytes = &mut batch.bytes;
+    bytes.clear();
     bytes
-        .try_reserve_exact(len)
+        .try_reserve(len)
         .map_err(|e| error("instance allocation", e))?;
-    let mut plan = plan::Planner::new(primitives.len(), [width, height]);
+    let mut plan = plan::Planner::new(&mut batch.plan, primitives.len(), [width, height]);
     let clip_bytes = table.bytes.len();
     let dpi = scale.get();
     let ndc_x = |x| (2.0 * x / f64::from(width) - 1.0) as f32;
@@ -325,15 +327,33 @@ pub(crate) fn prepare(
             index,
             image,
             matches!(primitive, Primitive::Backdrop { .. }),
-            &mut bytes,
+            bytes,
         );
     }
-    Ok(Batch {
-        bytes,
-        plan: plan.finish(),
-        table: table.bytes,
-        clip_bytes,
-    })
+    plan.finish()?;
+    batch.table = table.bytes;
+    batch.clip_bytes = clip_bytes;
+    Ok(())
+}
+
+#[cfg(test)]
+pub(crate) fn prepare(
+    primitives: impl ExactSizeIterator<Item = Primitive>,
+    scale: ScaleFactor,
+    width: u32,
+    height: u32,
+    max_bytes: u64,
+) -> Result<Batch, RenderError> {
+    let mut batch = Batch::default();
+    prepare_into(
+        &mut batch,
+        primitives,
+        scale,
+        [width, height],
+        max_bytes,
+        PaintTable::default(),
+    )?;
+    Ok(batch)
 }
 
 #[cfg(test)]
@@ -400,20 +420,12 @@ mod tests {
             blur,
             quad(),
         ];
-        let batch = prepare(
-            items.into_iter(),
-            ScaleFactor::default(),
-            128,
-            128,
-            4096,
-            PaintTable::default(),
-        )
-        .unwrap();
+        let batch = prepare(items.into_iter(), ScaleFactor::default(), 128, 128, 4096).unwrap();
         let plan = batch.plan;
-        assert_eq!(plan.passes.len(), 3);
-        assert_eq!(plan.passes[0].draws.len(), 4);
-        assert_eq!(plan.passes[1].draws.len(), 4);
-        assert_eq!(plan.passes[2].draws.len(), 1);
+        assert_eq!(plan.passes().len(), 3);
+        assert_eq!(plan.passes()[0].draws.len(), 4);
+        assert_eq!(plan.passes()[1].draws.len(), 4);
+        assert_eq!(plan.passes()[2].draws.len(), 1);
         assert_eq!(
             plan.targets
                 .iter()
@@ -422,7 +434,7 @@ mod tests {
             [(2, 1, false), (1, 2, true), (1, 4, false), (0, 2, true),]
         );
         for (i, target) in plan.targets.iter().enumerate() {
-            for draw in &plan.passes[target.pass].draws[..target.end] {
+            for draw in &plan.passes()[target.pass].draws[..target.end] {
                 if let Source::Target(j) = draw.source {
                     assert!(j < i);
                 }
@@ -434,17 +446,64 @@ mod tests {
             vec![layer(usize::MAX), quad()],
             vec![layer(2), layer(2), quad(), quad()],
         ] {
-            assert!(
-                prepare(
-                    items.into_iter(),
-                    ScaleFactor::default(),
-                    128,
-                    128,
-                    4096,
-                    PaintTable::default()
-                )
-                .is_err()
-            );
+            assert!(prepare(items.into_iter(), ScaleFactor::default(), 128, 128, 4096).is_err());
+        }
+    }
+
+    #[test]
+    fn reuses_nested_buffers_across_empty_resized_and_rejected_frames() {
+        let layer = |count| Primitive::Layer {
+            layer: zest_paint::Layer::opacity(0.5),
+            count,
+        };
+        let nested = [layer(3), quad(), layer(1), quad(), quad()];
+        let mut batch = Batch::default();
+        let pack = |batch: &mut Batch, items: &[Primitive], size| {
+            prepare_into(
+                batch,
+                items.iter().copied(),
+                ScaleFactor::default(),
+                size,
+                4096,
+                PaintTable::default(),
+            )
+        };
+        pack(&mut batch, &nested, [128; 2]).unwrap();
+        let bytes = batch.bytes.clone();
+        let instances = batch.bytes.as_ptr();
+        let targets = batch.plan.targets.as_ptr();
+        let passes = batch.plan.passes().as_ptr();
+        let draws: Vec<_> = batch
+            .plan
+            .passes()
+            .iter()
+            .map(|pass| (pass.draws.as_ptr(), pass.draws.clone()))
+            .collect();
+        assert_eq!(draws.len(), 3);
+        assert_eq!(batch.plan.targets.len(), 2);
+
+        // Reject while the outer layer is open, then submit a smaller frame.
+        assert!(pack(&mut batch, &[layer(1), layer(10)], [128; 2]).is_err());
+        assert!(pack(&mut batch, &nested, [0, 64]).is_err());
+        pack(&mut batch, &[], [64, 32]).unwrap();
+        assert!(batch.bytes.is_empty());
+        assert!(batch.plan.targets.is_empty());
+        assert_eq!(batch.plan.passes().len(), 1);
+        assert_eq!(batch.plan.passes()[0].size, [64, 32]);
+        assert_eq!(batch.plan.draw_calls(), 0);
+        pack(&mut batch, &[quad(), quad()], [64, 32]).unwrap();
+        assert_eq!(batch.plan.draw_calls(), 1);
+        assert_eq!(batch.plan.passes()[0].draws[0].count, 2);
+
+        pack(&mut batch, &nested, [128; 2]).unwrap();
+        assert_eq!(batch.bytes, bytes);
+        assert_eq!(batch.bytes.as_ptr(), instances);
+        assert_eq!(batch.plan.targets.as_ptr(), targets);
+        assert_eq!(batch.plan.passes().as_ptr(), passes);
+        assert_eq!(batch.plan.passes().len(), draws.len());
+        for (pass, (storage, expected)) in batch.plan.passes().iter().zip(draws) {
+            assert_eq!(pass.draws.as_ptr(), storage);
+            assert_eq!(pass.draws, expected);
         }
     }
 
@@ -467,10 +526,9 @@ mod tests {
             256,
             256,
             4096,
-            PaintTable::default(),
         )
         .unwrap();
-        assert_eq!(batch.plan.passes[1].size, [143, 107]);
+        assert_eq!(batch.plan.passes()[1].size, [143, 107]);
     }
     #[test]
     fn fractional_dpi_uv_and_premultiplied_layout() {
@@ -480,7 +538,6 @@ mod tests {
             300,
             150,
             4096,
-            PaintTable::default(),
         )
         .unwrap();
         let floats: Vec<_> = batch
@@ -509,11 +566,10 @@ mod tests {
             100,
             100,
             4096,
-            PaintTable::default(),
         )
         .unwrap();
         assert_eq!(
-            batch.plan.passes[0].draws,
+            batch.plan.passes()[0].draws,
             [
                 Draw {
                     source: Source::Texture(Some(id)),
@@ -539,22 +595,14 @@ mod tests {
                 100,
                 100,
                 INSTANCE_BYTES as u64,
-                PaintTable::default(),
             )
             .is_err()
         );
         assert!(
-            prepare(
-                [].into_iter(),
-                ScaleFactor::default(),
-                100,
-                100,
-                0,
-                PaintTable::default()
-            )
-            .unwrap()
-            .bytes
-            .is_empty()
+            prepare([].into_iter(), ScaleFactor::default(), 100, 100, 0,)
+                .unwrap()
+                .bytes
+                .is_empty()
         );
     }
     #[test]
@@ -571,21 +619,10 @@ mod tests {
                     100,
                     100,
                     4096,
-                    PaintTable::default(),
                 )
                 .is_err()
             );
         }
-        assert!(
-            prepare(
-                [quad()].into_iter(),
-                ScaleFactor::default(),
-                0,
-                0,
-                4096,
-                PaintTable::default()
-            )
-            .is_err()
-        );
+        assert!(prepare([quad()].into_iter(), ScaleFactor::default(), 0, 0, 4096,).is_err());
     }
 }

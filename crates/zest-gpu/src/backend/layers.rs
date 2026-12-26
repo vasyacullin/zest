@@ -10,7 +10,7 @@ fn check_budget(plan: &batch::Plan, pixel_bytes: u64, samples: u32) -> Result<()
     let mut attachments = HashSet::new();
     let mut total = 0u64;
     for target in &plan.targets {
-        let size @ [w, h] = plan.passes[target.pass].size;
+        let size @ [w, h] = plan.passes()[target.pass].size;
         let pixels = u64::from(w) * u64::from(h);
         let bytes = pixels.saturating_mul(pixel_bytes);
         // Round up small surfaces to account for texture alignment. One
@@ -148,7 +148,7 @@ impl NativeRenderer {
         let mut reused = 0;
         let mut attachments = None;
         for (i, target) in plan.targets.iter().enumerate() {
-            let commands = &plan.passes[target.pass];
+            let commands = &plan.passes()[target.pass];
             let clear = if commands.marker.is_some() {
                 wgpu::Color::TRANSPARENT
             } else {
@@ -237,7 +237,7 @@ impl NativeRenderer {
             self.record(
                 &mut pass,
                 buffer,
-                &plan.passes[target.pass],
+                &plan.passes()[target.pass],
                 target.end,
                 masks,
                 &self.surfaces[..i],
@@ -272,12 +272,12 @@ impl NativeRenderer {
         let mut bundles = Vec::with_capacity(surfaces.len());
         for (i, target) in plan.targets.iter().enumerate() {
             bundles.push(record(
-                &plan.passes[target.pass],
+                &plan.passes()[target.pass],
                 target.end,
                 &surfaces[..i],
             ));
         }
-        let root = &plan.passes[0];
+        let root = &plan.passes()[0];
         let output = record(root, root.draws.len(), &surfaces);
         self.check()?;
         Ok(PreparedBundle {
@@ -351,15 +351,8 @@ mod tests {
             })
         })
         .unwrap();
-        let batch = batch::prepare(
-            list.primitives(),
-            ScaleFactor::default(),
-            4096,
-            4096,
-            4096,
-            batch::PaintTable::default(),
-        )
-        .unwrap();
+        let batch =
+            batch::prepare(list.primitives(), ScaleFactor::default(), 4096, 4096, 4096).unwrap();
         assert_eq!(batch.plan.targets.len(), 3);
         // Three resolves plus the shared 4x attachment fit only at 4 bytes/px.
         assert!(check_budget(&batch.plan, 4, 4).is_ok());

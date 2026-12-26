@@ -359,8 +359,9 @@ impl Renderer {
         self.inner.wait_idle()
     }
 
-    /// Release transient draw buffers, the MSAA target and idle staging
-    /// storage without waiting for the GPU or polling a host-owned device.
+    /// Release reusable CPU batch storage, transient GPU draw buffers, the
+    /// MSAA target and idle staging storage without waiting for the GPU or
+    /// polling a host-owned device.
     /// Uploaded and registered images, pipelines and surfaces remain valid.
     pub fn trim_memory(&mut self) -> Result<(), RenderError> {
         self.inner.trim_memory()

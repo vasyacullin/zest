@@ -3,6 +3,7 @@
 //! layer. A target may only sample textures produced earlier in the list.
 use super::{Draw, INSTANCE_BYTES, ImageId, RenderError, Source, error};
 
+#[derive(Default)]
 pub(crate) struct Pass {
     pub draws: Vec<Draw>,
     pub marker: Option<u32>,
@@ -15,17 +16,39 @@ pub(crate) struct Target {
     pub backdrop: bool,
 }
 
+#[derive(Default)]
 pub(crate) struct Plan {
-    /// The first pass is the output surface. The rest have layer markers.
-    pub passes: Vec<Pass>,
+    // Keep unused passes and their draw buffers when a layer disappears.
+    // Only the live prefix may be validated, recorded or submitted.
+    storage: Vec<Pass>,
+    used: usize,
     pub targets: Vec<Target>,
+    stack: Vec<Open>,
 }
 
 impl Plan {
+    /// The first pass is the output surface. The rest have layer markers.
+    pub(crate) fn passes(&self) -> &[Pass] {
+        &self.storage[..self.used]
+    }
+
+    fn start_pass(&mut self, marker: Option<u32>, size: [u32; 2]) -> usize {
+        let index = self.used;
+        if index == self.storage.len() {
+            self.storage.push(Pass::default());
+        }
+        let pass = &mut self.storage[index];
+        pass.draws.clear();
+        pass.marker = marker;
+        pass.size = size;
+        self.used += 1;
+        index
+    }
+
     pub(crate) fn draw_calls(&self) -> u32 {
         self.targets
             .iter()
-            .fold(self.passes[0].draws.len() as u32, |total, target| {
+            .fold(self.passes()[0].draws.len() as u32, |total, target| {
                 total.saturating_add(target.end as u32)
             })
     }
@@ -35,22 +58,22 @@ impl Plan {
             .iter()
             .filter(|target| !target.backdrop)
             .map(|target| {
-                let [w, h] = self.passes[target.pass].size;
+                let [w, h] = self.passes()[target.pass].size;
                 u64::from(w) * u64::from(h)
             })
             .sum()
     }
 }
 
-pub(super) struct Planner {
-    plan: Plan,
+pub(super) struct Planner<'a> {
+    plan: &'a mut Plan,
     active: usize,
-    stack: Vec<Open>,
     len: usize,
 }
 
 struct Open {
     parent: usize,
+    marker: u32,
     end: usize,
     first_target: usize,
     bounds: Bounds,
@@ -95,42 +118,31 @@ impl Bounds {
     }
 }
 
-impl Planner {
-    pub(super) fn new(len: usize, size: [u32; 2]) -> Self {
-        Self {
-            plan: Plan {
-                passes: vec![Pass {
-                    draws: Vec::new(),
-                    marker: None,
-                    size,
-                }],
-                targets: Vec::new(),
-            },
-            active: 0,
-            stack: Vec::new(),
-            len,
-        }
+impl<'a> Planner<'a> {
+    pub(super) fn new(plan: &'a mut Plan, len: usize, size: [u32; 2]) -> Self {
+        plan.targets.clear();
+        plan.stack.clear();
+        plan.used = 0;
+        let active = plan.start_pass(None, size);
+        Self { plan, active, len }
     }
 
     pub(super) fn open(&mut self, index: usize, count: usize) -> Result<(), RenderError> {
-        let limit = self.stack.last().map_or(self.len, |open| open.end);
+        let limit = self.plan.stack.last().map_or(self.len, |open| open.end);
         let end = (index + 1)
             .checked_add(count)
             .filter(|&end| count > 0 && end <= limit)
             .ok_or_else(|| error("layer", "invalid nested command range"))?;
-        self.stack.push(Open {
+        let marker = index as u32;
+        self.plan.stack.push(Open {
             parent: self.active,
+            marker,
             end,
             first_target: self.plan.targets.len(),
             bounds: Bounds::empty(),
             blur: false,
         });
-        self.active = self.plan.passes.len();
-        self.plan.passes.push(Pass {
-            draws: Vec::new(),
-            marker: Some(index as u32),
-            size: [0; 2],
-        });
+        self.active = self.plan.start_pass(Some(marker), [0; 2]);
         Ok(())
     }
 
@@ -140,7 +152,7 @@ impl Planner {
         [dx, dy]: [f32; 2],
         triangle: Option<[f32; 2]>,
     ) {
-        if let Some(open) = self.stack.last_mut() {
+        if let Some(open) = self.plan.stack.last_mut() {
             open.bounds.include([x, y]);
             open.bounds.include([r, b]);
             if let Some(third) = triangle {
@@ -156,7 +168,7 @@ impl Planner {
         let index = self.plan.targets.len();
         self.plan.targets.push(Target {
             pass: self.active,
-            end: self.plan.passes[self.active].draws.len(),
+            end: self.plan.storage[self.active].draws.len(),
             backdrop,
         });
         Source::Target(index)
@@ -170,14 +182,14 @@ impl Planner {
         bytes: &mut [u8],
     ) {
         let source = if backdrop {
-            if let Some(open) = self.stack.last_mut() {
+            if let Some(open) = self.plan.stack.last_mut() {
                 open.blur = true;
             }
             self.resolve(true)
         } else {
             Source::Texture(image)
         };
-        let draws = &mut self.plan.passes[self.active].draws;
+        let draws = &mut self.plan.storage[self.active].draws;
         if let Some(last) = draws.last_mut()
             && let Source::Texture(previous) = &mut last.source
             && !backdrop
@@ -193,26 +205,25 @@ impl Planner {
                 count: 1,
             });
         }
-        while self.stack.last().is_some_and(|open| open.end == index + 1) {
-            self.close(bytes);
+        while let Some(open) = self.plan.stack.pop_if(|open| open.end == index + 1) {
+            self.close(open, bytes);
         }
     }
 
-    fn close(&mut self, bytes: &mut [u8]) {
-        let open = self.stack.pop().unwrap();
-        let [width, height] = self.plan.passes[0].size;
+    fn close(&mut self, open: Open, bytes: &mut [u8]) {
+        let [width, height] = self.plan.storage[0].size;
         let Some([left, top, w, h]) = open.bounds.crop([width, height], open.blur) else {
             self.plan.targets.truncate(open.first_target);
             self.active = open.parent;
             return;
         };
-        if let Some(parent) = self.stack.last_mut() {
+        if let Some(parent) = self.plan.stack.last_mut() {
             parent.bounds.include(open.bounds.min);
             parent.bounds.include(open.bounds.max);
         }
-        let pass = &mut self.plan.passes[self.active];
+        let pass = &mut self.plan.storage[self.active];
         pass.size = [w, h];
-        let marker = pass.marker.unwrap();
+        let marker = open.marker;
         let start = marker as usize * INSTANCE_BYTES;
         let x = |n| (2. * f64::from(n) / f64::from(width) - 1.) as f32;
         let y = |n| (1. - 2. * f64::from(n) / f64::from(height)) as f32;
@@ -227,15 +238,17 @@ impl Planner {
         write(64, [left as f32, top as f32, width as f32, height as f32]);
         let source = self.resolve(false);
         self.active = open.parent;
-        self.plan.passes[self.active].draws.push(Draw {
+        self.plan.storage[self.active].draws.push(Draw {
             source,
             first: marker,
             count: 1,
         });
     }
 
-    pub(super) fn finish(self) -> Plan {
-        debug_assert!(self.stack.is_empty());
-        self.plan
+    pub(super) fn finish(self) -> Result<(), RenderError> {
+        if !self.plan.stack.is_empty() {
+            return Err(error("layer", "incomplete nested command range"));
+        }
+        Ok(())
     }
 }

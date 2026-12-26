@@ -121,6 +121,15 @@ fn check_filters_and_images(gpu: &mut Renderer) {
         gpu.capture_list(&list, ScaleFactor::default(), 128, 96)
             .is_err()
     );
+    // Stale texture handles in unused layer passes must not poison later frames.
+    let empty = DisplayList::build(|_| Ok(())).unwrap();
+    let clear = gpu
+        .capture_list(&empty, ScaleFactor::default(), 32, 16)
+        .unwrap();
+    assert_eq!(gpu.last_frame_stats().draw_calls, 0);
+    assert_eq!(gpu.last_frame_stats().uploaded_bytes, 0);
+    assert_eq!(gpu.last_frame_stats().layer_count, 0);
+    assert_eq!(pixel(&clear, 0, 0), pixel(&clear, 31, 15));
     let hidden = DisplayList::build(|p| {
         p.quad(background())?;
         p.with_opacity(0., |p| p.image(Image::new(id, background().bounds)))?;
