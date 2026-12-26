@@ -56,6 +56,8 @@ pub use zest_widgets as widgets;
 #[cfg(feature = "widgets")]
 pub mod prelude {
     #[cfg(feature = "desktop")]
-    pub use zest_platform::{DesktopWindow, WindowOptions, run, run_windows, run_with};
+    pub use zest_platform::{
+        DesktopWindow, PlatformStyle, WindowOptions, run, run_windows, run_with,
+    };
     pub use zest_widgets::prelude::*;
 }

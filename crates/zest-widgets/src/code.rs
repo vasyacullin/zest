@@ -43,8 +43,7 @@ fn analyze(text: &str, theme: Theme, symbols: &[String], caret: Option<usize>) -
     use rustc_lexer::{LiteralKind, TokenKind};
     let mut source = Source::default();
     let p = theme.colors;
-    let [r, g, b, _] = p.surface.linear();
-    let dark = 0.2126 * r + 0.7152 * g + 0.0722 * b < 0.179;
+    let dark = theme.is_dark();
     let high_contrast = theme.colors == Theme::high_contrast().colors;
     let token_color = |light, dark_value, fallback| {
         if high_contrast {

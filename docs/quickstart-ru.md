@@ -7,6 +7,7 @@
 | Команда | Что попробовать |
 | --- | --- |
 | `cargo run -p zest-gallery --locked` | Откройте **Colors**, измените цвет заката и нажмите **Source**, чтобы посмотреть код этой страницы. |
+| `cargo run -p zest-gallery --example settings --locked` | В настройках Zest выберите [светлую](settings-light.png) или [тёмную](settings-dark.png) тему, цвет акцента и размер элементов. |
 | `cargo run -p zest-gallery --locked -- --page menus` | Откройте [многоуровневое меню](menus.png) и измените рисунок через верхнюю строку или боковой список. |
 | `cargo run -p zest-gallery --locked -- --page gradients` | Настройте [градиент](gradients.png) и нажмите **Copy Rust**, чтобы скопировать код заливки. |
 | `cargo run -p zest-gallery --locked -- --page layers --samples 4` | Откройте [редактор слоёв](layers.png), выберите **Boats** и уменьшите непрозрачность парусников. |
@@ -17,6 +18,26 @@
 В галерее Ctrl+K открывает команды, Ctrl+Shift+T — редактор темы, а Ctrl+Shift+I
 — инспектор виджетов. На macOS вместо Ctrl используйте Command. Изменения
 в дневнике хранятся до завершения процесса.
+
+### Metal на Intel Mac
+
+На некоторых Intel Mac с macOS 15 создание устройства Metal завершается
+ошибкой `Parent device is lost`. Если в журнале `wgpu` есть сообщение
+`invalid value 'metal3.2'`, запустите галерею из корня репозитория
+с помощью Python 3.
+
+```sh
+python3 tools/metal31.py run -p zest-gallery --locked
+python3 tools/metal31.py run -p zest-gallery --example settings --locked
+```
+
+[Скрипт](../tools/metal31.py) выбирает Metal Shading Language 3.1 для
+Intel Mac с macOS 15 в локальной копии `wgpu-hal 30.0.1` внутри `target`.
+Подмена действует только для этой команды Cargo. На Radeon R9 M370X
+галерея запускается, но 3D-превью Workbench может вызвать сброс GPU.
+На Intel Iris Pro возможна отдельная ошибка компилятора Metal.
+
+### Инспектор и замеры
 
 В любом окне стандартного хоста Zest нажмите **F12**, чтобы открыть
 [инспектор](devtools.md). Включите выбор мышью и щёлкните по виджету.
@@ -140,14 +161,15 @@ fn preview(ui: &mut Ui<'_>) {
 ### Системное оформление
 
 По умолчанию Zest сохраняет тему приложения. Чтобы использовать цвета,
-шрифты и размеры элементов управления платформы, включите опцию у окна.
+шрифты и размеры элементов управления платформы, включите опцию у окна. В пакете с crates.io версии 0.3.0 используйте
+`.with_native_theme(true)`. В примере ниже показан новый API локальной сборки.
 Если системный шрифт недоступен, Zest использует встроенные шрифты.
 
 ```rust
 use zest::prelude::*;
 
 fn main() -> zest::desktop::Result {
-    let options = WindowOptions::new("Заметки").with_native_theme(true);
+    let options = WindowOptions::new("Заметки").with_platform_style(PlatformStyle::Native);
     run_with(options, Context::new(), |ui| {
         ui.heading("Заметки");
         if ui.button("Закрыть").clicked() {
@@ -157,8 +179,19 @@ fn main() -> zest::desktop::Result {
 }
 ```
 
-Studio включает эту опцию при запуске. Добавьте `-- --classic`, чтобы
-сравнить с базовой темой Zest. Подробности есть в [руководстве](themes.md).
+На macOS окно использует системную рамку. Zest получает от AppKit цвета,
+размер шрифта и параметры доступности, а виджеты рисует на GPU. Для
+предпросмотра на любой платформе задайте `ctx.theme = Theme::macos(false)`
+для светлого оформления или `Theme::macos(true)` для тёмного.
+
+В [примере настроек](../demos/gallery/examples/settings.rs) нажмите ⌘F,
+введите «шрифт» и нажмите Enter. Сочетания ⌘1–⌘5 открывают разделы.
+Изменения действуют только в окне примера до его закрытия.
+
+Метод `.with_native_theme(true)` по-прежнему включает системное оформление.
+Studio включает системное оформление при запуске. На macOS оно сохраняет
+системную строку заголовка и кнопки окна. Добавьте `-- --classic`, чтобы
+сравнить с базовой темой и заголовком Zest. Подробности есть в [руководстве](themes.md).
 
 ### Запуск в Windows
 

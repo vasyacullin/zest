@@ -77,6 +77,15 @@ impl Color {
         }))
     }
 
+    pub(crate) fn contrasting_text(self) -> Self {
+        let [r, g, b, _] = self.linear();
+        if 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.179 {
+            Self::BLACK
+        } else {
+            Self::WHITE
+        }
+    }
+
     /// Convert straight linear RGBA into sRGB bytes, including straight alpha.
     /// Reject nonfinite channels and values outside the unit interval.
     pub fn from_linear([r, g, b, a]: [f32; 4]) -> Option<Self> {
@@ -148,6 +157,19 @@ pub struct Palette {
     pub danger: Color,
 }
 
+/// Geometry and painting of standard Zest controls, independent of the color palette.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "theme-files",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "lowercase")
+)]
+pub enum ControlStyle {
+    #[default]
+    Classic,
+    MacOS,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(
     feature = "theme-files",
@@ -155,6 +177,11 @@ pub struct Palette {
     serde(default, deny_unknown_fields)
 )]
 pub struct Components {
+    #[cfg_attr(
+        feature = "theme-files",
+        serde(skip_serializing_if = "ControlStyle::is_classic")
+    )]
+    pub control_style: ControlStyle,
     pub button_background: Option<Color>,
     pub button_text: Option<Color>,
     pub button_radius: Option<f32>,
@@ -163,8 +190,15 @@ pub struct Components {
     pub heading_text: Option<Color>,
     pub editor_height: Option<f32>,
 }
+#[cfg(feature = "theme-files")]
+impl ControlStyle {
+    fn is_classic(&self) -> bool {
+        *self == Self::Classic
+    }
+}
 impl Components {
     pub const INHERIT: Self = Self {
+        control_style: ControlStyle::Classic,
         button_background: None,
         button_text: None,
         button_padding: None,
@@ -199,6 +233,53 @@ impl Default for Theme {
     }
 }
 impl Theme {
+    /// Portable preview of the macOS controls. A native macOS window additionally
+    /// resolves AppKit colors, accessibility preferences and system typography.
+    pub fn macos(dark: bool) -> Self {
+        let mut theme = if dark { Self::dark() } else { Self::light() };
+        theme.components.control_style = ControlStyle::MacOS;
+        theme.body = Font::new(13., 400);
+        theme.heading = Font::new(20., 650);
+        theme.caption = Font::new(11.5, 400);
+        theme.radius = 6.;
+        theme.control_height = 28.;
+        theme.gap = 7.;
+        let c = &mut theme.colors;
+        c.background = Color::rgb(if dark { 0x282828 } else { 0xf5f5f7 });
+        c.surface = Color::rgb(if dark { 0x323232 } else { 0xffffff });
+        c.text = Color::rgb(if dark { 0xf4f4f6 } else { 0x1d1d1f });
+        c.raised = if dark {
+            c.surface.mix(c.text, 0.1)
+        } else {
+            c.background.mix(c.text, 0.06)
+        };
+        c.muted = c.text.mix(c.surface, 0.36);
+        c.border = c.surface.mix(c.text, 0.16);
+        c.control = c.surface.mix(c.text, 0.46);
+        c.danger = Color::rgb(if dark { 0xff453a } else { 0xd70015 });
+        theme.with_accent(Color::rgb(if dark { 0x0a84ff } else { 0x0069da }))
+    }
+
+    /// Update related colors and choose a contrasting foreground for the new accent.
+    #[must_use]
+    pub fn with_accent(mut self, accent: Color) -> Self {
+        let c = &mut self.colors;
+        c.accent = accent;
+        c.selection = c.surface.mix(accent, 0.18);
+        c.focus = accent;
+        c.on_accent = accent.contrasting_text();
+        self
+    }
+
+    pub(crate) fn is_macos(self) -> bool {
+        self.components.control_style == ControlStyle::MacOS
+    }
+
+    /// Whether the theme's main surface gives white text more contrast than black.
+    pub fn is_dark(&self) -> bool {
+        self.colors.surface.contrasting_text() == Color::WHITE
+    }
+
     pub const fn light() -> Self {
         Self {
             colors: Palette {

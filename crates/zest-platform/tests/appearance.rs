@@ -100,3 +100,21 @@ fn caption_emits_single_frame_commands() {
     let frame = ctx.frame(input, |ui| ui.show_window_menu(p)).unwrap();
     assert_eq!(frame.window_commands.system_menu, Some(p));
 }
+
+#[test]
+fn platform_style_and_legacy_switch_share_one_setting() {
+    use zest_platform::PlatformStyle;
+    let native = WindowOptions::new("Preferences").with_platform_style(PlatformStyle::Native);
+    assert!(native.native_theme && native.decorations);
+    assert!(
+        !native
+            .with_platform_style(PlatformStyle::Classic)
+            .native_theme
+    );
+    for dark in [true, false] {
+        assert_eq!(
+            native_theme(dark).components.control_style == ControlStyle::MacOS,
+            cfg!(target_os = "macos")
+        );
+    }
+}

@@ -5,7 +5,7 @@
 )]
 use std::time::Duration;
 use zest::{
-    desktop::{native_theme, shell},
+    desktop::{self, shell},
     extras::{Column, DataGrid, Date, DatePicker, FileDialog, Plot, RichText, Toast},
     prelude::*,
 };
@@ -19,6 +19,7 @@ struct Ink {
 }
 
 struct Studio {
+    platform: PlatformStyle,
     page: usize,
     data: DataGrid,
     dates: DatePicker,
@@ -59,6 +60,7 @@ impl Studio {
         dates.select(Date::from_ymd_opt(2026, 12, 8).unwrap());
         dates.select(Date::from_ymd_opt(2026, 12, 14).unwrap());
         Self {
+            platform: PlatformStyle::Native,
             page: 0,
             data,
             dates,
@@ -97,12 +99,20 @@ impl Studio {
         )?);
         Ok(())
     }
+    // The frame belongs to the window for its entire lifetime, even when
+    // the theme editor changes the palette or control style.
+    fn system_frame(&self) -> bool {
+        cfg!(target_os = "macos") && self.platform == PlatformStyle::Native
+    }
+
     fn ui(&mut self, ui: &mut Ui<'_>) {
         let t = ui.theme();
         let c = t.colors;
-        ui.panel(Panel::column().padding(10.).background(c.surface), |ui| {
-            ui.title_bar("Zest Studio")
-        });
+        if !self.system_frame() {
+            ui.panel(Panel::column().padding(10.).background(c.surface), |ui| {
+                ui.title_bar("Zest Studio")
+            });
+        }
         ui.panel(Panel::row().padding_xy(20., 12.).gap(8.), |ui| {
             for (i, name) in ["Editions", "Source", "Appearance"].into_iter().enumerate() {
                 if ui
@@ -294,7 +304,6 @@ fn main() -> Result {
     let mut args = std::env::args().skip(1);
     let mut opts = Options::new(1160., 840.);
     let mut studio = Studio::new();
-    let mut native = true;
     let mut start_tray = false;
     let mut inspect = false;
     while let Some(flag) = args.next() {
@@ -307,7 +316,7 @@ fn main() -> Result {
                 return Ok(());
             }
             "--inspect" => inspect = true,
-            "--classic" => native = false,
+            "--classic" => studio.platform = PlatformStyle::Classic,
             "--source" => studio.page = 1,
             "--theme" => studio.page = 2,
             "--tray" => start_tray = true,
@@ -321,8 +330,13 @@ fn main() -> Result {
     ctx.root = Panel::column().fill().scroll();
     ctx.inspector_mut().open = inspect;
     if opts.offscreen() {
-        if native {
-            ctx.theme = native_theme(false);
+        if studio.platform == PlatformStyle::Native {
+            #[cfg(target_os = "macos")]
+            desktop::apply_native_theme(&mut ctx, false);
+            #[cfg(not(target_os = "macos"))]
+            {
+                ctx.theme = desktop::native_theme(false);
+            }
         }
         if start_tray {
             return Err("--tray requires a window".into());
@@ -337,8 +351,8 @@ fn main() -> Result {
     }
     let mut options = opts
         .window("Zest Studio", 990., 750.)
-        .with_native_theme(native);
-    options.decorations = false;
+        .with_platform_style(studio.platform);
+    options.decorations = studio.system_frame();
     let actions = shell::menu_channel(ctx.repaint_signal());
     let mut tray_error = None;
     run_with(options, ctx, |ui| {
@@ -367,6 +381,21 @@ fn main() -> Result {
         return Err(error);
     }
     Ok(())
+}
+
+#[test]
+fn only_the_client_frame_adds_a_title_bar_to_the_widget_tree() {
+    let mut studio = Studio::new();
+    let mut ctx = Context::new();
+    ctx.root = Panel::column().fill().scroll();
+    for style in [PlatformStyle::Native, PlatformStyle::Classic] {
+        studio.platform = style;
+        let frame = ctx
+            .frame(FrameInput::new(1120., 800.), |ui| studio.ui(ui))
+            .unwrap();
+        let system_frame = cfg!(target_os = "macos") && style == PlatformStyle::Native;
+        assert_eq!(frame.window_commands.title_region.is_none(), system_frame);
+    }
 }
 
 #[test]

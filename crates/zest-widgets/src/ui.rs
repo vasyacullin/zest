@@ -374,6 +374,7 @@ pub(crate) enum Visual {
     Button(ButtonStyle, bool, Option<Icon>, Option<Shadow>),
     ComboBox(bool),
     Toggle(bool),
+    Segment(bool),
     Slider {
         fraction: f32,
         value: f32,

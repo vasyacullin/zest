@@ -267,7 +267,10 @@ impl Widget for Button {
         {
             theme.transition = std::time::Duration::from_millis(ms);
         }
-        let mut style = control(self.height.unwrap_or(theme.control_height), 14.0);
+        let mut style = control(
+            self.height.unwrap_or(theme.control_height),
+            if theme.is_macos() { 10. } else { 14. },
+        );
         if let Some(pad) = self.padding.or(c.button_padding) {
             style.padding = Edges::all(pad);
             if self.height.is_none() {
@@ -289,9 +292,20 @@ impl Widget for Button {
             }
             style.padding = Edges::all(0.0);
         } else if self.icon.is_some() {
-            style.padding.left = 42.0;
+            style.padding.left = if theme.is_macos() { 34. } else { 42. };
         }
-        let font = Font::new(ui.theme.body.size, if selectable { 550 } else { 620 });
+        let weight = if theme.is_macos() {
+            if self.style == ButtonStyle::Primary || self.selected {
+                550
+            } else {
+                400
+            }
+        } else if selectable {
+            550
+        } else {
+            620
+        };
+        let font = Font::new(ui.theme.body.size, weight);
         let mut text = Run::new(self.text, font);
         text.align = self.align;
         ui.install(
@@ -621,7 +635,16 @@ impl Ui<'_> {
             };
             ui.semantics(&response.id, SemanticProperties::default().value(state));
             let mut style = control(ui.theme.control_height, 4.0);
-            style.padding.left = if role == Role::Switch { 54.0 } else { 32.0 };
+            if ui.theme.is_macos() {
+                if role == Role::Switch {
+                    style.padding.left = 0.;
+                    style.padding.right = 42.;
+                } else {
+                    style.padding.left = 24.;
+                }
+            } else {
+                style.padding.left = if role == Role::Switch { 54.0 } else { 32.0 };
+            }
             let text = Run::new(text, ui.theme.body);
             ui.install(&response.id, style, Visual::Toggle(*value), Some(text));
             response

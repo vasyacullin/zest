@@ -1044,6 +1044,10 @@ impl ApplicationHandler for App {
 
     fn about_to_wait(&mut self, events: &ActiveEventLoop) {
         if self.smoke {
+            // macOS can deliver one last callback after the pixel checks requested exit.
+            if self.smoke_complete {
+                return;
+            }
             if self.started.elapsed() > Duration::from_secs(15) {
                 self.fail(
                     events,

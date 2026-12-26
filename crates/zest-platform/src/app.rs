@@ -57,6 +57,16 @@ fn surface_size(window: &Window) -> PhysicalSize<u32> {
     window.inner_size()
 }
 
+/// How the desktop host initializes and updates the application's theme.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PlatformStyle {
+    /// Leave the application's theme and fonts untouched.
+    #[default]
+    Classic,
+    /// Follow system appearance, platform controls and the preferred UI font.
+    Native,
+}
+
 #[derive(Clone, Debug)]
 pub struct WindowOptions {
     /// Follow the system appearance and prefer the platform UI font.
@@ -76,6 +86,10 @@ pub struct WindowOptions {
     pub renderer: RendererOptions,
 }
 impl WindowOptions {
+    pub fn with_platform_style(self, style: PlatformStyle) -> Self {
+        self.with_native_theme(style == PlatformStyle::Native)
+    }
+
     pub fn with_native_theme(mut self, enabled: bool) -> Self {
         self.native_theme = enabled;
         self
@@ -109,6 +123,8 @@ pub fn run_with(options: WindowOptions, context: Context, view: impl FnMut(&mut 
 pub struct DesktopWindow<'a> {
     options: WindowOptions,
     context: Context,
+    #[cfg(target_os = "macos")]
+    last_system_theme: Option<Theme>,
     view: Box<WindowView<'a>>,
     close_handler: Option<Box<dyn FnMut() -> bool + 'a>>,
     #[cfg(feature = "accessibility")]
@@ -156,6 +172,8 @@ impl<'a> DesktopWindow<'a> {
         Self {
             options,
             context,
+            #[cfg(target_os = "macos")]
+            last_system_theme: None,
             view: Box::new(view),
             close_handler: None,
             #[cfg(feature = "accessibility")]
@@ -258,6 +276,12 @@ impl<'a> DesktopWindow<'a> {
             .unwrap_or_else(|| crate::native::resolve(appearance));
         #[cfg(not(target_os = "android"))]
         let theme = crate::native::resolve(appearance);
+        // Refocusing the window should preserve in-app theme edits unless a
+        // system preference actually changed while the app was inactive.
+        #[cfg(target_os = "macos")]
+        if self.last_system_theme.replace(theme) == Some(theme) && !fonts {
+            return;
+        }
         crate::native::apply(&mut self.context, theme, fonts);
     }
 
@@ -596,6 +620,11 @@ impl<'a> DesktopWindow<'a> {
                 None
             }
             WindowEvent::Focused(focused) => {
+                // Accent and accessibility changes may leave light/dark mode intact.
+                #[cfg(target_os = "macos")]
+                if focused && self.options.native_theme {
+                    self.sync_native(window.theme(), false);
+                }
                 if !focused {
                     self.pointer = None;
                     self.click = None;
@@ -1061,6 +1090,24 @@ impl ApplicationHandler<Wake> for App<'_> {
             }
         }
         events.set_control_flow(next.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod appearance_tests {
+    use super::*;
+    use winit::window::Theme as Appearance;
+
+    #[test]
+    fn refocusing_with_unchanged_preferences_preserves_app_edits() {
+        let options = WindowOptions::new("Test").with_platform_style(PlatformStyle::Native);
+        let mut view = DesktopWindow::new(options, Context::new(), |_| {});
+        view.sync_native(Some(Appearance::Light), false);
+        view.context.theme.radius = 17.;
+        view.sync_native(Some(Appearance::Light), false);
+        assert_eq!(view.context.theme.radius, 17.);
+        view.sync_native(Some(Appearance::Dark), false);
+        assert_eq!(view.context.theme, crate::native_theme(true));
     }
 }
 
