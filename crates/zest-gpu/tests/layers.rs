@@ -253,6 +253,45 @@ fn check_rotated_mesh(gpu: &mut Renderer) {
     assert!(covered > 3800);
 }
 
+fn check_viewport_fills(gpu: &mut Renderer) {
+    // The 150% DPI journal used to show a short diagonal of background
+    // samples around (109, 1028) when replayed with 4x MSAA on DX12.
+    let scale = ScaleFactor::new(1.5).unwrap();
+    let full = |color| quad(0., 0., 390., 844., color);
+    let solid = DisplayList::build(|p| {
+        p.quad(full(BLUE))?;
+        p.quad(full(RED))?;
+        p.quad(quad(0., 0., 10., 10., GREEN))
+    })
+    .unwrap();
+    let masked = DisplayList::build(|p| {
+        p.quad(full(BLACK))?;
+        p.with_rounded_clip(full(BLACK).bounds, 32., |p| {
+            p.with_opacity(0.5, |p| p.quad(full(RED)))
+        })?;
+        p.with_clip(Rect::from_xywh(0., 0., 12., 10.), |p| p.quad(full(GREEN)))
+    })
+    .unwrap();
+    for _ in 0..2 {
+        let image = gpu.capture_list(&solid, scale, 585, 1266).unwrap();
+        assert_eq!(gpu.last_frame_stats().draw_calls, 1);
+        assert_eq!(
+            gpu.last_frame_stats().uploaded_bytes,
+            3 * FrameStats::INSTANCE_BYTES
+        );
+        expect(&image, 1, 1, [0., 1., 0.]);
+        for pixel in image.rgba8.as_chunks::<4>().0.iter().skip(15 * 585) {
+            assert_eq!(*pixel, [255, 0, 0, 255]);
+        }
+        let image = gpu.capture_list(&masked, scale, 585, 1266).unwrap();
+        expect(&image, 1, 1, [0., 1., 0.]);
+        expect(&image, 584, 1265, [0.; 3]);
+        expect(&image, 109, 1028, [0.5, 0., 0.]);
+        expect(&image, 520, 1100, [0.5, 0., 0.]);
+        gpu.trim_memory().unwrap();
+    }
+}
+
 fn check(backend: Backend, sample_count: u32) {
     let mut gpu = Renderer::headless(RendererOptions {
         backend,
@@ -265,6 +304,7 @@ fn check(backend: Backend, sample_count: u32) {
     check_clips_and_gradient(&mut gpu);
     check_blur_order(&mut gpu);
     check_rotated_mesh(&mut gpu);
+    check_viewport_fills(&mut gpu);
 }
 
 #[test]

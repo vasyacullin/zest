@@ -119,6 +119,7 @@ pub(crate) fn prepare_into(
             [x, y, x + rect.size.width * dpi, y + rect.size.height * dpi].map(|n| n as f32)
         };
         let mut shape = [0.0; 4];
+        let mut is_triangle = false;
         let premultiply = |[r, g, b, a]: [f32; 4]| [r * a, g * a, b * a, a];
         let mut extra = [0.0; 4];
         let (mut vertices, mut uv, color, image) = match primitive {
@@ -154,12 +155,20 @@ pub(crate) fn prepare_into(
             }
             Primitive::Quad(q) => {
                 q.validate().map_err(|e| error("quad", e))?;
-                (
-                    position(q.bounds),
-                    [0.0, 0.0, 1.0, 1.0],
-                    premultiply(q.color),
-                    None,
-                )
+                let rect = position(q.bounds);
+                let color = premultiply(q.color);
+                // A shared diagonal between two triangles can leave MSAA
+                // samples of a previous fill visible on DX12. A solid viewport
+                // fill needs no UVs, so use the existing triangle instance and
+                // let the viewport clip its excess. Keep the command index for
+                // rounded masks and layer ranges.
+                if matrix == Affine::IDENTITY && rect == [-1., 1., 1., -1.] {
+                    is_triangle = true;
+                    shape[3] = -3.;
+                    ([-1., 1., -1., -3.], [3., 1., 0., 0.], color, None)
+                } else {
+                    (rect, [0., 0., 1., 1.], color, None)
+                }
             }
             Primitive::Image(i) => {
                 i.validate().map_err(|e| error("image", e))?;
@@ -182,6 +191,7 @@ pub(crate) fn prepare_into(
             }
             Primitive::Triangle(t) => {
                 t.validate().map_err(|e| error("triangle", e))?;
+                is_triangle = true;
                 shape[3] = -3.0;
                 triangle(t.points, premultiply(t.color))
             }
@@ -218,6 +228,7 @@ pub(crate) fn prepare_into(
                 bounds,
                 gradient,
             } => {
+                is_triangle = true;
                 shape[3] = -10.;
                 let (params, geometry) = table.encode(gradient, bounds, dpi, matrix)?;
                 extra = geometry;
@@ -312,10 +323,7 @@ pub(crate) fn prepare_into(
             let a = map(x, y);
             let d = map(r, b);
             vertices = [a[0], a[1], d[0], d[1]];
-            if matches!(
-                primitive,
-                Primitive::Triangle(_) | Primitive::GradientTriangle { .. }
-            ) {
+            if is_triangle {
                 let c = map(uv[0], uv[1]);
                 uv[0] = c[0];
                 uv[1] = c[1];
@@ -338,11 +346,7 @@ pub(crate) fn prepare_into(
             bytes.extend_from_slice(&value.to_ne_bytes());
         }
         if !matches!(primitive, Primitive::Transform(_)) {
-            let triangle = matches!(
-                primitive,
-                Primitive::Triangle(_) | Primitive::GradientTriangle { .. }
-            );
-            plan.geometry(vertices, skew, triangle.then_some([uv[0], uv[1]]));
+            plan.geometry(vertices, skew, is_triangle.then_some([uv[0], uv[1]]));
         }
         plan.draw(
             index,
@@ -604,6 +608,41 @@ mod tests {
         .unwrap();
         assert_eq!(batch.plan.passes()[1].size, [143, 107]);
     }
+    #[test]
+    fn only_untransformed_solid_viewport_fills_avoid_the_shared_diagonal() {
+        let shift = zest_core::geometry::Affine::translation(2., 1.);
+        let partial = Primitive::Quad(Quad {
+            bounds: Rect::from_xywh(0., 0., 99.75, 50.),
+            color: [1.; 4],
+        });
+        let commands = [quad(), partial, Primitive::Transform(shift), quad()];
+        let batch = prepare(
+            commands.into_iter(),
+            ScaleFactor::new(1.5).unwrap(),
+            150,
+            75,
+            4096,
+        )
+        .unwrap();
+        let words: Vec<_> = batch
+            .bytes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .copied()
+            .map(f32::from_ne_bytes)
+            .collect();
+        let stride = INSTANCE_BYTES / 4;
+        assert_eq!(words.len(), 4 * stride);
+        assert_eq!(&words[0..6], &[-1., 1., -1., -3., 3., 1.]);
+        assert_eq!(&words[8..12], &[0.5, 0.25, 0., 0.5]);
+        assert_eq!(words[15], -3.);
+        assert_eq!(words[stride + 15], 0.);
+        assert_eq!(words[3 * stride + 15], 0.);
+        assert!(words[3 * stride] > -1.);
+        assert_eq!(batch.plan.draw_calls(), 1);
+    }
+
     #[test]
     fn fractional_dpi_uv_and_premultiplied_layout() {
         let batch = prepare(
