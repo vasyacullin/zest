@@ -96,6 +96,82 @@ fn overlay_order_survives_inline_and_detailed_values() -> Result<(), ReconcileEr
 }
 
 #[test]
+fn a_replaced_builder_keeps_its_own_sibling_order() -> Result<(), ReconcileError> {
+    let mut scene = Scene::default();
+    scene.update(|ui| {
+        ui.container_ref("discarded", |ui| {
+            *ui = Ui::default();
+            ui.button_ref("a", "A");
+            ui.button_ref("b", "B");
+        });
+        ui.button_ref("c", "C");
+    })?;
+    assert_eq!(scene.roots().len(), 3);
+    check_hierarchy(&scene);
+    Ok(())
+}
+
+#[test]
+fn hierarchy_buffers_follow_a_sliding_window_and_release_unused_space() -> Result<(), ReconcileError>
+{
+    fn rows(ui: &mut Ui, keys: &[&str]) {
+        for &key in keys {
+            ui.container_ref(key, |ui| {
+                ui.button_ref("select", key);
+            });
+        }
+    }
+
+    let mut scene = Scene::default();
+    scene.update(|ui| {
+        ui.container_ref("list", |ui| rows(ui, &["a", "b", "c", "d"]));
+        ui.button_ref("other", "Other");
+    })?;
+    let list = scene.roots()[0].clone();
+    let original = scene.children(&list).unwrap().to_vec();
+    let list_storage = scene.children(&list).unwrap().as_ptr();
+    let mut cells = original
+        .iter()
+        .map(|id| scene.children(id).unwrap().as_ptr())
+        .collect::<Vec<_>>();
+    let focused = scene.children(&original[1]).unwrap()[0].clone();
+    assert!(scene.focus(&focused));
+    scene.clear_paint_invalidation();
+
+    scene.update_children(&list, |ui| rows(ui, &["b", "c", "d", "e"]))?;
+    let next = scene.children(&list).unwrap();
+    assert_eq!(next.as_ptr(), list_storage);
+    assert_eq!(&next[..3], &original[1..]);
+    // The entering row can reuse the one outgoing row's child buffer.
+    cells.rotate_left(1);
+    for (row, cell) in next.iter().zip(cells) {
+        assert_eq!(scene.children(row).unwrap().as_ptr(), cell);
+    }
+    assert!(scene.children(&original[0]).is_none());
+    assert_eq!(scene.focused(), Some(&focused));
+    assert!(scene.state(&list).unwrap().paint_dirty());
+    assert!(!scene.state(&scene.roots()[1]).unwrap().paint_dirty());
+    check_hierarchy(&scene);
+
+    scene.update_children(&list, |ui| rows(ui, &["d", "b"]))?;
+    assert_eq!(
+        scene.children(&list).unwrap(),
+        &[original[3].clone(), original[1].clone()]
+    );
+    assert_eq!(scene.focused(), Some(&focused));
+    check_hierarchy(&scene);
+    scene.update_children(&list, |_| {})?;
+    assert!(scene.focused().is_none());
+    assert!(scene.children(&list).unwrap().is_empty());
+    let pending = scene.paint_invalidation();
+    scene.trim_memory();
+    assert_eq!(scene.children[&Some(list)].capacity(), 0);
+    assert_eq!(scene.paint_invalidation(), pending);
+    check_hierarchy(&scene);
+    Ok(())
+}
+
+#[test]
 fn scrolling_reuses_shifted_scopes_and_preserves_focus() -> Result<(), ReconcileError> {
     fn window(ui: &mut Ui, keys: &[&str]) -> Vec<WidgetId> {
         let mut rows = Vec::new();

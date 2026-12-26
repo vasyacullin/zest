@@ -343,9 +343,17 @@ impl Ui {
         // The ID was just built from the current path and one node segment.
         self.path.push(id.0.path[self.path.len()].clone());
         let result = build(self, &id);
-        self.path.pop();
-        self.parent = parent;
-        self.order = order;
+        // A callback can replace this builder. Only restore the enclosing
+        // sibling counter while we are still in the region we opened.
+        if self
+            .parent
+            .as_ref()
+            .is_some_and(|current| Arc::ptr_eq(&current.0, &id.0))
+        {
+            self.path.pop();
+            self.parent = parent;
+            self.order = order;
+        }
         (id, result)
     }
     /// Set semantic metadata on a node already declared in this builder.
@@ -489,10 +497,16 @@ impl Scene {
         std::mem::take(&mut self.reusable)
     }
 
-    /// Release declaration buffers and unused space in the paint queue.
+    /// Release declaration buffers and unused space in the hierarchy
+    /// and paint queue. This may visit every container in the scene.
     /// Pending invalidations, widgets and interaction state are preserved.
     pub fn trim_memory(&mut self) {
         self.reusable = Ui::default();
+        self.entities.shrink_to_fit();
+        self.children.shrink_to_fit();
+        for children in self.children.values_mut() {
+            children.shrink_to_fit();
+        }
         self.paint.trim_memory();
     }
 

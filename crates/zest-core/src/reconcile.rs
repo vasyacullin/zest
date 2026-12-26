@@ -226,6 +226,80 @@ impl Scene {
         self.reusable = ui;
     }
 
+    // The declaration is fully validated before either table is changed.
+    // Truncate at removal points before replaying sibling order, so even
+    // deleting only the tail (or emptying a subtree) leaves no stale IDs.
+    fn remove_missing(&mut self, removed: &[WidgetId], unmarked: &mut HashSet<&WidgetId>) -> usize {
+        let mut count = 0;
+        for id in removed {
+            let Some(entity) = self.entities.remove(id) else {
+                continue;
+            };
+            if let Some(node) = self.world.get::<Node>(entity)
+                && let Some(children) = self.children.get_mut(&node.parent)
+                && children.len() > node.metadata.order()
+            {
+                children.truncate(node.metadata.order());
+                if let Some(parent) = node.parent.clone()
+                    && unmarked.remove(&parent)
+                {
+                    self.invalidate_paint(&parent);
+                }
+            }
+            self.world.despawn(entity);
+            count += 1;
+            if self.focused.as_ref() == Some(id) {
+                self.focused = None;
+            }
+        }
+        count
+    }
+
+    // Parents precede their descendants. Retain each live list, handing
+    // cleared vectors from removed containers directly to newly mounted ones.
+    fn sync_children(
+        &mut self,
+        declarations: &[Declaration],
+        removed: Vec<WidgetId>,
+        mut unmarked: HashSet<&WidgetId>,
+    ) -> bool {
+        let mut changed = !removed.is_empty();
+        let mut retired = removed.into_iter().filter(|id| id.kind().is_container());
+        for Declaration { id, node } in declarations {
+            let index = node.metadata.order();
+            if let Some(children) = self.children.get_mut(&node.parent)
+                && children.get(index) != Some(id)
+            {
+                if let Some(old) = children.get_mut(index) {
+                    *old = id.clone();
+                } else {
+                    children.push(id.clone());
+                }
+                changed = true;
+                if let Some(parent) = &node.parent
+                    && unmarked.remove(parent)
+                {
+                    self.invalidate_paint(parent);
+                }
+            }
+            if id.kind().is_container() {
+                let key = Some(id.clone());
+                if !self.children.contains_key(&key) {
+                    let mut slots = retired
+                        .next()
+                        .and_then(|id| self.children.remove(&Some(id)))
+                        .unwrap_or_default();
+                    slots.clear();
+                    self.children.insert(key, slots);
+                }
+            }
+        }
+        for id in retired {
+            self.children.remove(&Some(id));
+        }
+        changed
+    }
+
     pub(super) fn reconcile(
         &mut self,
         mut ui: Ui,
@@ -257,9 +331,9 @@ impl Scene {
             return Ok(stats);
         }
 
-        let mut seen = HashSet::with_capacity(ui.declarations.len());
+        let mut seen = HashSet::with_capacity(ui.declarations.len() + usize::from(scope.is_some()));
         for d in &ui.declarations {
-            if !seen.insert(d.id.clone()) {
+            if !seen.insert(&d.id) {
                 return Err(ReconcileError::DuplicateId(d.id.clone()));
             }
             // Ui is publicly Default: application code can replace the builder.
@@ -302,19 +376,17 @@ impl Scene {
                 .collect()
         };
 
-        let mut next_children = HashMap::new();
-        next_children.insert(scope.clone(), Vec::new());
-        for Declaration { id, node } in &ui.declarations {
-            next_children
-                .entry(node.parent.clone())
-                .or_default()
-                .push(id.clone());
-            if id.kind().is_container() {
-                next_children.entry(Some(id.clone())).or_default();
-            }
+        // The membership table can now track parents that still need a
+        // paint mark, including the retained root of a partial declaration.
+        if let Some(parent) = &scope {
+            seen.insert(parent);
         }
-
-        let mut stats = UpdateStats::default();
+        self.children.entry(scope.clone()).or_default();
+        let mut stats = UpdateStats {
+            removed: self.remove_missing(&removed, &mut seen),
+            ..UpdateStats::default()
+        };
+        let structure_changed = self.sync_children(&ui.declarations, removed, seen);
         let full = scope.is_none();
         if full {
             ui.previous.entries.clear();
@@ -352,37 +424,11 @@ impl Scene {
                 stats.created += 1;
             }
         }
-        for id in removed {
-            if let Some(entity) = self.entities.remove(&id) {
-                self.world.despawn(entity);
-                stats.removed += 1;
-            }
-            self.children.remove(&Some(id.clone()));
-            if self.focused.as_ref() == Some(&id) {
-                self.focused = None;
-            }
-        }
-
-        // Mark containers whose child sequence changed, including a partial
-        // update's retained root. No interaction components are added/removed.
-        let mut structure_changed = stats.created != 0 || stats.removed != 0;
-        for (parent, children) in &next_children {
-            if self.children.get(parent).map_or(&[][..], Vec::as_slice) == children.as_slice() {
-                continue;
-            }
-            structure_changed = true;
-            if let Some(parent) = parent {
-                self.invalidate_paint(parent);
-            }
-        }
         if structure_changed {
             self.paint.structural_change();
             self.structure_revision = self.structure_revision.wrapping_add(1);
         }
-        if scope.is_some() {
-            self.children.extend(next_children);
-        } else {
-            self.children = next_children;
+        if full {
             self.recycle(ui);
         }
         self.reconcile_modals();

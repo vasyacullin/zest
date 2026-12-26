@@ -102,21 +102,30 @@ fn shifted_rows(keys: &[String], samples: usize) -> Result<(), zest_core::Reconc
     scene.update(|ui| declare(ui, 0))?;
     scene.update(|ui| declare(ui, 1))?;
     let mut total = Stats::default();
+    let mut commits = Stats::default();
     for n in 0..samples {
         let region = Region::new(ALLOCATOR);
         let mut ui = scene.begin_update();
         declare(&mut ui, n % 2);
         let delta = region.change();
         // Only the incoming row and button need a key, path and identity.
-        // The commit also rebuilds the hierarchy, outside this region.
         assert!(delta.allocations <= 6);
         assert_eq!(delta.reallocations, 0);
         total.allocations += delta.allocations;
         total.bytes_allocated += delta.bytes_allocated;
+        let commit = Region::new(ALLOCATOR);
         let stats = scene.commit(ui)?;
+        let delta = commit.change();
+        commits.allocations += delta.allocations;
+        commits.reallocations += delta.reallocations;
+        commits.bytes_allocated += delta.bytes_allocated;
         assert_eq!((stats.created, stats.removed), (2, 2));
     }
     report("Declare rows shifted by one", total, samples);
+    report("Commit rows shifted by one", commits, samples);
+    // Validation, removals and the entering button label have fixed costs.
+    // Allow occasional hash table growth without a vector per retained row.
+    assert!(commits.allocations + commits.reallocations <= 6 * samples);
     Ok(())
 }
 
