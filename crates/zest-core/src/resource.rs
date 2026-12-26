@@ -13,6 +13,8 @@ fn next_owner() -> u64 {
         .expect("resource owner identities exhausted")
 }
 
+/// Typed identity of a particular resource generation. A handle does not
+/// keep its value alive after removal from a [ResourceArena].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ResourceId<Kind> {
     owner: u64,
@@ -72,6 +74,7 @@ impl<Kind, T> Default for ResourceArena<Kind, T> {
 }
 
 impl<Kind, T> ResourceArena<Kind, T> {
+    /// Store a value and return a fresh handle, reusing a vacant slot when possible.
     pub fn insert(&mut self, value: T) -> ResourceId<Kind> {
         let slot = self.free.pop().unwrap_or_else(|| {
             self.slots.push(Slot {
@@ -98,9 +101,11 @@ impl<Kind, T> ResourceArena<Kind, T> {
             .get(id.slot)
             .filter(|s| s.generation == id.generation)
     }
+    /// Borrow a live value. Stale, foreign and standalone handles return `None`.
     pub fn get(&self, id: &ResourceId<Kind>) -> Option<&T> {
         self.slot(id)?.value.as_ref()
     }
+    /// Exclusively borrow a value if the handle still resolves in this arena.
     pub fn get_mut(&mut self, id: &ResourceId<Kind>) -> Option<&mut T> {
         if id.owner != self.owner {
             return None;
@@ -111,6 +116,20 @@ impl<Kind, T> ResourceArena<Kind, T> {
             .value
             .as_mut()
     }
+    /// Take a live value and immediately invalidate its handle. Invalid handles
+    /// leave the arena unchanged.
+    ///
+    /// ```
+    /// use zest_core::resource::ResourceArena;
+    ///
+    /// enum Image {}
+    /// let mut images = ResourceArena::<Image, _>::default();
+    /// let old = images.insert("thumbnail");
+    /// assert_eq!(images.remove(&old), Some("thumbnail"));
+    /// let current = images.insert("full");
+    /// assert_eq!(images.get(&old), None);
+    /// assert_eq!(images.get(&current), Some(&"full"));
+    /// ```
     pub fn remove(&mut self, id: &ResourceId<Kind>) -> Option<T> {
         self.get(id)?;
         let entry = &mut self.slots[id.slot];
@@ -122,9 +141,11 @@ impl<Kind, T> ResourceArena<Kind, T> {
         self.len -= 1;
         value
     }
+    /// Count currently stored values, excluding free and retired slots.
     pub fn len(&self) -> usize {
         self.len
     }
+    /// Whether the arena contains no live resources.
     pub fn is_empty(&self) -> bool {
         self.len == 0
     }

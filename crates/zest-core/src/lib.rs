@@ -25,11 +25,14 @@ use std::{
     sync::Arc,
 };
 
+/// Structural kind encoded in a widget's identity. Changing it creates a distinct widget.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum NodeKind {
+    /// A grouping node that can contain child declarations.
     Container,
     /// A named region with its own interaction role and child nodes.
     Region(semantics::SemanticRole),
+    /// An interactive button leaf.
     Button,
     /// A leaf whose control type participates in identity, independent of text.
     Leaf(semantics::SemanticRole),
@@ -153,15 +156,19 @@ impl WidgetState {
     pub fn enabled(self) -> bool {
         self.0 & Self::DISABLED == 0
     }
+    /// Whether this node currently has the hover flag.
     pub fn hovered(self) -> bool {
         self.0 & Self::HOVERED != 0
     }
+    /// Whether this node owns the scene's keyboard focus.
     pub fn focused(self) -> bool {
         self.0 & Self::FOCUSED != 0
     }
+    /// Whether a pointer or keyboard gesture is showing the pressed state.
     pub fn pressed(self) -> bool {
         self.0 & Self::PRESSED != 0
     }
+    /// Whether the node has pending paint invalidation.
     pub fn paint_dirty(self) -> bool {
         self.0 & Self::PAINT_DIRTY != 0
     }
@@ -398,11 +405,16 @@ impl Ui {
     }
 }
 
+/// Reason a scene declaration was rejected before changing the live hierarchy.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ReconcileError {
+    /// Two declarations produced the same scoped identity.
     DuplicateId(WidgetId),
+    /// The requested update target is absent from this scene.
     UnknownWidget(WidgetId),
+    /// A subtree update targeted a leaf.
     NotContainer(WidgetId),
+    /// A declaration falls outside the subtree being updated.
     OutsideScope(WidgetId),
 }
 impl fmt::Display for ReconcileError {
@@ -423,14 +435,20 @@ impl std::error::Error for ReconcileError {}
 /// a container's child sequence dirties it but is not a declaration update.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct UpdateStats {
+    /// New widget identities inserted by this update.
     pub created: usize,
+    /// Surviving nodes whose declared data changed.
     pub updated: usize,
+    /// Previously mounted widgets absent from the updated scope.
     pub removed: usize,
 }
 
+/// Current scene size and underlying storage statistics.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SceneStats {
+    /// Number of live widgets, excluding identity-only scopes.
     pub nodes: usize,
+    /// Number of archetypes registered in the scene's ECS world.
     pub archetypes: usize,
 }
 
@@ -557,18 +575,22 @@ impl Scene {
                 .map_or(&[][..], Vec::as_slice)
         })
     }
+    /// Copy the current interaction flags for a live widget.
     pub fn state(&self, id: &WidgetId) -> Option<WidgetState> {
         self.entities
             .get(id)
             .and_then(|&e| self.world.get::<WidgetState>(e))
             .copied()
     }
+    /// Borrow the declared label. An empty label is distinct from an unknown ID.
     pub fn label(&self, id: &WidgetId) -> Option<&str> {
         self.entities
             .get(id)
             .and_then(|&e| self.world.get::<Node>(e))
             .map(|n| n.label.as_str())
     }
+    /// Set or clear a node's hover flag and invalidate changed paint.
+    /// Return `false` for unknown nodes or when input rules forbid entering hover.
     pub fn set_hovered(&mut self, id: &WidgetId, hovered: bool) -> bool {
         if hovered && !self.input_allowed(id) {
             return false;
@@ -619,9 +641,11 @@ impl Scene {
             self.paint.mark(entity, &mut state);
         }
     }
+    /// Borrow the current focus owner's identity, if any.
     pub fn focused(&self) -> Option<&WidgetId> {
         self.focused.as_ref()
     }
+    /// Return node and archetype counts for this scene.
     pub fn stats(&self) -> SceneStats {
         SceneStats {
             nodes: self.entities.len(),

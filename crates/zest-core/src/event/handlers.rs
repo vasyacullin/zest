@@ -45,6 +45,7 @@ pub struct EventHandlers<E, S> {
 }
 
 impl<E, S> EventHandlers<E, S> {
+    /// Create an empty registry bound to a single scene.
     pub fn new(scene: &Scene) -> Self {
         Self {
             world: scene.world.id(),
@@ -82,12 +83,15 @@ impl<E, S> EventHandlers<E, S> {
     pub fn len(&self) -> usize {
         self.handlers.len()
     }
+    /// Whether the registry has no bindings, including stale ones.
     pub fn is_empty(&self) -> bool {
         self.handlers.is_empty()
     }
+    /// Drop the binding for a widget and phase. Return whether one was present.
     pub fn remove(&mut self, widget: &WidgetId, phase: EventPhase) -> bool {
         self.handlers.remove(&(widget.clone(), phase)).is_some()
     }
+    /// Drop all callbacks and their captures, retaining the scene binding.
     pub fn clear(&mut self) {
         self.handlers.clear();
     }

@@ -5,10 +5,14 @@ use crate::{Node, Scene, WidgetId};
 mod handlers;
 pub use handlers::EventHandlers;
 
+/// Stage of a synchronous event's route through the scene.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum EventPhase {
+    /// Visit ancestors from the outer boundary down to the target's parent.
     Capture,
+    /// Visit the intended recipient once.
     Target,
+    /// Visit ancestors from the parent back to the outer boundary.
     Bubble,
 }
 
@@ -16,18 +20,26 @@ pub enum EventPhase {
 /// not cancel the default, even when it stops delivery before the target phase.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum EventControl {
+    /// Keep routing and preserve the current default-action decision.
     #[default]
     Continue,
+    /// End delivery without changing whether the default action is allowed.
     StopPropagation,
+    /// Cancel the default action and continue routing.
     PreventDefault,
+    /// End delivery and cancel the default action.
     Consume,
 }
 
+/// Read-only view of the scene and route at a single event visit.
 #[derive(Clone, Copy)]
 pub struct EventContext<'a> {
     scene: &'a Scene,
+    /// Original recipient, unchanged throughout capture, target and bubble.
     pub target: &'a WidgetId,
+    /// Node receiving this visit, which can be an ancestor of the target.
     pub current_target: &'a WidgetId,
+    /// Current stage of propagation.
     pub phase: EventPhase,
     /// True if an earlier handler prevented the default. Later handlers cannot
     /// undo prevention by returning Continue.
@@ -50,11 +62,16 @@ impl std::fmt::Debug for EventContext<'_> {
     }
 }
 
+/// Aggregate routing outcome used by the caller to decide on a default action.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct DispatchResult {
+    /// Number of node and phase visits, including visits without a registered handler.
     pub visits: usize,
+    /// Whether delivery reached the target phase.
     pub target_reached: bool,
+    /// Whether any handler requested an early end to the route.
     pub propagation_stopped: bool,
+    /// Whether the caller must suppress the event's default behavior.
     pub default_prevented: bool,
 }
 

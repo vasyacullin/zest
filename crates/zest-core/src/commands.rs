@@ -27,6 +27,7 @@ enum Command {
     InvalidatePaint(Target),
 }
 
+/// Outcome of draining a [SceneCommands] queue into its owning scene.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct CommandStats {
     /// Accepted commands, including no-ops.
@@ -71,18 +72,22 @@ pub struct SceneCommands {
     pending: Vec<Command>,
 }
 impl SceneCommands {
+    /// Bind an empty command queue to this scene.
     pub fn new(scene: &Scene) -> Self {
         Self {
             world: scene.world.id(),
             pending: Vec::new(),
         }
     }
+    /// Count pending commands, including any whose targets have since disappeared.
     pub fn len(&self) -> usize {
         self.pending.len()
     }
+    /// Whether there are no pending commands.
     pub fn is_empty(&self) -> bool {
         self.pending.is_empty()
     }
+    /// Discard pending commands while keeping the scene binding and queue storage.
     pub fn clear(&mut self) {
         self.pending.clear();
     }
@@ -105,9 +110,11 @@ impl SceneCommands {
     pub fn focus_target(&mut self, scene: &Scene, target: &SemanticTarget) -> bool {
         target.is_live(scene) && self.focus(scene, target.id())
     }
+    /// Queue removal of whichever focus is current at application time.
     pub fn clear_focus(&mut self) {
         self.pending.push(Command::ClearFocus);
     }
+    /// Queue a local availability change. Return `false` for unknown or foreign targets.
     pub fn set_enabled(&mut self, scene: &Scene, id: &WidgetId, enabled: bool) -> bool {
         let Some(target) = self.target(scene, id) else {
             return false;
@@ -115,6 +122,8 @@ impl SceneCommands {
         self.pending.push(Command::SetEnabled(target, enabled));
         true
     }
+    /// Queue entry into a modal scope. The root must exist in the owning scene
+    /// and its eligibility is checked again on application.
     pub fn push_modal(&mut self, scene: &Scene, root: &WidgetId) -> bool {
         let Some(target) = self.target(scene, root) else {
             return false;
@@ -122,9 +131,11 @@ impl SceneCommands {
         self.pending.push(Command::PushModal(target));
         true
     }
+    /// Queue removal of the modal scope on top of the stack at application time.
     pub fn pop_modal(&mut self) {
         self.pending.push(Command::PopModal);
     }
+    /// Queue a paint request for a known widget in this scene.
     pub fn invalidate_paint(&mut self, scene: &Scene, id: &WidgetId) -> bool {
         let Some(target) = self.target(scene, id) else {
             return false;
@@ -132,6 +143,23 @@ impl SceneCommands {
         self.pending.push(Command::InvalidatePaint(target));
         true
     }
+    /// Drain commands into the owner in insertion order, counting rejected
+    /// commands as skipped. A foreign scene returns `None` and preserves the queue.
+    ///
+    /// ```
+    /// use zest_core::{Scene, commands::SceneCommands};
+    ///
+    /// let mut scene = Scene::default();
+    /// scene.update(|ui| { ui.button("run", "Run"); })?;
+    /// let mut pending = SceneCommands::new(&scene);
+    /// assert!(pending.focus(&scene, &scene.roots()[0]));
+    /// scene.update(|_| {})?;
+    /// scene.update(|ui| { ui.button("run", "Run"); })?;
+    /// let stats = pending.apply(&mut scene);
+    /// assert_eq!(stats.map(|s| s.skipped), Some(1));
+    /// assert!(scene.focused().is_none());
+    /// # Ok::<(), zest_core::ReconcileError>(())
+    /// ```
     pub fn apply(&mut self, scene: &mut Scene) -> Option<CommandStats> {
         if self.world != scene.world.id() {
             return None;

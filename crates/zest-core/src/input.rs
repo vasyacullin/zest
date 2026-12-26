@@ -4,9 +4,12 @@
 use crate::{Scene, WidgetId, WidgetState};
 use bevy_ecs::{entity::Entity, world::WorldId};
 
+/// Keyboard keys that can initiate a focused widget's activation gesture.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ActivationKey {
+    /// The Enter or Return key.
     Enter,
+    /// The space bar.
     Space,
 }
 impl ActivationKey {
@@ -18,24 +21,32 @@ impl ActivationKey {
     }
 }
 
+/// Input mechanism that completed an activation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ActivationSource {
+    /// The pointer was released over its original capture target.
     Pointer,
+    /// A matching key was released while the target still held focus.
     Keyboard(ActivationKey),
     /// Logical activation requested by semantic tooling, without a key/pointer pair.
     Semantic,
 }
 
+/// One completed widget activation, ready for the caller to handle.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Activation {
+    /// Identity of the activated widget.
     pub widget: WidgetId,
+    /// Mechanism that triggered the action.
     pub source: ActivationSource,
 }
 
+/// Observable effects of one input transition.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct InputResult {
     /// Pressed appearance changed, or an activation was emitted.
     pub changed: bool,
+    /// Completed gesture, if this transition produced an action.
     pub activated: Option<Activation>,
 }
 
@@ -140,6 +151,7 @@ impl ActivationState {
     pub fn captured(&self) -> Option<&WidgetId> {
         self.pointer.as_ref().map(|target| &target.id)
     }
+    /// Whether a pointer press is still held, even if it captured no widget.
     pub fn pointer_down(&self) -> bool {
         self.pointer_down
     }
@@ -165,6 +177,8 @@ impl ActivationState {
         }
         changed
     }
+    /// Begin primary pointer tracking and capture the eligible hit, if any.
+    /// Repeated presses while held cannot transfer capture.
     pub fn pointer_press(&mut self, scene: &mut Scene, hit: Option<&WidgetId>) -> InputResult {
         let mut changed = self.reconcile(scene);
         if self.pointer_down {
@@ -184,6 +198,8 @@ impl ActivationState {
             activated: None,
         }
     }
+    /// Update the pressed appearance from the current hit. Return whether
+    /// the visible state changed. Pass `None` outside all eligible nodes.
     pub fn pointer_move(&mut self, scene: &mut Scene, hit: Option<&WidgetId>) -> bool {
         let mut changed = self.reconcile(scene);
         if let Some(target) = &self.pointer {
@@ -191,6 +207,7 @@ impl ActivationState {
         }
         changed
     }
+    /// Release capture and activate only if the hit still matches the live target.
     pub fn pointer_release(&mut self, scene: &mut Scene, hit: Option<&WidgetId>) -> InputResult {
         let mut changed = self.reconcile(scene);
         self.pointer_down = false;

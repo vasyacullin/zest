@@ -29,14 +29,18 @@ pub enum Physical {}
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Canvas {}
 
+/// A two-dimensional position in the coordinate system named by `Space`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Point<Space> {
+    /// Horizontal coordinate in the declared space.
     pub x: f64,
+    /// Vertical coordinate in the declared space.
     pub y: f64,
     space: PhantomData<Space>,
 }
 
 impl<Space> Point<Space> {
+    /// Construct a position without rounding either component.
     pub const fn new(x: f64, y: f64) -> Self {
         Self {
             x,
@@ -46,14 +50,18 @@ impl<Space> Point<Space> {
     }
 }
 
+/// A two-dimensional extent in the units of `Space`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Size<Space> {
+    /// Horizontal extent.
     pub width: f64,
+    /// Vertical extent.
     pub height: f64,
     space: PhantomData<Space>,
 }
 
 impl<Space> Size<Space> {
+    /// Store both dimensions as supplied. [Rect::is_empty] validates bounds.
     pub const fn new(width: f64, height: f64) -> Self {
         Self {
             width,
@@ -68,19 +76,25 @@ impl<Space> Size<Space> {
 /// Nonpositive extents or nonfinite coordinates/edges describe empty bounds.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Rect<Space> {
+    /// Minimum corner of a nonempty rectangle.
     pub origin: Point<Space>,
+    /// Extents measured from the origin.
     pub size: Size<Space>,
 }
 
 impl<Space> Rect<Space> {
+    /// Combine a point and dimensions from the same coordinate space.
     pub const fn new(origin: Point<Space>, size: Size<Space>) -> Self {
         Self { origin, size }
     }
 
+    /// Build bounds from the minimum corner and the two extents.
     pub const fn from_xywh(x: f64, y: f64, width: f64, height: f64) -> Self {
         Self::new(Point::new(x, y), Size::new(width, height))
     }
 
+    /// Whether the rectangle lacks a finite, strictly positive span on either
+    /// axis, including cases where adding the extent rounds back to the origin.
     pub fn is_empty(&self) -> bool {
         !self.origin.x.is_finite()
             || !self.origin.y.is_finite()
@@ -94,6 +108,20 @@ impl<Space> Rect<Space> {
             || self.max_y() <= self.origin.y
     }
 
+    /// Test membership, including the minimum edges and excluding the maximum edges.
+    ///
+    /// ```
+    /// use zest_core::geometry::{Logical, Point, Rect, ScaleFactor};
+    ///
+    /// let left = Rect::<Logical>::from_xywh(0., 0., 20., 10.);
+    /// let right = Rect::<Logical>::from_xywh(20., 0., 20., 10.);
+    /// let edge = Point::new(20., 5.);
+    /// assert!(!left.contains(edge));
+    /// assert!(right.contains(edge));
+    /// let scale = ScaleFactor::new(1.25)?;
+    /// assert_eq!(edge.to_physical(scale), Point::new(25., 6.25));
+    /// # Ok::<(), zest_core::geometry::InvalidScaleFactor>(())
+    /// ```
     pub fn contains(&self, point: Point<Space>) -> bool {
         !self.is_empty()
             && point.x >= self.origin.x
@@ -127,13 +155,16 @@ impl<Space> Rect<Space> {
 /// is limited to half the shorter side before applying any ancestor clips.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RoundedClip {
+    /// Original rectangle before applying the clip transform.
     pub bounds: Rect<Logical>,
+    /// Requested corner radius in local logical pixels.
     pub radius: f32,
     /// Map the original shape to the window, including ancestor transforms.
     pub transform: Affine<Logical, Logical>,
 }
 
 impl RoundedClip {
+    /// Create a rounded clip in window coordinates with an identity transform.
     pub const fn new(bounds: Rect<Logical>, radius: f32) -> Self {
         Self {
             bounds,
@@ -142,11 +173,13 @@ impl RoundedClip {
         }
     }
 
+    /// Apply another transformation after the current mapping to the window.
     pub fn transformed(mut self, transform: Affine<Logical, Logical>) -> Self {
         self.transform = self.transform.then(transform);
         self
     }
 
+    /// Return the axis-aligned bounds of the transformed clip rectangle.
     pub fn extent(self) -> Rect<Logical> {
         if self.transform == Affine::IDENTITY {
             self.bounds
@@ -155,6 +188,7 @@ impl RoundedClip {
         }
     }
 
+    /// Limit the local corner radius to half the shorter side, with a floor of zero.
     pub fn effective_radius(self) -> f64 {
         let size = self.bounds.size;
         f64::from(self.radius)
@@ -188,6 +222,7 @@ impl RoundedClip {
 pub struct ScaleFactor(f64);
 
 impl ScaleFactor {
+    /// Validate a finite, strictly positive ratio of physical to logical pixels.
     pub fn new(value: f64) -> Result<Self, InvalidScaleFactor> {
         if value.is_finite() && value > 0.0 {
             Ok(Self(value))
@@ -196,6 +231,7 @@ impl ScaleFactor {
         }
     }
 
+    /// Return the number of physical pixels per logical pixel.
     pub const fn get(self) -> f64 {
         self.0
     }
@@ -207,6 +243,7 @@ impl Default for ScaleFactor {
     }
 }
 
+/// The supplied DPI scale was nonpositive or nonfinite.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct InvalidScaleFactor;
 
@@ -219,36 +256,42 @@ impl fmt::Display for InvalidScaleFactor {
 impl std::error::Error for InvalidScaleFactor {}
 
 impl Point<Logical> {
+    /// Scale a window position into device pixels, preserving fractional coordinates.
     pub fn to_physical(self, scale: ScaleFactor) -> Point<Physical> {
         Point::new(self.x * scale.get(), self.y * scale.get())
     }
 }
 
 impl Point<Physical> {
+    /// Convert a device position back to logical window coordinates.
     pub fn to_logical(self, scale: ScaleFactor) -> Point<Logical> {
         Point::new(self.x / scale.get(), self.y / scale.get())
     }
 }
 
 impl Size<Logical> {
+    /// Scale both dimensions into device pixels without rounding to a surface size.
     pub fn to_physical(self, scale: ScaleFactor) -> Size<Physical> {
         Size::new(self.width * scale.get(), self.height * scale.get())
     }
 }
 
 impl Size<Physical> {
+    /// Divide both device dimensions by the window scale.
     pub fn to_logical(self, scale: ScaleFactor) -> Size<Logical> {
         Size::new(self.width / scale.get(), self.height / scale.get())
     }
 }
 
 impl Rect<Logical> {
+    /// Scale the origin and extents into device pixels without snapping the edges.
     pub fn to_physical(self, scale: ScaleFactor) -> Rect<Physical> {
         Rect::new(self.origin.to_physical(scale), self.size.to_physical(scale))
     }
 }
 
 impl Rect<Physical> {
+    /// Convert the origin and extents of device bounds to logical units.
     pub fn to_logical(self, scale: ScaleFactor) -> Rect<Logical> {
         Rect::new(self.origin.to_logical(scale), self.size.to_logical(scale))
     }

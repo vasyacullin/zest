@@ -26,6 +26,7 @@ pub struct Affine<From, To> {
 pub type CanvasTransform = Affine<Canvas, Logical>;
 
 impl<From, To> Affine<From, To> {
+    /// Build a map from the coefficients `[a, b, c, d, tx, ty]` in column order.
     pub const fn new(matrix: [f64; 6]) -> Self {
         Self {
             matrix,
@@ -33,6 +34,7 @@ impl<From, To> Affine<From, To> {
         }
     }
 
+    /// Whether all six coefficients are finite. A finite map may still be singular.
     pub fn is_finite(&self) -> bool {
         self.matrix.iter().all(|n| n.is_finite())
     }
@@ -79,6 +81,7 @@ impl<From, To> Affine<From, To> {
         Point::new(a * delta.x + c * delta.y, b * delta.x + d * delta.y)
     }
 
+    /// Transform a position, including the translation, into the destination space.
     pub fn map(&self, point: Point<From>) -> Point<To> {
         let [a, b, c, d, x, y] = self.matrix;
         Point::new(a * point.x + c * point.y + x, b * point.x + d * point.y + y)
@@ -112,11 +115,14 @@ impl<From, To> Affine<From, To> {
 }
 
 impl<S> Affine<S, S> {
+    /// The map that leaves all positions in this space unchanged.
     pub const IDENTITY: Self = Self::new([1., 0., 0., 1., 0., 0.]);
 
+    /// Offset positions by `(x, y)` in the current coordinate space.
     pub const fn translation(x: f64, y: f64) -> Self {
         Self::new([1., 0., 0., 1., x, y])
     }
+    /// Scale each axis about the origin. Negative factors reflect coordinates.
     pub const fn scale(x: f64, y: f64) -> Self {
         Self::new([x, 0., 0., y, 0., 0.])
     }
