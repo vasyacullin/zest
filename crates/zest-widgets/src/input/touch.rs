@@ -36,6 +36,10 @@ pub(super) struct Contact {
 }
 
 impl Contact {
+    pub(super) fn owns(&self, id: u64) -> bool {
+        self.id == id || self.second.is_some_and(|(other, _)| other == id)
+    }
+
     pub(super) fn reconcile(&mut self, scene: &Scene) {
         // A virtualized row may disappear while panning. Only the scrolling
         // viewport has to survive. Never retarget a pending tap by key alone.
@@ -172,7 +176,7 @@ impl Input {
                 .is_some_and(|t| matches!(t.id().role(), Role::InteractiveCanvas | Role::Tab));
         let changed = self.handle(
             scene,
-            layout,
+            Some(layout),
             if direct {
                 Event::press(p)
             } else {
@@ -206,28 +210,26 @@ impl Input {
         }
         // Take the primary contact out while routing its own pointer events.
         // External mouse events stay suppressed for the duration of the touch.
-        let Some(mut contact) = self
-            .touch
-            .take_if(|c| c.id == id || c.second.is_some_and(|(other, _)| other == id))
-        else {
+        let Some(mut contact) = self.touch.take_if(|c| c.owns(id)) else {
             return false;
         };
         if !valid || phase == TouchPhase::Cancel {
             return contact.mode == Mode::Transform
-                || (contact.mode == Mode::Direct && self.handle(scene, layout, Event::Cancel));
+                || (contact.mode == Mode::Direct
+                    && self.handle(scene, Some(layout), Event::Cancel));
         }
         let end = phase == TouchPhase::End;
         let mut changed = false;
         if contact.mode == Mode::Pending {
             contact.mode = contact.resolve(scene, layout, p, end);
             if contact.mode == Mode::Direct {
-                changed |= self.handle(scene, layout, Event::press(contact.start));
+                changed |= self.handle(scene, Some(layout), Event::press(contact.start));
             }
         }
         match contact.mode {
             Mode::Direct if end => {
-                changed |= self.handle(scene, layout, Event::Release(p));
-                changed |= self.handle(scene, layout, Event::Leave);
+                changed |= self.handle(scene, Some(layout), Event::Release(p));
+                changed |= self.handle(scene, Some(layout), Event::Leave);
             }
             Mode::Direct => {
                 contact.last = p;

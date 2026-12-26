@@ -368,12 +368,21 @@ impl Input {
         let bar = self.pointer.and_then(|p| {
             bar_at(layout, scene, p).map(|(node, bar)| (node.id.clone(), bar.axis()))
         });
-        let mut changed = self.bar != bar;
-        self.bar = bar;
         let next = self
             .pointer
-            .filter(|_| self.bar_drag.is_none() && self.bar.is_none())
+            .filter(|_| self.bar_drag.is_none() && bar.is_none())
             .and_then(|p| hit(layout, scene, p));
+        self.apply_hover(scene, bar, next)
+    }
+
+    fn apply_hover(
+        &mut self,
+        scene: &mut Scene,
+        bar: Option<(WidgetId, Axis)>,
+        next: Option<WidgetId>,
+    ) -> bool {
+        let mut changed = self.bar != bar;
+        self.bar = bar;
         if next != self.hovered {
             if let Some(id) = self.hovered.take() {
                 scene.set_hovered(&id, false);
@@ -388,6 +397,7 @@ impl Input {
     }
 
     pub fn reconcile(&mut self, scene: &mut Scene, layout: &LayoutSnapshot) {
+        self.restore_focus(scene, layout);
         self.activation.reconcile(scene);
         if let Some(contact) = &mut self.touch {
             contact.reconcile(scene);
@@ -446,18 +456,26 @@ impl Input {
     fn key(
         &mut self,
         scene: &mut Scene,
-        layout: &LayoutSnapshot,
+        layout: Option<&LayoutSnapshot>,
         key: Key,
         pressed: bool,
         repeat: bool,
         modifiers: Modifiers,
     ) -> bool {
+        if pressed && layout.is_none() {
+            return false;
+        }
         let plain = modifiers == Modifiers::default();
         let cancelled = !plain && self.held_arrows.clear();
         if let Some(changed) = self.held_arrows.key(scene, key, pressed, repeat, plain) {
             return changed || cancelled;
         }
-        if !modifiers.command && !modifiers.alt && key == Key::Tab && pressed {
+        if !modifiers.command
+            && !modifiers.alt
+            && key == Key::Tab
+            && pressed
+            && let Some(layout) = layout
+        {
             self.held_arrows.clear();
             let direction = if modifiers.shift {
                 FocusDirection::Backward
@@ -487,7 +505,8 @@ impl Input {
                 ActivationKey::Space
             };
             let eligible = focused.as_ref().filter(|id| {
-                !modifiers.command
+                layout.is_some()
+                    && !modifiers.command
                     && !modifiers.alt
                     && !matches!(id.role(), Role::TextField | Role::Slider)
             });
@@ -618,12 +637,48 @@ impl Input {
         true
     }
 
-    fn handle(&mut self, scene: &mut Scene, layout: &LayoutSnapshot, event: Event) -> bool {
-        let changed = self.route(scene, layout, event);
-        changed | self.held_arrows.reconcile(scene, layout)
+    // A font change may leave the window without a current layout. A lost
+    // capture or focus must still release all pressed and hovered state.
+    fn cancel_gestures(&mut self, scene: &mut Scene) {
+        self.held_arrows.clear();
+        self.hovered_files.clear();
+        self.activation.reset(scene);
+        self.clear_pointer(scene);
     }
 
-    fn route(&mut self, scene: &mut Scene, layout: &LayoutSnapshot, event: Event) -> bool {
+    fn clear_pointer(&mut self, scene: &mut Scene) {
+        self.touch = None;
+        self.press = None;
+        self.menu_release = None;
+        self.bar_drag = None;
+        self.pointer = None;
+        self.apply_hover(scene, None, None);
+    }
+
+    fn abort_pointer(&mut self, scene: &mut Scene) -> bool {
+        self.activation.pointer_release(scene, None);
+        self.clear_pointer(scene);
+        true
+    }
+
+    fn restore_focus(&mut self, scene: &mut Scene, layout: &LayoutSnapshot) {
+        // A panel may have changed while the window was inactive. Only the
+        // original instance can resume, and an explicit new focus takes priority.
+        if !self.blurred
+            && let Some(target) = self.resume_focus.take()
+            && scene.focused().is_none()
+            && layout.visible_bounds(target.id()).is_some()
+        {
+            target.focus(scene);
+        }
+    }
+
+    fn handle(&mut self, scene: &mut Scene, layout: Option<&LayoutSnapshot>, event: Event) -> bool {
+        let changed = self.route(scene, layout, event);
+        changed | layout.is_some_and(|layout| self.held_arrows.reconcile(scene, layout))
+    }
+
+    fn route(&mut self, scene: &mut Scene, layout: Option<&LayoutSnapshot>, event: Event) -> bool {
         let valid = |p: Point<Logical>| p.x.is_finite() && p.y.is_finite();
         // File drops can come from another application while the window
         // is inactive. They never transfer keyboard focus.
@@ -653,56 +708,89 @@ impl Input {
         {
             return false;
         }
-        match event {
-            Event::HoveredFile(path) => {
+        match (layout, event) {
+            (_, Event::HoveredFile(path)) => {
                 if self.hovered_files.contains(&path) {
                     return false;
                 }
                 self.hovered_files.push(path);
                 true
             }
-            Event::HoveredFileCancelled => !std::mem::take(&mut self.hovered_files).is_empty(),
-            Event::DroppedFile(path) => {
+            (_, Event::HoveredFileCancelled) => {
+                let changed = !self.hovered_files.is_empty();
+                self.hovered_files.clear();
+                changed
+            }
+            (_, Event::DroppedFile(path)) => {
                 self.hovered_files.clear();
                 self.dropped_files.push(path);
                 true
             }
-            Event::Touch {
-                id,
-                phase,
-                position,
-            } => self.touch_event(scene, layout, id, phase, position),
-            Event::Focus(focused) => {
+            (layout, Event::Focus(focused)) => {
                 self.blurred = !focused;
                 if focused {
-                    // A panel can change while the window is in the background.
-                    // Never deliver keys to a new control that reused an ID.
-                    if let Some(target) = self.resume_focus.take()
-                        && scene.focused().is_none()
-                        && layout.visible_bounds(target.id()).is_some()
-                    {
-                        target.focus(scene);
+                    if let Some(layout) = layout {
+                        self.restore_focus(scene, layout);
                     }
                 } else {
-                    self.held_arrows.clear();
-                    self.resume_focus = scene.focused().and_then(|id| scene.semantic_target(id));
-                    self.hovered_files.clear();
-                    self.touch = None;
-                    self.press = None;
+                    if let Some(id) = scene.focused() {
+                        self.resume_focus = scene.semantic_target(id);
+                    }
                     self.shortcuts.clear();
-                    self.activation.reset(scene);
-                    self.pointer = None;
-                    self.bar_drag = None;
-                    self.hover(scene, layout);
+                    self.cancel_gestures(scene);
                     scene.clear_focus();
                 }
                 true
             }
-            Event::Press {
-                position,
-                modifiers,
-                clicks,
-            } => {
+            (_, Event::Leave) => {
+                self.pointer = None;
+                self.apply_hover(scene, None, None)
+            }
+            (_, Event::Cancel) => {
+                self.cancel_gestures(scene);
+                true
+            }
+            (
+                layout,
+                Event::Key {
+                    key,
+                    pressed,
+                    repeat,
+                    modifiers,
+                },
+            ) => self.key(scene, layout, key, pressed, repeat, modifiers),
+            // A release can arrive while fonts are being replaced. Clear the
+            // original gesture without activating a target from stale geometry.
+            (None, Event::Release(_))
+                if self.activation.pointer_down() || self.bar_drag.is_some() =>
+            {
+                self.abort_pointer(scene)
+            }
+            (
+                None,
+                Event::Touch {
+                    id,
+                    phase: TouchPhase::End | TouchPhase::Cancel,
+                    ..
+                },
+            ) if self.touch.as_ref().is_some_and(|c| c.owns(id)) => self.abort_pointer(scene),
+            (None, _) => false,
+            (
+                Some(layout),
+                Event::Touch {
+                    id,
+                    phase,
+                    position,
+                },
+            ) => self.touch_event(scene, layout, id, phase, position),
+            (
+                Some(layout),
+                Event::Press {
+                    position,
+                    modifiers,
+                    clicks,
+                },
+            ) => {
                 if !valid(position) || self.activation.pointer_down() || self.bar_drag.is_some() {
                     return false;
                 }
@@ -735,12 +823,8 @@ impl Input {
                 self.activation.pointer_press(scene, self.hovered.as_ref());
                 true
             }
-            Event::Move(p) => valid(p) && self.move_pointer(scene, layout, p),
-            Event::Leave => {
-                self.pointer = None;
-                self.hover(scene, layout)
-            }
-            Event::Release(p) => {
+            (Some(layout), Event::Move(p)) => valid(p) && self.move_pointer(scene, layout, p),
+            (Some(layout), Event::Release(p)) => {
                 self.pointer = valid(p).then_some(p);
                 let menu = scene.modal_root().is_some_and(|id| id.role() == Role::Menu);
                 if menu {
@@ -757,19 +841,7 @@ impl Input {
                     .pointer_release(scene, self.hovered.as_ref());
                 self.activation(result) || changed || captured.is_some() || menu
             }
-            Event::Cancel => {
-                self.held_arrows.clear();
-                self.hovered_files.clear();
-                self.touch = None;
-                self.press = None;
-                self.menu_release = None;
-                self.activation.reset(scene);
-                self.bar_drag = None;
-                self.pointer = None;
-                self.hover(scene, layout);
-                true
-            }
-            Event::ContextMenu(position) => {
+            (Some(layout), Event::ContextMenu(position)) => {
                 if !self.accepts_menu()
                     || position.is_some_and(|p| !valid(p) || bar_at(layout, scene, p).is_some())
                 {
@@ -784,7 +856,7 @@ impl Input {
                     false
                 }
             }
-            Event::Zoom { position, factor } => {
+            (Some(layout), Event::Zoom { position, factor }) => {
                 if !valid(position)
                     || !factor.is_finite()
                     || factor <= 0.
@@ -811,7 +883,7 @@ impl Input {
                 );
                 true
             }
-            Event::Scroll { position, delta } => {
+            (Some(layout), Event::Scroll { position, delta }) => {
                 if !valid(position) || !valid(delta) || self.bar_drag.is_some() {
                     return false;
                 }
@@ -831,13 +903,7 @@ impl Input {
                 }
                 self.scroll(scene, layout, target, delta)
             }
-            Event::Key {
-                key,
-                pressed,
-                repeat,
-                modifiers,
-            } => self.key(scene, layout, key, pressed, repeat, modifiers),
-            Event::Shortcut(shortcut) => {
+            (Some(_), Event::Shortcut(shortcut)) => {
                 if !shortcut.is_supported()
                     || (shortcut.reserved_for_editor()
                         && scene
@@ -859,23 +925,22 @@ impl Input {
                 self.shortcuts.push(shortcut);
                 true
             }
-            Event::Text(_) | Event::Preedit(..) | Event::Commit(_) => {
-                let Some(id) = scene
-                    .focused()
-                    .filter(|id| id.role() == Role::TextField && scene.input_allowed(id))
-                else {
-                    return false;
-                };
-                match event {
-                    Event::Text(s) => self.action(id, Action::Text(s)),
-                    Event::Preedit(s, sel) => self.action(id, Action::Preedit(s, sel)),
-                    Event::Commit(s) => self.action(id, Action::Commit(s)),
-                    _ => unreachable!(),
-                }
-                self.reveal = true;
-                true
-            }
+            (Some(_), Event::Text(s)) => self.editor_action(scene, Action::Text(s)),
+            (Some(_), Event::Preedit(s, sel)) => self.editor_action(scene, Action::Preedit(s, sel)),
+            (Some(_), Event::Commit(s)) => self.editor_action(scene, Action::Commit(s)),
         }
+    }
+
+    fn editor_action(&mut self, scene: &Scene, action: Action) -> bool {
+        let Some(id) = scene
+            .focused()
+            .filter(|id| id.role() == Role::TextField && scene.input_allowed(id))
+        else {
+            return false;
+        };
+        self.action(id, action);
+        self.reveal = true;
+        true
     }
 }
 
@@ -900,9 +965,15 @@ impl Context {
             })
     }
 
-    /// Route one event against the last completed layout. If true, build the next
-    /// frame before the next geometry-dependent event. Plain moves over an idle
-    /// widget and ignored events do not require a redraw.
+    /// Route one event against the last completed layout. Focus, cancellation
+    /// and file events work before the first frame and after [Self::set_fonts].
+    /// Pointer leave clears hover even when the previous layout is gone.
+    /// Releases without a layout end the gesture without activating a widget.
+    /// If focus returns without a layout, the next frame checks that the original
+    /// widget is still visible and eligible before restoring it.
+    ///
+    /// If true, build the next frame before the next geometry-dependent event.
+    /// Plain moves over an idle widget and ignored events need no redraw.
     pub fn handle_event(&mut self, event: Event) -> bool {
         if self.inspector.event(&event, self.layout.snapshot()) {
             self.input.held_arrows.clear();
@@ -918,9 +989,6 @@ impl Context {
     }
 
     pub(crate) fn dispatch_input(&mut self, event: Event) -> bool {
-        let Some(layout) = self.layout.snapshot() else {
-            return false;
-        };
         let event = match event {
             Event::Shortcut(_) if self.composing() => return false,
             // Cancel an in-progress composition before dismissing a dialog.
@@ -931,7 +999,8 @@ impl Context {
             } if self.composing() => Event::Preedit(String::new(), None),
             other => other,
         };
-        self.input.handle(&mut self.scene, layout, event)
+        self.input
+            .handle(&mut self.scene, self.layout.snapshot(), event)
     }
 
     /// Set focus and reveal a live control by its observed instance.
