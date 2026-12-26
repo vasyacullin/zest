@@ -1,6 +1,6 @@
 use zest_core::geometry::{Affine, Point, Rect, ScaleFactor};
 use zest_gpu::{Backend, Capture, FrameStats, Renderer, RendererOptions};
-use zest_paint::{DisplayList, Gradient, Image, Layer, Quad};
+use zest_paint::{DisplayList, Gradient, Image, Layer, Quad, RoundedClip};
 
 const BLACK: [f32; 4] = [0., 0., 0., 1.];
 const RED: [f32; 4] = [1., 0., 0., 1.];
@@ -188,6 +188,39 @@ fn check_clips_and_gradient(gpu: &mut Renderer) {
     }
 }
 
+fn check_screen_rectangles(gpu: &mut Renderer) {
+    let local = quad(0., 0., 80., 80., RED);
+    let screen = Rect::from_xywh(44., 12., 36., 64.);
+    let masks = [
+        RoundedClip::new(Rect::from_xywh(32., 16., 40., 64.), 0.),
+        RoundedClip::new(Rect::from_xywh(20., 28., 64., 32.), 0.),
+    ];
+    let rotated = Affine::rotation(std::f64::consts::FRAC_PI_2).then(Affine::translation(96., 8.));
+    for (transform, opacity) in [(Affine::translation(16., 8.), 1.), (rotated, 0.5)] {
+        let list = DisplayList::build(|p| {
+            p.quad(background())?;
+            p.set_transform(transform)?;
+            p.with_screen_clips(local.bounds, screen, &masks, |p| {
+                p.with_opacity(opacity, |p| p.quad(local))
+            })
+        })
+        .unwrap();
+        for dpi in [1., 1.25] {
+            let scale = ScaleFactor::new(dpi).unwrap();
+            let (w, h) = ((128. * dpi) as u32, (96. * dpi) as u32);
+            let image = gpu.capture_list(&list, scale, w, h).unwrap();
+            for y in 0..h {
+                for x in 0..w {
+                    let center = Point::new((f64::from(x) + 0.5) / dpi, (f64::from(y) + 0.5) / dpi);
+                    let visible =
+                        screen.contains(center) && masks.iter().all(|mask| mask.contains(center));
+                    expect(&image, x, y, [if visible { opacity } else { 0. }, 0., 0.]);
+                }
+            }
+        }
+    }
+}
+
 fn check_blur_order(gpu: &mut Renderer) {
     let list = DisplayList::build(|p| {
         p.quad(background())?;
@@ -302,6 +335,7 @@ fn check(backend: Backend, sample_count: u32) {
     check_overlaps(&mut gpu);
     check_filters_and_images(&mut gpu);
     check_clips_and_gradient(&mut gpu);
+    check_screen_rectangles(&mut gpu);
     check_blur_order(&mut gpu);
     check_rotated_mesh(&mut gpu);
     check_viewport_fills(&mut gpu);

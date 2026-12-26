@@ -2,6 +2,7 @@
 //! the CPU. Rounded masks retain their original bounds for fragment coverage.
 //! Cropping a shape preserves the original corners and stroke.
 mod cache;
+mod clip;
 mod gradient;
 mod layer;
 #[cfg(feature = "paths")]
@@ -10,6 +11,7 @@ mod shadow;
 mod shape;
 mod triangle;
 pub use cache::DisplayListCache;
+use clip::Clip;
 pub use gradient::{
     Gradient, GradientDirection, GradientKind, GradientSpread, GradientStop, LinearGradient,
     SrgbGradient,
@@ -208,18 +210,6 @@ fn finite_rect(rect: Rect<Logical>) -> bool {
     .all(|n| n.is_finite())
 }
 
-fn validate_mask(mask: &RoundedClip) -> Result<(), PaintError> {
-    if !finite_rect(mask.bounds)
-        || (mask.transform != Affine::IDENTITY && mask.transform.inverse().is_none())
-    {
-        return Err(PaintError::InvalidClip);
-    }
-    if !mask.radius.is_finite() || mask.radius < 0.0 {
-        return Err(PaintError::InvalidStroke);
-    }
-    Ok(())
-}
-
 /// One rounded mask over a contiguous range of painter-order primitives.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RoundedClipSpan {
@@ -331,31 +321,6 @@ impl DisplayList {
     pub fn rounded_clips(&self) -> &[RoundedClipSpan] {
         &self.masks
     }
-    // Keep the parent's antialiased coverage on the resolved layer. Masking
-    // each child would compound the opacity where their edges overlap.
-    fn push_mask(&mut self, mut start: usize, clip: RoundedClip) {
-        let mut index = start;
-        while index < self.len() {
-            if let Command::Shape(i) = self.order[index]
-                && let Primitive::Layer { count, .. } = self.shapes[i]
-            {
-                self.masks.push(RoundedClipSpan {
-                    clip,
-                    range: start..index + 1,
-                });
-                start = index + 1 + count;
-                index = start;
-            } else {
-                index += 1;
-            }
-        }
-        if start < self.len() {
-            self.masks.push(RoundedClipSpan {
-                clip,
-                range: start..self.len(),
-            });
-        }
-    }
     /// All primitives in painter order. Renderers must also apply
     /// [`Self::rounded_clips`] and resolve [`Self::gradients`] from this list.
     /// [Primitive::Layer] encloses a contiguous group of commands.
@@ -382,13 +347,6 @@ impl DisplayList {
         }
         Ok(mapped)
     }
-}
-
-#[derive(Clone, Copy)]
-enum Clip {
-    Unbounded,
-    Bounds(Rect<Logical>),
-    Empty,
 }
 
 /// Builder for one snapshot. Clip scopes borrow a child painter, so the parent's
@@ -521,132 +479,6 @@ impl Painter<'_> {
         self.list.order.push(Command::Image(self.list.images.len()));
         self.list.images.push(image);
         Ok(())
-    }
-
-    /// Clips intersect with every ancestor. Empty/negative extents hide the
-    /// child scope; nonfinite clips return an error without calling its builder.
-    /// On a returned error, commands from this child scope are rolled back.
-    pub fn with_clip<R>(
-        &mut self,
-        bounds: Rect<Logical>,
-        build: impl FnOnce(&mut Painter<'_>) -> Result<R, PaintError>,
-    ) -> Result<R, PaintError> {
-        self.with_clips(bounds, &[], build)
-    }
-
-    /// Clip every primitive in this scope to the same antialiased corners.
-    /// The radius is in logical pixels, clamped to half the shorter side.
-    pub fn with_rounded_clip<R>(
-        &mut self,
-        bounds: Rect<Logical>,
-        radius: f32,
-        build: impl FnOnce(&mut Painter<'_>) -> Result<R, PaintError>,
-    ) -> Result<R, PaintError> {
-        self.with_clips(bounds, &[RoundedClip::new(bounds, radius)], build)
-    }
-
-    /// Apply a rectangular clip and an outer-to-inner stack of masks in one
-    /// scope. Useful when painting a flat layout snapshot in declaration order.
-    pub fn with_clips<R>(
-        &mut self,
-        bounds: Rect<Logical>,
-        masks: &[RoundedClip],
-        build: impl FnOnce(&mut Painter<'_>) -> Result<R, PaintError>,
-    ) -> Result<R, PaintError> {
-        self.clip_scope(bounds, None, masks, build)
-    }
-
-    /// Apply window-space masks to a group whose children may use different
-    /// transforms. Leaves the current CPU clipping rectangle unchanged.
-    /// Outside a layer these masks cover its composite exactly once.
-    pub fn with_screen_masks<R>(
-        &mut self,
-        masks: &[RoundedClip],
-        build: impl FnOnce(&mut Painter<'_>) -> Result<R, PaintError>,
-    ) -> Result<R, PaintError> {
-        for mask in masks {
-            validate_mask(mask)?;
-        }
-        let start = self.list.len();
-        let result = self.scope(self.clip, None, build)?;
-        for &mask in masks.iter().rev() {
-            self.list.push_mask(start, mask);
-        }
-        Ok(result)
-    }
-
-    /// Paint local geometry with the exact ancestor clips of a transformed
-    /// layout box. `bounds` is local and `screen` and `masks` are in window space.
-    pub fn with_screen_clips<R>(
-        &mut self,
-        bounds: Rect<Logical>,
-        screen: Rect<Logical>,
-        masks: &[RoundedClip],
-        build: impl FnOnce(&mut Painter<'_>) -> Result<R, PaintError>,
-    ) -> Result<R, PaintError> {
-        if self.transform == Affine::IDENTITY {
-            if !finite_rect(bounds) || !finite_rect(screen) {
-                return Err(PaintError::InvalidClip);
-            }
-            let visible = bounds
-                .intersection(&screen)
-                .unwrap_or_else(|| Rect::from_xywh(0., 0., 0., 0.));
-            return self.with_clips(visible, masks, build);
-        }
-        self.clip_scope(bounds, Some(screen), masks, build)
-    }
-
-    fn clip_scope<R>(
-        &mut self,
-        bounds: Rect<Logical>,
-        screen: Option<Rect<Logical>>,
-        masks: &[RoundedClip],
-        build: impl FnOnce(&mut Painter<'_>) -> Result<R, PaintError>,
-    ) -> Result<R, PaintError> {
-        if !finite_rect(bounds) || screen.is_some_and(|s| !finite_rect(s)) {
-            return Err(PaintError::InvalidClip);
-        }
-        let mut clip = if bounds.is_empty() || screen.is_some_and(|s| s.is_empty()) {
-            Clip::Empty
-        } else {
-            match self.clip {
-                Clip::Empty => Clip::Empty,
-                Clip::Unbounded => Clip::Bounds(bounds),
-                Clip::Bounds(parent) => parent
-                    .intersection(&bounds)
-                    .map_or(Clip::Empty, Clip::Bounds),
-            }
-        };
-        for mask in masks {
-            validate_mask(mask)?;
-            if screen.is_none()
-                && let Clip::Bounds(b) = clip
-            {
-                clip = b
-                    .intersection(&mask.extent())
-                    .map_or(Clip::Empty, Clip::Bounds);
-            }
-        }
-        let start = self.list.len();
-        let result = self.scope(clip, None, build)?;
-        if start < self.list.len() {
-            for &mask in masks
-                .iter()
-                .rev()
-                .filter(|m| m.radius > 0. || m.transform != Affine::IDENTITY)
-            {
-                let clip = if screen.is_none() && self.transform != Affine::IDENTITY {
-                    mask.transformed(self.transform)
-                } else {
-                    mask
-                };
-                self.list.push_mask(start, clip);
-            }
-            if let Some(screen) = screen {
-                self.list.push_mask(start, RoundedClip::new(screen, 0.));
-            }
-        }
-        Ok(result)
     }
 }
 
@@ -1072,6 +904,123 @@ mod tests {
         .unwrap();
         assert_eq!(list.len(), 1);
         assert_eq!(list.quads()[0].bounds.size.width, 10.0);
+    }
+
+    #[test]
+    fn transformed_paint_combines_screen_rectangles_without_cropping_local_geometry()
+    -> Result<(), PaintError> {
+        let local = quad(0.).bounds;
+        let screen = Rect::from_xywh(1., 2., 13., 12.);
+        let masks = [
+            RoundedClip::new(Rect::from_xywh(3., 1., 15., 18.), 0.),
+            RoundedClip::new(Rect::from_xywh(2., 1., 15., 10.), 0.),
+        ];
+        let list = DisplayList::build(|p| {
+            p.set_transform(Affine::translation(1., 1.))?;
+            p.with_screen_clips(local, screen, &masks, |p| p.quad(quad(0.)))
+        })?;
+        assert_eq!(list.quads(), [quad(0.)]);
+        assert_eq!(
+            list.rounded_clips(),
+            &[RoundedClipSpan {
+                clip: RoundedClip::new(Rect::from_xywh(3., 2., 11., 9.), 0.),
+                range: 1..2,
+            }]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn empty_and_disjoint_masks_validate_children_without_emitting_layers() -> Result<(), PaintError>
+    {
+        let bounds = quad(0.).bounds;
+        let first = RoundedClip::new(bounds, 2.);
+        let mut builds = 0;
+        let list = DisplayList::build(|p| {
+            for other in [
+                RoundedClip::new(Rect::from_xywh(0., 0., 0., 5.), 0.),
+                first.transformed(Affine::translation(20., 0.)),
+            ] {
+                p.with_screen_masks(&[first, other], |p| {
+                    builds += 1;
+                    p.with_opacity(0.5, |p| p.quad(quad(0.)))
+                })?;
+                assert_eq!(
+                    p.with_screen_masks(&[first, other], |p| p.quad(quad(f64::NAN))),
+                    Err(PaintError::InvalidBounds)
+                );
+            }
+            p.set_transform(Affine::translation(1., 2.))?;
+            p.with_screen_clips(
+                bounds,
+                bounds,
+                &[RoundedClip::new(quad(30.).bounds, 0.)],
+                |p| {
+                    builds += 1;
+                    p.quad(quad(0.))
+                },
+            )?;
+            p.quad(quad(2.))
+        })?;
+        assert_eq!(builds, 3);
+        assert_eq!(list.len(), 2);
+        assert_eq!(list.quads(), [quad(2.)]);
+        assert!(list.rounded_clips().is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn mask_extents_and_composed_transforms_are_checked_before_build() -> Result<(), PaintError> {
+        let bounds = quad(0.).bounds;
+        let mask = RoundedClip::new(bounds, 1.);
+        let mut builds = 0;
+        let list = DisplayList::build(|p| {
+            let huge = mask.transformed(Affine::scale(1e307, 1.));
+            assert_eq!(
+                p.with_screen_masks(&[huge], |_| {
+                    builds += 1;
+                    Ok(())
+                }),
+                Err(PaintError::InvalidClip)
+            );
+            for factor in [1e180, 1e-180] {
+                let transform = Affine::scale(factor, 1.);
+                p.set_transform(transform)?;
+                let local = mask.transformed(transform);
+                assert_eq!(
+                    p.with_clips(bounds, &[local], |_| {
+                        builds += 1;
+                        Ok(())
+                    }),
+                    Err(PaintError::InvalidClip)
+                );
+            }
+            Ok(())
+        })?;
+        assert_eq!(builds, 0);
+        assert!(list.rounded_clips().is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn screen_masks_keep_curved_and_transformed_edges_on_the_layer() -> Result<(), PaintError> {
+        let outer = RoundedClip::new(quad(0.).bounds, 0.);
+        let rounded = RoundedClip::new(quad(2.).bounds, 5.);
+        let inner = RoundedClip::new(quad(4.).bounds, 0.);
+        let moved = outer.transformed(Affine::translation(6., 0.));
+        let list = DisplayList::build(|p| {
+            p.with_screen_masks(&[outer, rounded, inner, moved], |p| {
+                p.with_opacity(0.5, |p| p.quad(quad(0.)))
+            })?;
+            p.quad(quad(1.))
+        })?;
+        let intersection = RoundedClip::new(Rect::from_xywh(4., 0., 16., 20.), 0.);
+        assert_eq!(
+            list.rounded_clips(),
+            [moved, rounded, intersection].map(|clip| RoundedClipSpan { clip, range: 0..1 })
+        );
+        assert_eq!(list.quads(), [quad(0.), quad(1.)]);
+        Ok(())
     }
 
     #[test]
