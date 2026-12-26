@@ -297,6 +297,7 @@ pub(crate) struct Input {
     pub menu_release: Option<Point<Logical>>,
     pub offsets: HashMap<WidgetId, Point<Logical>>,
     pub pending: HashMap<WidgetId, Pending>,
+    pub composition: Option<WidgetId>,
     pub hovered: Option<WidgetId>,
     pub pointer: Option<Point<Logical>>,
     pub reveal: bool,
@@ -673,9 +674,21 @@ impl Input {
         }
     }
 
+    // Keep cancellation in input order. The editor may already have regained
+    // focus by the time it sees the next frame's actions.
+    pub fn cancel_unfocused_composition(&mut self, scene: &Scene) -> bool {
+        let Some(id) = self.composition.take_if(|id| scene.focused() != Some(id)) else {
+            return false;
+        };
+        self.action(&id, Action::Preedit(String::new(), None));
+        true
+    }
+
     fn handle(&mut self, scene: &mut Scene, layout: Option<&LayoutSnapshot>, event: Event) -> bool {
         let changed = self.route(scene, layout, event);
-        changed | layout.is_some_and(|layout| self.held_arrows.reconcile(scene, layout))
+        changed
+            | self.cancel_unfocused_composition(scene)
+            | layout.is_some_and(|layout| self.held_arrows.reconcile(scene, layout))
     }
 
     fn route(&mut self, scene: &mut Scene, layout: Option<&LayoutSnapshot>, event: Event) -> bool {
@@ -760,6 +773,11 @@ impl Input {
                     ..
                 },
             ) if self.touch.as_ref().is_some_and(|c| c.owns(id)) => self.abort_pointer(scene),
+            // Text and IME notifications address the focused buffer and remain
+            // valid while the host replaces fonts between frames.
+            (_, Event::Text(s)) => self.editor_action(scene, Action::Text(s)),
+            (_, Event::Preedit(s, sel)) => self.editor_action(scene, Action::Preedit(s, sel)),
+            (_, Event::Commit(s)) => self.editor_action(scene, Action::Commit(s)),
             (None, _) => false,
             (
                 Some(layout),
@@ -911,9 +929,6 @@ impl Input {
                 self.shortcuts.push(shortcut);
                 true
             }
-            (Some(_), Event::Text(s)) => self.editor_action(scene, Action::Text(s)),
-            (Some(_), Event::Preedit(s, sel)) => self.editor_action(scene, Action::Preedit(s, sel)),
-            (Some(_), Event::Commit(s)) => self.editor_action(scene, Action::Commit(s)),
         }
     }
 
@@ -924,6 +939,11 @@ impl Input {
         else {
             return false;
         };
+        match &action {
+            Action::Preedit(s, _) => self.composition = (!s.is_empty()).then(|| id.clone()),
+            Action::Commit(_) => self.composition = None,
+            _ => {}
+        }
         self.action(id, action);
         self.reveal = true;
         true
@@ -953,6 +973,7 @@ impl Context {
 
     /// Route one event against the last completed layout. Focus, cancellation
     /// and file events work before the first frame and after [Self::set_fonts].
+    /// A still-focused editor also receives text and IME events during font changes.
     /// Pointer leave clears hover even when the previous layout is gone.
     /// Releases without a layout end the gesture without activating a widget.
     /// If focus returns without a layout, the next frame checks that the original
@@ -1034,6 +1055,7 @@ impl Context {
         self.input.reveal = true;
         self.input.keyboard_focus = true;
         self.input.activation.cancel(&mut self.scene);
+        self.input.cancel_unfocused_composition(&self.scene);
         if let Some(layout) = self.layout.snapshot() {
             self.input.held_arrows.reconcile(&self.scene, layout);
         }
@@ -1087,6 +1109,7 @@ impl Context {
             .input
             .open_context_menu(&mut self.scene, layout, target.id(), None);
         if opened {
+            self.input.cancel_unfocused_composition(&self.scene);
             self.input.held_arrows.reconcile(&self.scene, layout);
         }
         opened

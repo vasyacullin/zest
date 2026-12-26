@@ -382,8 +382,11 @@ impl Context {
     }
 
     /// The current committed selection, for host clipboard integration.
-    /// Copy it successfully before sending [Key::Cut].
+    /// Returns `None` during composition. Copy successfully before sending [Key::Cut].
     pub fn selected_text(&self) -> Option<&str> {
+        if self.composing() {
+            return None;
+        }
         let run = self.paragraphs.get(self.scene.focused()?)?;
         let selection = run.editor.as_ref()?.selection.as_ref()?.selection();
         (!selection.is_caret()).then(|| &run.paragraph.text()[selection.range()])
@@ -410,7 +413,7 @@ impl Context {
     pub fn editor_snapshot(&self, id: &WidgetId) -> Option<EditorSnapshot<'_>> {
         let text = self.paragraphs.get(id)?;
         let editor = text.editor.as_ref()?;
-        if editor.composing {
+        if editor.composing || self.input.composition.as_ref() == Some(id) {
             return None;
         }
         Some(EditorSnapshot {
@@ -424,13 +427,11 @@ impl Context {
         })
     }
 
-    /// Whether the focused editor displayed an active IME composition.
+    /// Whether IME input owns the focused editor, including queued events.
+    /// A preedit takes effect before the next frame even if the field is clipped.
+    /// A commit, empty preedit, Escape or loss of focus ends composition.
     pub fn composing(&self) -> bool {
-        self.scene
-            .focused()
-            .and_then(|id| self.paragraphs.get(id))
-            .and_then(|p| p.editor.as_ref())
-            .is_some_and(|e| e.composing)
+        self.input.composition.is_some()
     }
 
     fn layout_nodes(
@@ -637,6 +638,12 @@ impl Context {
         self.input.drag_sources = std::mem::take(&mut build.drag_sources);
         self.input.context_menus = std::mem::take(&mut build.context_menus);
         self.input.reconcile(&mut self.scene, &layout);
+        // The buffer is authoritative after validation. A focus request or a
+        // newly opened modal can move focus after the editor has been built.
+        self.input.composition = build.composition.take();
+        if self.input.cancel_unfocused_composition(&self.scene) {
+            build.request(Duration::ZERO);
+        }
 
         let text_trace = frame_trace::span(Phase::Text);
         let focus = self.scene.focused();

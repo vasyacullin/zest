@@ -19,6 +19,164 @@ fn replace_fonts(ctx: &mut Context) {
     assert!(ctx.layout().is_none());
 }
 
+fn compose_frame(
+    ctx: &mut Context,
+    text: &mut TextBuffer,
+    focus_title: Option<bool>,
+    size: FrameInput,
+) -> Frame {
+    ctx.frame(size, |ui| {
+        let title = ui.text_edit(text, "Title");
+        let save = ui.button("Save");
+        if let Some(title_requested) = focus_title {
+            ui.request_focus(if title_requested { &title.id } else { &save.id });
+        }
+    })
+    .unwrap()
+}
+
+#[test]
+fn composition_ends_on_focus_loss_even_if_the_title_regains_focus_before_drawing() {
+    for queued in [false, true] {
+        for route in ["window", "tab", "semantic", "pointer", "request"] {
+            let mut ctx = support::context();
+            let size = FrameInput::new(500., 320.);
+            let mut text = TextBuffer::new("Draft");
+            let frame = compose_frame(&mut ctx, &mut text, Some(true), size);
+            let title = ctx
+                .scene()
+                .semantic_target(ctx.scene().focused().unwrap())
+                .unwrap();
+            let button = &frame.layout.boxes()[2];
+            let save = ctx.scene().semantic_target(&button.id).unwrap();
+            assert!(ctx.handle_event(Event::Preedit("字".into(), None)));
+            if !queued {
+                compose_frame(&mut ctx, &mut text, None, size);
+                assert!(ctx.composing());
+            }
+            match route {
+                "window" => {
+                    assert!(ctx.handle_event(Event::Focus(false)));
+                    assert!(ctx.handle_event(Event::Focus(true)));
+                }
+                "tab" => {
+                    assert!(ctx.handle_event(Event::key(Key::Tab, true)));
+                    assert_eq!(ctx.scene().focused(), Some(save.id()));
+                    assert!(ctx.handle_event(Event::key(Key::Tab, true)));
+                }
+                "semantic" => {
+                    assert!(ctx.focus(&save));
+                    assert!(ctx.focus(&title));
+                }
+                "pointer" => {
+                    let origin = button.bounds.origin;
+                    let p = Point::new(origin.x + 4., origin.y + 4.);
+                    assert!(ctx.handle_event(Event::press(p)));
+                    assert_eq!(ctx.scene().focused(), Some(save.id()));
+                    assert!(ctx.handle_event(Event::Cancel));
+                    assert!(ctx.focus(&title));
+                }
+                _ => {
+                    compose_frame(&mut ctx, &mut text, Some(false), size);
+                    assert_eq!(ctx.scene().focused(), Some(save.id()));
+                    assert!(ctx.focus(&title));
+                }
+            }
+            assert_eq!(ctx.scene().focused(), Some(title.id()));
+            assert!(!ctx.composing(), "{route}, queued = {queued}");
+            assert!(ctx.handle_event(Event::Text("!".into())));
+            compose_frame(&mut ctx, &mut text, None, size);
+            assert_eq!(text.text(), "Draft!", "{route}, queued = {queued}");
+            assert!(text.preedit().is_none());
+            assert!(text.undo().unwrap());
+            assert_eq!(text.text(), "Draft");
+            assert!(!text.undo().unwrap());
+        }
+    }
+}
+
+#[test]
+fn ime_ownership_changes_immediately_within_an_event_batch() {
+    let mut ctx = support::context();
+    let size = FrameInput::new(500., 320.);
+    let mut text = TextBuffer::new("Draft");
+    text.select_all().unwrap();
+    compose_frame(&mut ctx, &mut text, Some(true), size);
+    let title = ctx
+        .scene()
+        .semantic_target(ctx.scene().focused().unwrap())
+        .unwrap();
+    let toggle = || Event::Shortcut(Shortcut::function(12));
+    assert!(ctx.handle_event(Event::Preedit("私".into(), None)));
+    assert!(ctx.composing());
+    assert!(!ctx.handle_event(toggle()));
+    assert!(ctx.editor_snapshot(title.id()).is_none());
+    assert!(ctx.selected_text().is_none());
+    assert!(!ctx.replace_text(&title, "replacement"));
+    assert!(ctx.handle_event(Event::key(Key::Escape, true)));
+    assert!(!ctx.composing());
+    assert!(ctx.handle_event(toggle()));
+    assert!(ctx.inspector().open);
+    ctx.inspector_mut().open = false;
+    assert!(ctx.handle_event(Event::Preedit("新".into(), None)));
+    assert!(ctx.handle_event(Event::Commit("新規".into())));
+    assert!(!ctx.composing());
+    assert!(ctx.handle_event(Event::Focus(false)));
+    assert!(ctx.handle_event(Event::Focus(true)));
+    assert!(ctx.handle_event(Event::Preedit("田".into(), None)));
+    compose_frame(&mut ctx, &mut text, None, size);
+    assert_eq!(text.text(), "新規");
+    assert_eq!(text.preedit().unwrap().text(), "田");
+    assert!(ctx.composing());
+    assert!(ctx.handle_event(Event::Preedit(String::new(), None)));
+    assert!(!ctx.composing());
+    compose_frame(&mut ctx, &mut text, None, size);
+    assert!(text.undo().unwrap());
+    assert_eq!(text.text(), "Draft");
+    assert_eq!(text.selected_text(), "Draft");
+}
+
+#[test]
+fn a_clipped_editor_keeps_ime_ownership_without_paragraph_geometry() {
+    let mut ctx = support::context();
+    let size = FrameInput::new(500., 320.);
+    let mut text = TextBuffer::new("Draft");
+    compose_frame(&mut ctx, &mut text, Some(true), size);
+    assert!(ctx.handle_event(Event::Preedit("字".into(), None)));
+    compose_frame(&mut ctx, &mut text, None, FrameInput::new(0., 0.));
+    assert!(ctx.composing());
+    assert!(!ctx.handle_event(Event::Shortcut(Shortcut::function(12))));
+    assert!(ctx.handle_event(Event::key(Key::Escape, true)));
+    assert!(!ctx.composing());
+    compose_frame(&mut ctx, &mut text, None, size);
+    assert!(text.preedit().is_none());
+    assert_eq!(text.text(), "Draft");
+}
+
+#[test]
+fn a_focused_buffer_receives_text_and_ime_notifications_during_font_replacement() {
+    let mut ctx = support::context();
+    let size = FrameInput::new(500., 320.);
+    let mut text = TextBuffer::new("Draft");
+    compose_frame(&mut ctx, &mut text, Some(true), size);
+    assert!(ctx.handle_event(Event::Preedit("字".into(), None)));
+    compose_frame(&mut ctx, &mut text, None, size);
+    replace_fonts(&mut ctx);
+    assert!(ctx.composing());
+    assert!(ctx.handle_event(Event::key(Key::Escape, true)));
+    assert!(!ctx.composing());
+    assert!(ctx.handle_event(Event::Preedit("日".into(), None)));
+    assert!(ctx.handle_event(Event::Commit("日本".into())));
+    assert!(ctx.handle_event(Event::Text("!".into())));
+    compose_frame(&mut ctx, &mut text, None, size);
+    assert!(!ctx.composing());
+    assert_eq!(text.text(), "Draft日本!");
+    assert!(text.undo().unwrap());
+    assert_eq!(text.text(), "Draft日本");
+    assert!(text.undo().unwrap());
+    assert_eq!(text.text(), "Draft");
+}
+
 #[test]
 fn inactive_window_blocks_focus_and_input_from_the_first_frame() {
     let mut ctx = support::context();

@@ -473,6 +473,10 @@ impl Widget for TextEdit<'_> {
         }
         visual.selection = buffer.display_selection();
         visual.preedit = buffer.preedit_range();
+        // Clipped fields may have no positioned paragraph this frame.
+        if visual.preedit.is_some() {
+            ui.build.composition = Some(response.id.clone());
+        }
         let display = buffer.display_text();
         visual.placeholder = display.is_empty() && !self.placeholder.is_empty();
         let text = if visual.placeholder {

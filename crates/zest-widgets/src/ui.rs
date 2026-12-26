@@ -548,6 +548,7 @@ pub(crate) struct Build {
     pub nodes: HashMap<WidgetId, Node>,
     pub layers: HashMap<WidgetId, Layer>,
     pub input: HashMap<WidgetId, Pending>,
+    pub composition: Option<WidgetId>,
     pub focus: Option<WidgetId>,
     pub repaint: Option<Duration>,
     pub clipboard: Option<String>,
