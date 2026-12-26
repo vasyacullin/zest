@@ -1,6 +1,8 @@
-# Zest demos
+# Zest demos and keyboard shortcuts
 
-[macOS settings](#macos-settings) · [Studio](#studio) · [Two-window docking](#two-window-docking) · [Component gallery](#component-gallery) · [Material Lab](#material-lab) · [Field journal](#adaptive-field-journal) · [Back to Zest](../README.md)
+[Zest](../README.md) · [Documentation](index.md) · **English** · [Русский](ru/demos.md) · [简体中文](zh-CN/demos.md) · [Español](es/demos.md) · [日本語](ja/demos.md) · [Português (Brasil)](pt-BR/demos.md)
+
+**On this page** · [macOS settings](#macos-settings) · [Studio](#studio) · [Two-window docking](#two-window-docking) · [Component gallery](#component-gallery) · [Layer mixer](#layer-mixer) · [Material Lab](#material-lab) · [Adaptive field journal](#adaptive-field-journal)
 
 ## macOS settings
 
@@ -61,7 +63,7 @@ cargo build -p zest-gallery --release --locked --features studio,windows-gui --e
 With the default Cargo target directory, the executables are in
 `target/release/examples`. Omit `windows-gui` to keep console output.
 
-See the [WebGPU demo](../demos/webgpu) for a browser build.
+See the [WebGPU demo](../demos/webgpu/README.md) for a browser build.
 
 ## Two-window docking
 
@@ -78,6 +80,8 @@ restore. Moving the last tab out of a window closes it.
 
 ## Component gallery
 
+[Nested menus](#nested-menus) · [Gradient editor](#gradient-editor)
+
 Use Rust 1.95 or newer. From the repository root, open the interactive gallery.
 
 ```sh
@@ -87,11 +91,14 @@ cargo run -p zest-gallery --locked
 Drag the waveform marker, edit a multilingual note, navigate 100,000 keyed rows,
 adjust a Bézier curve, sample a texture or open a dialog. On **Canvas**, play
 and reverse the edited timing curve or switch to a spring. On **Dialogs**,
-open **Actions** or right-click the workspace name. **Source** displays
+open **Actions** or right-click the workspace name.
+
+**Source** displays
 the running example's Rust file. **Inspect** shows controls, bounds, focus and
 work done in the previous frame. Try light, dark or high contrast in the sidebar.
 Use Ctrl+K to search commands, Ctrl+1 through Ctrl+9 and Ctrl+0 for the
 first ten pages, Ctrl+M for **Menus** and Ctrl+Shift+I to inspect a page. On macOS use Command for these shortcuts.
+
 Choose **Edit** under Appearance or press Ctrl+Shift+T to preview theme changes.
 Copy the JSON to keep a preset, or drag a JSON file onto the gallery to
 follow live edits. See [theme files](themes.md).
@@ -164,10 +171,10 @@ Open **Gradients** with Ctrl+9. Drag a stop or select one and tap its new
 position. Shift-click inserts the sampled color. Use **Add** to split the
 widest gap. Switch between **Linear**, **Radial** and **Conic** to compare
 the same colors in each fill. Turn off **Layers** to see just the background.
+
 **Copy Rust** copies that fill, including the current transparency and angle
 or radius. Complete the hex color before copying. Paste the code into a
-scope with `use zest::prelude::*;` in a local
-checkout. See [keyboard controls](widgets.md#editing-gradients) and the
+scope with `use zest::prelude::*;`. See [keyboard controls](widgets.md#editing-gradients) and the
 [example source](../demos/gallery/src/gradients.rs).
 
 ## Layer mixer
@@ -191,6 +198,8 @@ the adjustments without losing them. **Reset** restores the initial mix.
 The [example](../demos/gallery/src/layers.rs) paints every shape with Zest.
 
 ## Material Lab
+
+On Intel Macs with macOS 15, review the [Metal notes](quickstart.md#metal-on-intel-macs) before starting the 3D preview.
 
 ```sh
 cargo run -p zest-workbench --locked

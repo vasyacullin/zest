@@ -1,4 +1,6 @@
-# Experimental iOS host
+# Building the experimental Zest iOS host
+
+[Zest](../README.md) · [Documentation](index.md) · **English** · [Русский](ru/ios.md) · [简体中文](zh-CN/ios.md) · [Español](es/ios.md) · [日本語](ja/ios.md) · [Português (Brasil)](pt-BR/ios.md)
 
 The [field journal](../demos/adaptive/src/main.rs) uses the shared Rust
 view on iOS. The library and demo have been cross-checked for a 64-bit
@@ -16,7 +18,7 @@ rustup target add aarch64-apple-ios-sim
 bash demos/adaptive/ios/build-simulator.sh
 ```
 
-For an Intel Mac select `x86_64-apple-ios` instead. See the
+For an Intel Mac select `x86_64-apple-ios` in both the target and bundle path. See the
 [Rust iOS target guide](https://doc.rust-lang.org/rustc/platform-support/apple-ios.html).
 The [script](../demos/adaptive/ios/build-simulator.sh) builds a debug binary,
 copies the [bundle settings](../demos/adaptive/ios/Info.plist), and signs
@@ -31,7 +33,7 @@ xcrun simctl launch SIMULATOR_UDID org.zestui.journal
 
 For a device-target compile check use
 `cargo check -p zest-adaptive --target aarch64-apple-ios --locked` after
-adding that Rust target. A real device build also needs provisioning and
+adding that Rust target with `rustup target add aarch64-apple-ios`. A real device build also needs provisioning and
 a signing identity. The sample targets iOS 15 or later.
 
 ## Host behavior to verify on a device

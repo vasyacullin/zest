@@ -1,5 +1,7 @@
 # Publishing Zest
 
+[Zest](../README.md) · [Documentation](index.md) · **English** · [Русский](ru/publishing.md) · [简体中文](zh-CN/publishing.md) · [Español](es/publishing.md) · [日本語](ja/publishing.md) · [Português (Brasil)](pt-BR/publishing.md)
+
 The checkout splits Zest into internal crates and demos. Applications install
 `zest-ui` and import it as `zest`. Enabling `widgets` pulls in the matching
 `zest-ui-derive` procedural macro. Both packages use the workspace version.
@@ -7,8 +9,12 @@ The checkout splits Zest into internal crates and demos. Applications install
 ## Prepare a release
 
 Update the workspace version, lockfile and installation examples in the
-[README](../README.md), [reference](reference.md) and
-[Russian guide](quickstart-ru.md). Test and commit the changes.
+[README](../README.md), [reference](reference.md) and [quick start](quickstart.md).
+Check every translation in the [documentation index](index.md). Keep the English
+README headings `Run a demo`, `Build an app` and `Platform examples` in that
+order. The export script uses them to put installation first on crates.io.
+Run `python3 -B benchmarks/test_report.py`, test the examples and commit
+the changes.
 
 Use Python 3.11 or newer, Git, rustfmt and a recent stable Cargo with
 `cargo publish --workspace` support. Choose a new directory outside the

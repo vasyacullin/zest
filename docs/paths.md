@@ -1,3 +1,9 @@
+# Vector graphics in Zest
+
+[Zest](../README.md) · [Documentation](index.md) · **English** · [Русский](ru/paths.md) · [简体中文](zh-CN/paths.md) · [Español](es/paths.md) · [日本語](ja/paths.md) · [Português (Brasil)](pt-BR/paths.md)
+
+**On this page** · [Vector drawing](#vector-drawing) · [Multi-stop gradients](#multi-stop-gradients) · [Isolated layers](#isolated-layers) · [Clipping](#clipping)
+
 ## Vector drawing
 
 `Painter::triangle`, `Painter::gradient`, `Painter::fill_gradient` and the
@@ -6,6 +12,8 @@ reusable [Lyon](https://docs.rs/lyon_tessellation/1.0.23/lyon_tessellation/)
 meshes for filled and stroked paths. It works with or without the widget and
 GPU features. The [field journal](../demos/adaptive/src/art.rs) caches its
 illustrations and fits the same geometry to several viewports.
+
+> **Copying Rust examples.** Lines starting with `# ` (a hash and a space) support rustdoc tests. For use in an existing function, copy the visible logic and keep your own error handling. Leave Rust attributes such as `#[derive(...)]` intact.
 
 ```rust
 use zest::{
@@ -65,8 +73,8 @@ viewport clip before picking. DPI is applied once by the renderer.
 
 `LinearGradient` draws a two-color horizontal or vertical fill. Use `Gradient`
 for more stops, arbitrary directions and repeated patterns. Both take straight
-linear RGBA and interpolate in premultiplied linear light. The [widget
-prelude](widgets.md#editing-gradients) also accepts sRGB `Color` values in
+linear RGBA and interpolate in premultiplied linear light.
+The [widget prelude](widgets.md#editing-gradients) also accepts sRGB `Color` values in
 `(offset, color)` pairs.
 
 ```rust

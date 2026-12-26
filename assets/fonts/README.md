@@ -1,3 +1,7 @@
+# Fonts bundled with Zest
+
+[Zest](../../README.md) · [Documentation](../../docs/index.md) · **English** · [Русский](../../docs/ru/fonts.md) · [简体中文](../../docs/zh-CN/fonts.md) · [Español](../../docs/es/fonts.md) · [日本語](../../docs/ja/fonts.md) · [Português (Brasil)](../../docs/pt-BR/fonts.md)
+
 The `default-fonts` feature of `zest-widgets` embeds these unmodified variable
 fonts for `Context::new()`. The gallery, text demos and tests also use them.
 `zest-text` accepts explicit font bytes. Each font's copyright and complete
@@ -6,7 +10,7 @@ SIL Open Font License 1.1 are in [licenses](licenses). Include the corresponding
 [Noto Sans Arabic](licenses/NotoSansArabic.ttf.OFL.txt) notices with builds
 that embed these fonts.
 
-Source: [Google Fonts](https://github.com/google/fonts/tree/6c1dbe27dcf7d817d4b62cec033ba77fa8e2a5ec/ofl),
+The fonts come from [Google Fonts](https://github.com/google/fonts/tree/6c1dbe27dcf7d817d4b62cec033ba77fa8e2a5ec/ofl),
 commit `6c1dbe27dcf7d817d4b62cec033ba77fa8e2a5ec`.
 
 | Local file | Source file under `ofl/` | SHA-256 |

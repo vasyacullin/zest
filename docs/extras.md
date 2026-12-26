@@ -1,4 +1,8 @@
-# Editor components
+# Zest editor components, data grids and docking
+
+[Zest](../README.md) · [Documentation](index.md) · **English** · [Русский](ru/extras.md) · [简体中文](zh-CN/extras.md) · [Español](es/extras.md) · [日本語](ja/extras.md) · [Português (Brasil)](pt-BR/extras.md)
+
+**On this page** · [Share an action between buttons, shortcuts and search](#share-an-action-between-buttons-shortcuts-and-search) · [Undo and redo](#undo-and-redo) · [Virtual tables and trees](#virtual-tables-and-trees) · [Split panes and docking](#split-panes-and-docking) · [Editable grids and dates](#editable-grids-and-dates) · [Inspecting data and editing code](#inspecting-data-and-editing-code) · [Rich text, notifications and drag and drop](#rich-text-notifications-and-drag-and-drop)
 
 Enable `extras` on the `zest` facade. It includes `widgets` and works in
 headless tests. Enable `desktop` as well for native windows. Keep each
@@ -9,6 +13,8 @@ controller in the same application struct that owns the data it presents.
 A command stores a typed action, label, optional shortcut, keywords and focus
 role. The registry rejects duplicate actions and shortcuts with overlapping
 scopes. `set_enabled` affects the shortcut, button, menus and palette together.
+
+> **Copying Rust examples.** Lines starting with `# ` (a hash and a space) support rustdoc tests. For use in an existing function, copy the visible logic and keep your own error handling. Leave Rust attributes such as `#[derive(...)]` intact.
 
 ```rust
 use zest::{extras::{Command, CommandPalette, CommandRegistry}, prelude::*};
@@ -216,6 +222,7 @@ one dock per window with a unique `u64` key. Share it between window closures
 and call `show(ui, key, ui.viewport(), render)` in each. The native host
 supplies the physical client origin and scale. A drop respects each pane's
 rotation, scaling and clips, including across displays with different DPI.
+
 The transfer wakes both views.
 Moving a window's final tab closes the empty window. Remove closed windows
 with `remove(key)`. A compositor that hides global positions limits dragging

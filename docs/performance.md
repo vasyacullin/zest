@@ -1,4 +1,8 @@
-# Measuring Zest
+# Zest performance tests for CPU frames, text and GPU rendering
+
+[Zest](../README.md) · [Documentation](index.md) · **English** · [Русский](ru/performance.md) · [简体中文](zh-CN/performance.md) · [Español](es/performance.md) · [日本語](ja/performance.md) · [Português (Brasil)](pt-BR/performance.md)
+
+**On this page** · [Comparing four UI libraries](#comparing-four-ui-libraries) · [Widget frames](#widget-frames) · [GPU checks](#gpu-checks)
 
 ## Comparing four UI libraries
 
@@ -10,6 +14,8 @@ The Zest-only benchmark below uses 125% DPI, text shaping and real input.
 Its times describe different work.
 
 ## Widget frames
+
+[Repeating the comparison without background builds](#repeating-the-comparison-without-background-builds) · [Example results](#example-results) · [Scroll without background builds](#scroll-without-background-builds)
 
 Run the [CPU benchmark](../crates/zest-widgets/benches/frames.rs) from the
 workspace root. Both commands use the same optimized executable.

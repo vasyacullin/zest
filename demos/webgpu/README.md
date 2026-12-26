@@ -1,4 +1,6 @@
-# Ink study on WebGPU
+# Ink study with Zest, WebAssembly and WebGPU
+
+[Zest](../../README.md) · [Documentation](../../docs/index.md) · **English** · [Русский](../../docs/ru/webgpu.md) · [简体中文](../../docs/zh-CN/webgpu.md) · [Español](../../docs/es/webgpu.md) · [日本語](../../docs/ja/webgpu.md) · [Português (Brasil)](../../docs/pt-BR/webgpu.md)
 
 [The view](src/lib.rs) uses Zest widgets for a color picker, a preview and
 CSS export. [The browser host](src/browser.rs) renders to a WebGPU canvas.
@@ -20,9 +22,11 @@ python -m http.server 8000 --bind 127.0.0.1 --directory demos/webgpu
 ```
 
 Use `-Bindgen path\to\wasm-bindgen.exe` if you have several CLI versions.
-On other platforms the equivalent build with Cargo's default target directory is
+On other platforms, use the default Cargo target directory and run these commands.
 
 ```sh
+rustup target add wasm32-unknown-unknown
+cargo install wasm-bindgen-cli --version 0.2.130 --locked
 cargo build --locked -p zest-browser --target wasm32-unknown-unknown --release
 wasm-bindgen target/wasm32-unknown-unknown/release/zest_browser.wasm --target web --out-dir demos/webgpu/pkg
 python3 -m http.server 8000 --bind 127.0.0.1 --directory demos/webgpu

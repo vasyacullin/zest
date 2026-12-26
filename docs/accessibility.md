@@ -1,3 +1,7 @@
+# Accessibility in Zest with AccessKit, TalkBack and VoiceOver
+
+[Zest](../README.md) · [Documentation](index.md) · **English** · [Русский](ru/accessibility.md) · [简体中文](zh-CN/accessibility.md) · [Español](es/accessibility.md) · [日本語](ja/accessibility.md) · [Português (Brasil)](pt-BR/accessibility.md)
+
 ## Mobile accessibility
 
 The [Android activity](android.md) projects Zest's active semantic scope
@@ -73,6 +77,8 @@ Keep a single `Bridge` per window, run it on the UI thread and pass the scale
 of the completed frame. Deliver updates to the consumer in order. On a new
 initial-tree request or deactivation call `reset`. A successful `request`
 means the host should build the next frame and publish the update.
+
+> **Copying Rust examples.** Lines starting with `# ` (a hash and a space) support rustdoc tests. For use in an existing function, copy the visible logic and keep your own error handling. Leave Rust attributes such as `#[derive(...)]` intact.
 
 ```rust
 use zest::{desktop::accessibility::{Bridge, accesskit}, prelude::*};
