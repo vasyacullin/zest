@@ -9,6 +9,27 @@ in that workspace. The four adapters use a scale of 1 and omit text.
 The Zest-only benchmark below uses 125% DPI, text shaping and real input.
 Its times describe different work.
 
+## Scene declarations
+
+Run `cargo bench -p zest-core --bench reconciliation --locked` to measure
+complete declarations of 1,000 and 10,000 buttons, including key and label
+construction. The [benchmark](../crates/zest-core/benches/reconciliation.rs)
+checks unchanged lists, a complete reversal, a single label change, adding
+or removing the last item, and full versus partial sidebar updates.
+
+`Scene::update` and widget frames reuse the declaration buffers automatically.
+When a builder needs to read the previous scene, start it with
+`Scene::begin_update()` and pass it to `Scene::commit`. Matching keys, roles,
+scopes and parents reuse the previous identities. Only a complete match
+against the same scene revision can skip rebuilding the hierarchy. Changes
+to labels and semantics still apply. A reordered, partial, independent or
+outdated declaration takes the full validation path for its scope.
+
+Stored identity hints are weak so removing a subtree can release its key
+strings immediately. Call `Scene::trim_memory()` or `Context::trim_memory()`
+to drop reusable storage without disturbing interaction state. Building
+owned keys, labels, overlays and semantic properties can still allocate.
+
 ## Retained layout synchronization
 
 Run `cargo bench -p zest-layout --bench sync --locked` to measure the CPU

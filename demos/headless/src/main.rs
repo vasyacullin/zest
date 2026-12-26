@@ -6,36 +6,43 @@ use zest::semantics::{SemanticProperties, SemanticQuery, SemanticRole};
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut scene = Scene::default();
     let (mut toolbar, mut retained, mut status) = (None, None, None);
-    for keys in [["one", "two"], ["two", "one"]] {
-        let stats = scene.update(|ui| {
-            toolbar = Some(ui.container("toolbar", |ui| {
-                for key in keys {
-                    ui.push_id(key, |ui| {
-                        let id = ui.button("action", format!("Action {key}"));
-                        ui.set_semantics(
-                            &id,
-                            SemanticProperties::default()
-                                .named(format!("Run action {key}"))
-                                .test_id(format!("action.{key}")),
-                        );
-                        if key == "one" {
-                            retained = Some(id);
-                        }
-                    });
-                }
-            }));
-            ui.set_semantics(
-                toolbar.as_ref().unwrap(),
-                SemanticProperties::default()
-                    .named("Tools")
-                    .test_id("toolbar"),
-            );
-            status = Some(ui.button("status", "Ready"));
-        })?;
+    for keys in [["one", "two"], ["two", "one"], ["two", "one"]] {
+        // Use the previous scene while preparing a complete declaration.
+        let mut ui = scene.begin_update();
+        let before = scene.structure_revision();
+        toolbar = Some(ui.container("toolbar", |ui| {
+            for key in keys {
+                ui.push_id(key, |ui| {
+                    let id = ui.button("action", format!("Action {key}"));
+                    ui.set_semantics(
+                        &id,
+                        SemanticProperties::default()
+                            .named(format!("Run action {key}"))
+                            .test_id(format!("action.{key}")),
+                    );
+                    if key == "one" {
+                        retained = Some(id);
+                    }
+                });
+            }
+        }));
+        ui.set_semantics(
+            toolbar.as_ref().unwrap(),
+            SemanticProperties::default()
+                .named("Tools")
+                .test_id("toolbar"),
+        );
+        status = Some(ui.button("status", "Ready"));
+        let stats = scene.commit(ui)?;
+        if before == scene.structure_revision() {
+            assert_eq!(stats, Default::default());
+        }
         println!("Reconciled: {stats:?}; scene: {:?}", scene.stats());
     }
     let retained = retained.unwrap();
     scene.focus(&retained);
+    scene.trim_memory();
+    assert_eq!(scene.focused(), Some(&retained));
     scene.set_hovered(&retained, true);
     let stats = scene.update_children(&toolbar.unwrap(), |ui| {
         ui.push_id("one", |ui| {

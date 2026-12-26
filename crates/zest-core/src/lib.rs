@@ -9,6 +9,7 @@ pub mod geometry;
 pub mod input;
 mod modal;
 mod paint_invalidation;
+mod reconcile;
 pub use paint_invalidation::PaintInvalidation;
 pub mod resource;
 pub mod semantics;
@@ -16,7 +17,7 @@ pub use focus::FocusDirection;
 
 use bevy_ecs::prelude::{Component, Entity, World};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     fmt,
     hash::{DefaultHasher, Hash, Hasher},
     sync::Arc,
@@ -33,6 +34,7 @@ pub enum NodeKind {
 }
 
 impl NodeKind {
+    /// Whether this role can contain other declarations.
     pub fn is_container(self) -> bool {
         matches!(self, Self::Container | Self::Region(_))
     }
@@ -90,6 +92,7 @@ impl WidgetId {
         }))
     }
 
+    /// The kind encoded in the final segment of the widget's identity.
     pub fn kind(&self) -> NodeKind {
         match self
             .0
@@ -104,6 +107,7 @@ impl WidgetId {
         }
     }
 
+    /// The control's semantic role, independent of its current label.
     pub fn role(&self) -> semantics::SemanticRole {
         match self.kind() {
             NodeKind::Container => semantics::SemanticRole::Group,
@@ -173,7 +177,8 @@ struct Declaration {
     node: Node,
 }
 
-/// Immediate builder; this initial API requires explicit keys.
+/// Immediate builder with explicit keys. Obtain one from [Scene::begin_update]
+/// to reuse storage, or use [Ui::default] for an independent declaration.
 #[derive(Default)]
 pub struct Ui {
     path: Vec<Segment>,
@@ -181,6 +186,7 @@ pub struct Ui {
     order: usize,
     declarations: Vec<Declaration>,
     overlays: Vec<Declaration>,
+    previous: reconcile::Previous,
 }
 impl Ui {
     /// Keys in different containers, overlays or `push_id` scopes are distinct.
@@ -209,7 +215,11 @@ impl Ui {
 
     /// Identity scope only; does not create a scene node.
     pub fn push_id<R>(&mut self, key: impl Into<String>, build: impl FnOnce(&mut Self) -> R) -> R {
-        self.path.push(Segment::Scope(Arc::from(key.into())));
+        let key = key.into();
+        let scope = self
+            .previous
+            .scope(self.declarations.len(), self.path.len(), key);
+        self.path.push(scope);
         let result = build(self);
         self.path.pop();
         result
@@ -232,6 +242,7 @@ impl Ui {
         };
         self.declare(kind, key.into(), label.into())
     }
+    /// Declare a group and populate it with children in their display order.
     pub fn container(&mut self, key: impl Into<String>, build: impl FnOnce(&mut Self)) -> WidgetId {
         self.container_with(key, |ui, _| build(ui)).0
     }
@@ -310,7 +321,10 @@ impl Ui {
         true
     }
     fn declare(&mut self, kind: NodeKind, key: String, label: String) -> WidgetId {
-        let id = WidgetId::child(&self.path, Segment::Node(kind, key.into()));
+        let id = self
+            .previous
+            .identity(self.declarations.len(), &self.path, kind, &key)
+            .unwrap_or_else(|| WidgetId::child(&self.path, Segment::Node(kind, key.into())));
         self.declarations.push(Declaration {
             id: id.clone(),
             node: Node {
@@ -381,13 +395,29 @@ pub struct Scene {
     modals: Vec<modal::ModalFrame>,
     paint_structure_changed: bool,
     structure_revision: u64,
+    reusable: Ui,
 }
 impl Scene {
     /// Replaces the complete scene declaration. Omitted nodes are removed.
     pub fn update(&mut self, build: impl FnOnce(&mut Ui)) -> Result<UpdateStats, ReconcileError> {
-        let mut ui = Ui::default();
+        let mut ui = self.begin_update();
         build(&mut ui);
         self.commit(ui)
+    }
+
+    /// Start an empty full declaration with reusable storage and identities
+    /// from the last complete update. The returned builder does not borrow
+    /// the scene, so it can be populated while reading focus or input state.
+    /// Call [Self::commit] to apply it. Dropping it leaves the scene intact.
+    #[must_use]
+    pub fn begin_update(&mut self) -> Ui {
+        std::mem::take(&mut self.reusable)
+    }
+
+    /// Release declaration buffers without changing widgets or input state.
+    /// The next complete update repopulates them.
+    pub fn trim_memory(&mut self) {
+        self.reusable = Ui::default();
     }
 
     /// Apply a separately prepared full declaration. The builder may be
@@ -440,144 +470,6 @@ impl Scene {
         };
         build(&mut ui);
         self.reconcile(ui, Some(container.clone()))
-    }
-
-    fn reconcile(
-        &mut self,
-        mut ui: Ui,
-        scope: Option<WidgetId>,
-    ) -> Result<UpdateStats, ReconcileError> {
-        for mut declaration in ui.overlays {
-            if declaration.node.parent.is_none() {
-                declaration.node.order = ui.order;
-                ui.order += 1;
-            }
-            ui.declarations.push(declaration);
-        }
-        let mut seen = HashSet::with_capacity(ui.declarations.len());
-        for d in &ui.declarations {
-            if !seen.insert(d.id.clone()) {
-                return Err(ReconcileError::DuplicateId(d.id.clone()));
-            }
-            // Ui is publicly Default: application code can replace the builder.
-            // Never let a replacement escape the selected subtree.
-            if scope
-                .as_ref()
-                .is_some_and(|container| !d.id.is_descendant_of(container))
-                || d.node
-                    .parent
-                    .as_ref()
-                    .is_some_and(|parent| Some(parent) != scope.as_ref() && !seen.contains(parent))
-            {
-                return Err(ReconcileError::OutsideScope(d.id.clone()));
-            }
-        }
-
-        // Capture the old subtree before replacing any hierarchy entries. An
-        // iterative walk also handles removal of arbitrarily nested containers.
-        let removed: Vec<_> = if let Some(container) = &scope {
-            let mut pending = self
-                .children
-                .get(&Some(container.clone()))
-                .cloned()
-                .unwrap_or_default();
-            let mut removed = Vec::new();
-            while let Some(id) = pending.pop() {
-                if let Some(children) = self.children.get(&Some(id.clone())) {
-                    pending.extend(children.iter().cloned());
-                }
-                if !seen.contains(&id) {
-                    removed.push(id);
-                }
-            }
-            removed
-        } else {
-            self.entities
-                .keys()
-                .filter(|id| !seen.contains(*id))
-                .cloned()
-                .collect()
-        };
-
-        let mut next_children = HashMap::new();
-        next_children.insert(scope.clone(), Vec::new());
-        for Declaration { id, node } in &ui.declarations {
-            next_children
-                .entry(node.parent.clone())
-                .or_default()
-                .push(id.clone());
-            if id.kind().is_container() {
-                next_children.entry(Some(id.clone())).or_default();
-            }
-        }
-
-        let mut stats = UpdateStats::default();
-        for Declaration { id, node } in ui.declarations {
-            if let Some(&entity) = self.entities.get(&id) {
-                if self.world.get::<Node>(entity) != Some(&node) {
-                    let previous = self.world.get::<Node>(entity).unwrap();
-                    let paint_changed = previous.label != node.label
-                        || previous.parent != node.parent
-                        || previous.order != node.order;
-                    *self.world.get_mut::<Node>(entity).expect("scene node") = node;
-                    if paint_changed {
-                        self.world
-                            .get_mut::<WidgetState>(entity)
-                            .expect("scene state")
-                            .set(WidgetState::PAINT_DIRTY, true);
-                    }
-                    stats.updated += 1;
-                }
-            } else {
-                let mut state = WidgetState(WidgetState::PAINT_DIRTY);
-                if node
-                    .parent
-                    .as_ref()
-                    .is_some_and(|parent| !self.state(parent).unwrap().enabled())
-                {
-                    state.set(WidgetState::DISABLED, true);
-                }
-                let entity = self.world.spawn((node, state)).id();
-                self.entities.insert(id, entity);
-                stats.created += 1;
-            }
-        }
-        for id in removed {
-            let entity = self.entities.remove(&id).expect("known node");
-            self.world.despawn(entity);
-            self.children.remove(&Some(id.clone()));
-            if self.focused.as_ref() == Some(&id) {
-                self.focused = None;
-            }
-            stats.removed += 1;
-        }
-
-        // Mark containers whose child sequence changed, including a partial
-        // update's retained root. No interaction components are added/removed.
-        let mut structure_changed = stats.created != 0 || stats.removed != 0;
-        for (parent, children) in &next_children {
-            if self.children.get(parent).map_or(&[][..], Vec::as_slice) == children.as_slice() {
-                continue;
-            }
-            structure_changed = true;
-            if let Some(parent) = parent {
-                self.world
-                    .get_mut::<WidgetState>(self.entities[parent])
-                    .expect("scene state")
-                    .set(WidgetState::PAINT_DIRTY, true);
-            }
-        }
-        if structure_changed {
-            self.paint_structure_changed = true;
-            self.structure_revision = self.structure_revision.wrapping_add(1);
-        }
-        if scope.is_some() {
-            self.children.extend(next_children);
-        } else {
-            self.children = next_children;
-        }
-        self.reconcile_modals();
-        Ok(stats)
     }
 
     /// A constant-time check for changes to the ordered widget hierarchy.

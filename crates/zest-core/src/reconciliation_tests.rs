@@ -1,4 +1,5 @@
 use super::*;
+use std::collections::HashSet;
 
 #[test]
 fn structure_revision_tracks_order_across_full_and_partial_updates() {
@@ -52,6 +53,175 @@ fn structure_revision_tracks_order_across_full_and_partial_updates() {
     assert_eq!(scene.structure_revision(), reordered);
     scene.update_children(&root, |_| {}).unwrap();
     assert_ne!(scene.structure_revision(), reordered);
+}
+
+#[test]
+fn full_declarations_reuse_order_and_identities_without_retaining_metadata() {
+    use semantics::SemanticProperties;
+
+    fn build(ui: &mut Ui, label: &str) -> WidgetId {
+        let id = ui.push_id("toolbar", |ui| ui.button("action", label));
+        ui.overlay("menu", |ui| ui.button("dismiss", "Close"));
+        id
+    }
+
+    let mut scene = Scene::default();
+    scene
+        .update(|ui| {
+            let id = build(ui, "Open");
+            assert!(ui.set_semantics(&id, SemanticProperties::default().named("Open file")));
+        })
+        .unwrap();
+    let id = scene.roots()[0].clone();
+    let revision = scene.structure_revision();
+    let order = scene.roots().as_ptr();
+    let storage = scene.reusable.declarations.as_ptr();
+    assert!(scene.focus(&id));
+    assert!(scene.set_hovered(&id, true));
+    scene.take_paint_invalidation();
+
+    let mut ui = scene.begin_update();
+    assert!(ui.parent().is_none());
+    assert!(!ui.set_semantics(&id, SemanticProperties::default()));
+    let next = build(&mut ui, "Open");
+    assert!(Arc::ptr_eq(&id.0, &next.0));
+    assert_eq!(scene.commit(ui).unwrap().updated, 1);
+    assert!(
+        !scene.needs_paint(),
+        "metadata alone must not trigger paint"
+    );
+    assert_eq!(scene.semantic_snapshot().node(&id).unwrap().name, "Open");
+    assert_eq!(scene.roots().as_ptr(), order);
+    assert_eq!(scene.reusable.declarations.as_ptr(), storage);
+
+    let stats = scene
+        .update(|ui| {
+            build(ui, "Save");
+        })
+        .unwrap();
+    assert_eq!(
+        stats,
+        UpdateStats {
+            updated: 1,
+            ..Default::default()
+        }
+    );
+    assert_eq!(
+        scene.take_paint_invalidation().widgets,
+        std::slice::from_ref(&id)
+    );
+    assert_eq!(scene.structure_revision(), revision);
+    scene.trim_memory();
+    assert_eq!(scene.reusable.declarations.capacity(), 0);
+    assert_eq!(scene.focused(), Some(&id));
+    assert!(scene.state(&id).unwrap().hovered());
+    assert_eq!(
+        scene
+            .update(|ui| {
+                build(ui, "Save");
+            })
+            .unwrap(),
+        UpdateStats::default()
+    );
+    check_hierarchy(&scene);
+}
+
+#[test]
+fn duplicate_at_the_end_of_a_warm_update_rolls_back_the_whole_declaration() {
+    let mut scene = Scene::default();
+    scene
+        .update(|ui| {
+            ui.button("a", "A");
+            ui.button("b", "B");
+            ui.button("c", "C");
+        })
+        .unwrap();
+    let roots = scene.roots().to_vec();
+    let revision = scene.structure_revision();
+    assert!(scene.focus(&roots[2]));
+    scene.take_paint_invalidation();
+    let fault = scene.update(|ui| {
+        ui.button("a", "Edited");
+        ui.button("b", "B");
+        ui.button("a", "Duplicate");
+    });
+    assert_eq!(fault, Err(ReconcileError::DuplicateId(roots[0].clone())));
+    assert_eq!(scene.label(&roots[0]), Some("A"));
+    assert_eq!(scene.focused(), Some(&roots[2]));
+    assert_eq!(scene.roots(), roots);
+    assert_eq!(scene.structure_revision(), revision);
+    assert!(!scene.needs_paint());
+}
+
+#[test]
+fn detached_full_declarations_validate_against_the_destination_scene_and_revision() {
+    fn declare(ui: &mut Ui, label: &str) {
+        ui.container("root", |ui| {
+            ui.button("value", label);
+        });
+    }
+
+    let mut scene = Scene::default();
+    scene.update(|ui| declare(ui, "before")).unwrap();
+    let mut detached = scene.begin_update();
+    declare(&mut detached, "after");
+    let root = scene.roots()[0].clone();
+    let button = scene.children(&root).unwrap()[0].clone();
+    let stale = scene.entities[&button];
+    scene.update_children(&root, |_| {}).unwrap();
+    scene
+        .update_children(&root, |ui| {
+            ui.button("value", "recreated");
+        })
+        .unwrap();
+    assert_ne!(scene.entities[&button], stale);
+    assert_eq!(scene.commit(detached).unwrap().updated, 1);
+    assert_eq!(scene.label(&button), Some("after"));
+    check_hierarchy(&scene);
+
+    let mut other = Scene::default();
+    other
+        .update(|ui| {
+            ui.button("other", "Other");
+        })
+        .unwrap();
+    let mut foreign = scene.begin_update();
+    declare(&mut foreign, "moved");
+    let stats = other.commit(foreign).unwrap();
+    assert_eq!(
+        stats,
+        UpdateStats {
+            created: 2,
+            updated: 0,
+            removed: 1
+        }
+    );
+    assert_eq!(other.label(&button), Some("moved"));
+    assert_eq!(scene.label(&button), Some("after"));
+    check_hierarchy(&other);
+}
+
+#[test]
+fn removing_a_subtree_drops_old_identity_paths_before_the_next_full_update() {
+    let mut scene = Scene::default();
+    scene
+        .update(|ui| {
+            ui.container("root", |ui| {
+                ui.button("item", "Value");
+            });
+        })
+        .unwrap();
+    let root = scene.roots()[0].clone();
+    let key = Arc::downgrade(&scene.children(&root).unwrap()[0].0);
+    scene.update_children(&root, |_| {}).unwrap();
+    assert!(key.upgrade().is_none());
+    let stats = scene
+        .update(|ui| {
+            ui.container("root", |_| {});
+        })
+        .unwrap();
+    assert_eq!(stats, UpdateStats::default());
+    check_hierarchy(&scene);
 }
 
 fn check_hierarchy(scene: &Scene) {

@@ -220,6 +220,7 @@ impl Context {
     /// survive. Visible text is rasterized again on the next frame. Previously
     /// returned [Frame]s keep their own references until the caller drops them.
     pub fn trim_memory(&mut self) {
+        self.scene.trim_memory();
         self.cache.trim_memory();
         for text in self.paragraphs.values_mut() {
             text.tiles = Default::default();
@@ -379,7 +380,7 @@ impl Context {
             }
             next
         });
-        let mut tree = zest_core::Ui::default();
+        let mut tree = self.scene.begin_update();
         let mut build = Build {
             repaint,
             edited_strings: std::mem::take(&mut self.edited_strings),
