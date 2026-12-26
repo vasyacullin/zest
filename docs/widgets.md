@@ -777,6 +777,10 @@ record visible when closing an expanded row above the viewport.
 The visible range, overscan and explicit pins invoke the row builder. Keep
 data and selections outside the rows. Use `show_keyed` to receive the same
 key used to identify each row. A duplicate pin never causes a second lookup.
+`show_keyed_ref` borrows the list name and formats a `Display` key once per
+mounted row. For numeric IDs and other keys up to 124 UTF-8 bytes this
+avoids a temporary heap string. Longer keys keep every byte. You can switch
+between these methods without losing row state when key text stays the same.
 Use `scroll_to` to mount an offscreen record before focusing or querying it.
 `reveal` moves only far enough to expose the row. `index_at` maps a content
 position to a row. To preserve the view across insertions or new heights,
@@ -795,7 +799,7 @@ let mut list = ListLayout::variable([28.0, 24.0, 40.0, 36.0]).unwrap();
 assert!(list.restore(&anchor, |key| updated.iter().position(|k| k == key)));
 let mut ctx = Context::new();
 ctx.frame(Size::new(300.0, 180.0), |ui| {
-    let range = list.show_keyed(ui, "list", 60.0, |i| updated[i], |ui, _, key| {
+    let range = list.show_keyed_ref(ui, "list", 60.0, |i| updated[i], |ui, _, key| {
         ui.label(key.to_string());
     });
     assert_eq!(range.offset, 54.0);

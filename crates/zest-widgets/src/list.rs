@@ -1,8 +1,8 @@
 mod dynamic;
 
-use crate::*;
+use crate::{ui::KeyText, *};
 use dynamic::DynamicRows;
-use std::ops::Range;
+use std::{fmt, ops::Range};
 use zest_core::semantics::SemanticRole;
 
 #[derive(Clone, Debug)]
@@ -339,9 +339,68 @@ impl ListLayout {
         key: impl ToString,
         height: f32,
         mut row_key: impl FnMut(usize) -> K,
+        build: impl FnMut(&mut Ui<'_>, usize, K),
+    ) -> ListRange {
+        self.show_impl(
+            ui,
+            &key.to_string(),
+            height,
+            |i| {
+                let key = row_key(i);
+                let name = KeyText::format(format_args!("row:{}", key.to_string()))?;
+                Ok((key, name))
+            },
+            build,
+        )
+    }
+
+    /// Like [Self::show_keyed], borrowing the list key and formatting each
+    /// row key directly into a small buffer. The `row:` prefix and up to 124
+    /// bytes of key text fit inline. Longer keys retain their full text.
+    ///
+    /// Use a stable application ID for each record. Equal key text preserves
+    /// the same widget IDs as [Self::show_keyed], including after reordering.
+    /// A formatting error is reported by [Context::frame] as
+    /// [UiError::InvalidWidget]. The key moves into `build` after formatting.
+    ///
+    /// ```
+    /// use zest_widgets::prelude::*;
+    /// fn records(ui: &mut Ui<'_>, rows: &mut ListLayout, data: &[(u64, String)]) {
+    ///     rows.show_keyed_ref(ui, "records", 240., |i| data[i].0, |ui, i, _| {
+    ///         ui.label_ref(&data[i].1);
+    ///     });
+    /// }
+    /// ```
+    pub fn show_keyed_ref<K: fmt::Display>(
+        &mut self,
+        ui: &mut Ui<'_>,
+        key: &str,
+        height: f32,
+        mut row_key: impl FnMut(usize) -> K,
+        build: impl FnMut(&mut Ui<'_>, usize, K),
+    ) -> ListRange {
+        self.show_impl(
+            ui,
+            key,
+            height,
+            |i| {
+                let key = row_key(i);
+                let name = KeyText::format(format_args!("row:{key}"))?;
+                Ok((key, name))
+            },
+            build,
+        )
+    }
+
+    fn show_impl<K>(
+        &mut self,
+        ui: &mut Ui<'_>,
+        key: &str,
+        height: f32,
+        mut row_key: impl FnMut(usize) -> Result<(K, KeyText), fmt::Error>,
         mut build: impl FnMut(&mut Ui<'_>, usize, K),
     ) -> ListRange {
-        ui.panel_with(key, Panel::column().height(height).scroll(), |ui, id| {
+        ui.panel_with_ref(key, Panel::column().height(height).scroll(), |ui, id| {
             let Some(node) = ui.build.nodes.get_mut(id) else {
                 return self.range(0., 0.);
             };
@@ -360,19 +419,24 @@ impl ListLayout {
                 .copied()
                 .chain(range.rows.clone())
                 .chain(self.pins[after..].iter().copied());
-            self.show_rows(ui, indices, &mut row_key, &mut build);
+            if self
+                .show_rows(ui, indices, &mut row_key, &mut build)
+                .is_err()
+            {
+                ui.build.error = Some(UiError::InvalidWidget(id.clone(), "row key formatting"));
+            }
             self.pins.clear();
             range
         })
         .1
     }
-    fn show_rows<K: ToString>(
+    fn show_rows<K>(
         &self,
         ui: &mut Ui<'_>,
         indices: impl IntoIterator<Item = usize>,
-        row_key: &mut impl FnMut(usize) -> K,
+        row_key: &mut impl FnMut(usize) -> Result<(K, KeyText), fmt::Error>,
         build: &mut impl FnMut(&mut Ui<'_>, usize, K),
-    ) {
+    ) -> fmt::Result {
         let mut indices = indices.into_iter().peekable();
         let first = indices.peek().copied().unwrap_or(0);
         spacer(ui, "before", self.position(first));
@@ -381,7 +445,7 @@ impl ListLayout {
             if next < index {
                 spacer(
                     ui,
-                    &format!("gap:{index}"),
+                    &KeyText::format(format_args!("gap:{index}"))?,
                     self.position(index) - self.position(next),
                 );
             }
@@ -395,15 +459,14 @@ impl ListLayout {
                     right: 14.0,
                     ..Default::default()
                 });
-            let key = row_key(index);
-            let mut name = key.to_string();
-            name.insert_str(0, "row:");
+            let (key, name) = row_key(index)?;
             ui.panel_node(&name, row, None, SemanticRole::Group, |ui, _| {
                 build(ui, index, key)
             });
             next = index + 1;
         }
         spacer(ui, "after", self.position(self.len()) - self.position(next));
+        Ok(())
     }
 }
 

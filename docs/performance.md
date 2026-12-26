@@ -193,6 +193,11 @@ of 256 borrowed buttons. The same bound applies to marking, checking and
 acknowledging one dirty widget on a stable tree and to recording 10,000
 quads again. The scroll case checks zero allocations for sync and projection
 of 256 rows with nested rounded clips and the previous snapshot alive.
+The virtual list case holds its viewport in the middle of 100,000 dynamic
+rows. It mounts 27 rows including overscan, plus four pins. With numeric
+keys, borrowed labels and `show_keyed_ref`, the warmed declaration, paint
+and release of the previous frame must allocate zero times. Scrolling to
+new records can still allocate for new identities and text layouts.
 The other cases measure whole CPU frames while
 holding the previous frame alive. They use 256 labels, buttons or panels,
 or a clipped column of 256 buttons in a 530-pixel viewport. They check

@@ -116,6 +116,49 @@ fn projection(keys: &[String], samples: usize) -> Result<(), Box<dyn std::error:
     Ok(())
 }
 
+fn virtual_rows(labels: &[String], samples: usize) -> Result<(), Box<dyn std::error::Error>> {
+    let mut list =
+        ListLayout::dynamic(std::iter::repeat_n(28., 100_000)).ok_or("invalid row heights")?;
+    let mut ctx = Context::new();
+    list.scroll_to(50_000);
+    let mut previous = None;
+    let mut draw = || -> Result<(), UiError> {
+        for index in [2, 3, 94_000, 99_999] {
+            list.pin(index);
+        }
+        let mut mounted = 0;
+        let frame = ctx.frame(FrameInput::new(440., 760.), |ui| {
+            let range = list.show_keyed_ref(
+                ui,
+                "records",
+                644.,
+                |index| index,
+                |ui, _, key| {
+                    mounted += 1;
+                    ui.add_keyed_ref("title", Label::borrowed(&labels[key % labels.len()]));
+                },
+            );
+            assert_eq!(range.rows, 49_998..50_025);
+        })?;
+        assert_eq!(mounted, 31);
+        assert!(frame.layout.boxes().len() < 75);
+        assert!(frame.stats.textures > 0);
+        drop(black_box(previous.replace(frame)));
+        Ok(())
+    };
+    for _ in 0..8 {
+        draw()?;
+    }
+    let region = Region::new(ALLOCATOR);
+    for _ in 0..samples {
+        draw()?;
+    }
+    let total = region.change();
+    report("Virtual list with pinned rows", total, samples);
+    assert_eq!((total.allocations, total.reallocations), (0, 0));
+    Ok(())
+}
+
 fn row_heights(samples: usize) -> Result<(), &'static str> {
     let mut list =
         ListLayout::dynamic(std::iter::repeat_n(25., 100_000)).ok_or("invalid row heights")?;
@@ -260,6 +303,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     commands(samples)?;
     projection(&keys, samples)?;
     row_heights(samples)?;
+    virtual_rows(&keys, samples)?;
     for case in [
         Case::Labels,
         Case::BorrowedLabels,

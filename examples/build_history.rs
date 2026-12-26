@@ -98,7 +98,7 @@ impl History {
                     .clamp(160., 960.) as f32;
                 let expanded = self.expanded;
                 let mut toggle = None;
-                let range = self.rows.show_keyed(
+                let range = self.rows.show_keyed_ref(
                     ui,
                     "builds",
                     height,

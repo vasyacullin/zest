@@ -3,7 +3,7 @@ use crate::{
     text::{Positioned, Run},
     *,
 };
-use std::{collections::HashMap, panic::Location, time::Duration};
+use std::{collections::HashMap, fmt, panic::Location, time::Duration};
 use zest_core::{
     Scene,
     input::ActivationSource,
@@ -523,15 +523,21 @@ pub struct Ui<'a> {
     pub(crate) enabled: bool,
 }
 
-// Keep the spelling of existing widget paths, including any path remapping
-// applied by rustc. Very long source paths still participate in full.
-pub(crate) enum CallSite {
+// Preserve the complete text of source locations and formatted row keys.
+// A formatter may emit the key in several writes and must only run once.
+pub(crate) enum KeyText {
     Inline(arrayvec::ArrayString<128>),
     Long(String),
 }
 
-impl CallSite {
-    fn new(file: &str, line: u32, column: u32) -> Self {
+impl KeyText {
+    pub(crate) fn format(args: fmt::Arguments<'_>) -> Result<Self, fmt::Error> {
+        let mut key = Self::Inline(arrayvec::ArrayString::new());
+        fmt::write(&mut key, args)?;
+        Ok(key)
+    }
+
+    fn location(file: &str, line: u32, column: u32) -> Self {
         use std::fmt::Write;
         let mut key = arrayvec::ArrayString::new();
         if write!(key, "{file}:{line}:{column}").is_ok() {
@@ -542,7 +548,24 @@ impl CallSite {
     }
 }
 
-impl std::ops::Deref for CallSite {
+impl fmt::Write for KeyText {
+    fn write_str(&mut self, text: &str) -> fmt::Result {
+        match self {
+            Self::Inline(key) => {
+                if key.try_push_str(text).is_err() {
+                    let mut full = String::with_capacity(key.len() + text.len());
+                    full.push_str(key);
+                    full.push_str(text);
+                    *self = Self::Long(full);
+                }
+            }
+            Self::Long(key) => key.push_str(text),
+        }
+        Ok(())
+    }
+}
+
+impl std::ops::Deref for KeyText {
     type Target = str;
 
     fn deref(&self) -> &str {
@@ -555,24 +578,24 @@ impl std::ops::Deref for CallSite {
 
 #[test]
 fn source_keys_keep_the_full_file_and_both_coordinates() {
-    let short = CallSite::new("src/панели.rs", 123, 4);
-    assert!(matches!(short, CallSite::Inline(_)));
+    let short = KeyText::location("src/панели.rs", 123, 4);
+    assert!(matches!(short, KeyText::Inline(_)));
     assert_eq!(&*short, "src/панели.rs:123:4");
 
     // Exactly full, then overflow in the final digits or the file itself.
     let path = "б".repeat(62);
-    assert!(matches!(CallSite::new(&path, 1, 1), CallSite::Inline(_)));
+    assert!(matches!(KeyText::location(&path, 1, 1), KeyText::Inline(_)));
     for file in [&path, &"длинный/".repeat(50)] {
-        let key = CallSite::new(file, 12, u32::MAX);
-        assert!(matches!(key, CallSite::Long(_)));
+        let key = KeyText::location(file, 12, u32::MAX);
+        assert!(matches!(key, KeyText::Long(_)));
         assert_eq!(&*key, format!("{file}:12:4294967295"));
     }
 }
 
 #[track_caller]
-pub(crate) fn call_site() -> CallSite {
+pub(crate) fn call_site() -> KeyText {
     let here = Location::caller();
-    CallSite::new(here.file(), here.line(), here.column())
+    KeyText::location(here.file(), here.line(), here.column())
 }
 
 impl Ui<'_> {

@@ -80,6 +80,105 @@ fn resizing_a_fixed_list_preserves_overscan_and_drops_obsolete_pins_and_reveals(
 }
 
 #[test]
+fn borrowed_list_keys_preserve_focus_and_full_identity_across_reorder() {
+    use std::{cell::Cell, fmt};
+    use zest_core::semantics::SemanticQuery;
+
+    struct Key<'a> {
+        prefix: &'a str,
+        suffix: &'a str,
+        calls: &'a Cell<usize>,
+    }
+    impl fmt::Display for Key<'_> {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            self.calls.set(self.calls.get() + 1);
+            f.write_str(self.prefix)?;
+            f.write_str(self.suffix)?;
+            f.write_str("🧭")
+        }
+    }
+
+    let mut list = ListLayout::fixed(2, 48.).unwrap();
+    let mut ctx = Context::new();
+    let input = FrameInput::new(340., 220.);
+    // The shared prefix exactly fills the inline buffer after "row:".
+    let prefix = "Ж".repeat(62);
+    let mut labels = ["Alpha", "Beta"];
+    let first = ctx
+        .frame(input, |ui| {
+            list.show_keyed(
+                ui,
+                "records",
+                96.,
+                |i| format!("{prefix}{}🧭", labels[i]),
+                |ui, i, _| {
+                    ui.add_keyed_ref("item", Button::borrowed(labels[i]));
+                },
+            );
+        })
+        .unwrap();
+    let alpha = ctx
+        .semantics()
+        .find_target(SemanticQuery::new().named("Alpha"))
+        .unwrap();
+    assert!(ctx.focus(&alpha));
+    labels.reverse();
+    let calls = Cell::new(0);
+    let second = ctx
+        .frame(input, |ui| {
+            list.show_keyed_ref(
+                ui,
+                "records",
+                96.,
+                |i| Key {
+                    prefix: &prefix,
+                    suffix: labels[i],
+                    calls: &calls,
+                },
+                |ui, i, key| {
+                    assert_eq!(key.suffix, labels[i]);
+                    ui.add_keyed_ref("item", Button::borrowed(key.suffix));
+                },
+            );
+        })
+        .unwrap();
+    assert_eq!(calls.get(), 2);
+    assert!(alpha.is_live(ctx.scene()));
+    assert_eq!(ctx.scene().focused(), Some(alpha.id()));
+    let y = |frame: &Frame| frame.layout.bounds(alpha.id()).unwrap().origin.y;
+    assert_eq!(y(&second) - y(&first), 48.);
+}
+
+#[test]
+fn row_format_errors_do_not_commit_partial_keys_or_retain_pins() {
+    struct Broken;
+    impl std::fmt::Display for Broken {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("partial")?;
+            Err(std::fmt::Error)
+        }
+    }
+    let mut list = ListLayout::fixed(10, 20.).unwrap().overscan(0);
+    let mut ctx = Context::new();
+    let input = FrameInput::new(240., 160.);
+    list.pin(8);
+    let mut built = Vec::new();
+    let result = ctx.frame(input, |ui| {
+        list.show_keyed_ref(ui, "items", 40., |_| Broken, |_, i, _| built.push(i));
+    });
+    assert!(matches!(
+        result,
+        Err(UiError::InvalidWidget(_, "row key formatting"))
+    ));
+    assert!(built.is_empty());
+    ctx.frame(input, |ui| {
+        list.show_keyed_ref(ui, "items", 40., |i| i, |_, i, _| built.push(i));
+    })
+    .unwrap();
+    assert_eq!(built, [0, 1]);
+}
+
+#[test]
 fn keyed_rows_receive_one_owned_key_per_index_including_duplicate_pins() {
     struct Key(usize);
     impl std::fmt::Display for Key {
