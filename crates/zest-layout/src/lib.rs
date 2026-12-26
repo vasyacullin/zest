@@ -255,6 +255,7 @@ struct SnapshotData {
     boxes: Vec<LayoutBox>,
     index: Arc<HashMap<WidgetId, usize>>,
     hierarchy: hierarchy::Hierarchy,
+    hits: hit_test::HitIndex,
 }
 /// An immutable computed scene, in parent-before-child declaration order. Old
 /// snapshots stay valid after sync/recompute; use the current one for input.

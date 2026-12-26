@@ -1,13 +1,79 @@
 use super::*;
+use std::ops::Range;
 use zest_core::geometry::Point;
+
+// Short scenes are cheaper to walk directly. Larger ones retain at most
+// one envelope per GROUP boxes and skip runs outside their clips.
+const MIN_BOXES: usize = 64;
+const GROUP: usize = 16;
+
+#[derive(Debug)]
+struct HitGroup {
+    range: Range<usize>,
+    // Keep the exact far edges. Converting the union to origin + size can
+    // round a fractional maximum inward when the minimum is far away.
+    min: Point<Logical>,
+    max: Point<Logical>,
+}
+
+impl HitGroup {
+    fn contains(&self, p: Point<Logical>) -> bool {
+        p.y >= self.min.y && p.y < self.max.y && p.x >= self.min.x && p.x < self.max.x
+    }
+}
+
+#[derive(Debug, Default)]
+pub(super) struct HitIndex {
+    groups: Vec<HitGroup>,
+}
+
+impl HitIndex {
+    pub(super) fn reset(&mut self, len: usize) -> Option<&mut Self> {
+        self.groups.clear();
+        (len >= MIN_BOXES).then_some(self)
+    }
+
+    pub(super) fn trim_memory(&mut self) {
+        self.groups.shrink_to_fit();
+    }
+
+    pub(super) fn push(&mut self, i: usize, rect: Rect<Logical>, clip: Rect<Logical>) {
+        let min = rect.origin;
+        let max = Point::new(min.x + rect.size.width, min.y + rect.size.height);
+        if min.y >= clip.origin.y + clip.size.height
+            || max.y <= clip.origin.y
+            || min.x >= clip.origin.x + clip.size.width
+            || max.x <= clip.origin.x
+        {
+            return;
+        }
+        if let Some(group) = self.groups.last_mut()
+            && i - group.range.start < GROUP
+        {
+            group.range.end = i + 1;
+            group.min.x = group.min.x.min(min.x);
+            group.min.y = group.min.y.min(min.y);
+            group.max.x = group.max.x.max(max.x);
+            group.max.y = group.max.y.max(max.y);
+        } else {
+            self.groups.push(HitGroup {
+                range: i..i + 1,
+                min,
+                max,
+            });
+        }
+    }
+}
 
 impl LayoutSnapshot {
     /// Returns the last accepted box in snapshot declaration order containing a
     /// logical point, clipped to the viewport. Paint in snapshot order to share
     /// the same layering. Minimum edges belong to a box, maximum edges do not.
-    /// The predicate selects interactive/enabled IDs; containers can be excluded.
-    /// Uses this immutable snapshot only: compute current geometry before input.
-    /// Includes all rectangular and rounded clips. Transforms are inverted before local hit testing.
+    /// Calls `accepts` on containing boxes in reverse declaration order until
+    /// one is accepted. Rectangular and rounded clips and inverse transforms
+    /// are applied before calling the predicate.
+    ///
+    /// This uses the geometry of this snapshot. Recompute after layout changes.
     pub fn hit_test(
         &self,
         point: Point<Logical>,
@@ -17,11 +83,24 @@ impl LayoutSnapshot {
         if !Rect::from_xywh(0.0, 0.0, viewport.width, viewport.height).contains(point) {
             return None;
         }
-        self.boxes()
+        let boxes = self.boxes();
+        let mut scan = |range: Range<usize>| {
+            boxes[range]
+                .iter()
+                .rev()
+                .find(|node| node.contains(point) && accepts(&node.id))
+                .map(|node| &node.id)
+        };
+        if boxes.len() < MIN_BOXES {
+            return scan(0..boxes.len());
+        }
+        self.0
+            .hits
+            .groups
             .iter()
             .rev()
-            .find(|node| node.contains(point) && accepts(&node.id))
-            .map(|node| &node.id)
+            .filter(|group| group.contains(point))
+            .find_map(|group| scan(group.range.clone()))
     }
 }
 
@@ -67,6 +146,7 @@ mod tests {
             ],
             index: Arc::new(HashMap::from([(a.clone(), 0), (b.clone(), 1)])),
             hierarchy: hierarchy::Hierarchy::roots(2),
+            hits: HitIndex::default(),
         }));
         (snapshot, a, b)
     }
@@ -150,6 +230,103 @@ mod tests {
         assert_eq!(frame.hit_test(Point::new(30.0, 30.0), |_| false), None);
         assert_eq!(frame.hit_test(Point::new(10.0, 10.0), |_| true), Some(&a));
     }
+    fn check_hits(frame: &LayoutSnapshot, point: Point<Logical>) {
+        let scan = frame
+            .boxes()
+            .iter()
+            .rev()
+            .filter(|node| node.contains(point));
+        let mut expected = scan.clone().map(|node| &node.id);
+        assert!(
+            frame
+                .hit_test(point, |id| {
+                    assert_eq!(expected.next(), Some(id));
+                    false
+                })
+                .is_none()
+        );
+        assert_eq!(expected.next(), None);
+        let top = scan.map(|node| &node.id).find(|id| id.role().focusable());
+        assert_eq!(frame.hit_test(point, |id| id.role().focusable()), top);
+    }
+
+    #[test]
+    fn indexed_hits_preserve_predicate_order_when_recycling_large_and_small_snapshots() {
+        let mut scene = Scene::default();
+        let mut tree = LayoutTree::default();
+        let mut previous = None;
+        for (pass, count) in [63, 64, 65, 257, 1, 17, 99, 66].into_iter().enumerate() {
+            scene
+                .update(|ui| {
+                    ui.container("window", |ui| {
+                        for i in 1..count {
+                            ui.button(((i + pass) % count).to_string(), "Hit");
+                        }
+                    });
+                })
+                .unwrap();
+            let mut i = 0;
+            tree.sync(&scene, |id| {
+                if id == &scene.roots()[0] {
+                    return Style {
+                        width: Length::Px(210.25),
+                        height: Length::Px(125.5),
+                        clip_children: true,
+                        clip_radius: 18.,
+                        scroll_offset: Point::new(0., pass as f64 * 7.25),
+                        ..Style::default()
+                    };
+                }
+                i += 1;
+                let x = (i % 9) as f64 * 22.25;
+                let y = (i / 9) as f64 * 13.75;
+                Style {
+                    absolute: Some(Point::new(x, y)),
+                    width: Length::Px(38.25),
+                    height: Length::Px(24.5),
+                    transform: match i % 31 {
+                        0 => Affine::scale(-1., 1.),
+                        3 => Affine::new([1., 0.25, -0.5, 1., 2.5, -5.]),
+                        _ => Affine::IDENTITY,
+                    },
+                    ..Style::default()
+                }
+            })
+            .unwrap();
+            let size = if pass == 6 {
+                Size::new(0., 0.)
+            } else {
+                Size::new(252., 160.)
+            };
+            let current = tree.compute(size).unwrap().snapshot;
+            tree.trim_memory();
+            for frame in std::iter::once(&current).chain(previous.iter()) {
+                for node in frame.boxes() {
+                    let (x, y) = (node.bounds.origin.x, node.bounds.origin.y);
+                    for p in [
+                        Point::new(x, y),
+                        Point::new(x + node.bounds.size.width, y + 1.),
+                        Point::new(x + 3.5, y + node.bounds.size.height),
+                        Point::new(x + 15., y + 8.),
+                    ] {
+                        check_hits(frame, node.transform.map(p));
+                    }
+                }
+            }
+            previous = Some(current);
+        }
+    }
+
+    #[test]
+    fn group_maximum_does_not_round_inward_across_a_large_span() {
+        let clip = Rect::from_xywh(0., 0., 8., 8.);
+        let mut index = HitIndex::default();
+        index.push(0, Rect::from_xywh(-1e16, 0., 1e16 + 2., 1.), clip);
+        index.push(1, Rect::from_xywh(2.5, 0., 0.25, 1.), clip);
+        assert!(index.groups[0].contains(Point::new(2.625, 0.5)));
+        assert!(!index.groups[0].contains(Point::new(2.75, 0.5)));
+    }
+
     #[test]
     fn viewport_clips_overflow_and_rejects_nonfinite_points() {
         let (frame, a, _) = snapshot(

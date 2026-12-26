@@ -121,6 +121,12 @@ fn projection(keys: &[String], samples: usize) -> Result<(), Box<dyn std::error:
         assert_eq!(frame.snapshot.boxes()[1].rounded_clips.len(), 2);
         assert!(frame.snapshot.scrollable_boxes().map(|b| &b.id).eq([root]));
         assert_eq!(frame.stats.performed, step == 0);
+        assert!(
+            frame
+                .snapshot
+                .hit_test(Point::new(12., 12.), |id| id != root)
+                .is_some()
+        );
         black_box(previous.replace(frame.snapshot));
         Ok(())
     };

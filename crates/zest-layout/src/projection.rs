@@ -29,6 +29,7 @@ impl Snapshots {
         {
             data.boxes.shrink_to_fit();
             data.hierarchy.trim_memory();
+            data.hits.trim_memory();
         }
     }
 
@@ -63,6 +64,7 @@ impl LayoutTree {
                 boxes: Vec::new(),
                 index: Arc::clone(&self.index),
                 hierarchy: hierarchy::Hierarchy::default(),
+                hits: hit_test::HitIndex::default(),
             };
             self.project_boxes(&mut data)?;
             LayoutSnapshot(Arc::new(data))
@@ -91,6 +93,7 @@ impl LayoutTree {
             }
         }
         hierarchy.reset(self.order.len());
+        let mut hits = data.hits.reset(self.order.len());
         let viewport_clip = Rect::from_xywh(0.0, 0.0, viewport.width, viewport.height);
         for (i, (id, &max_offset)) in self.order.iter().zip(&self.scroll_ranges).enumerate() {
             let entry = &self.entries[id];
@@ -153,13 +156,19 @@ impl LayoutTree {
                     .then(Affine::translation(x, y))
                     .then(inherited)
             };
-            if transform != Affine::IDENTITY && transform.inverse().is_none() {
+            let transformed = transform != Affine::IDENTITY;
+            if transformed && transform.inverse().is_none() {
                 return Err(LayoutError::InvalidGeometry(id.clone()));
+            }
+            if let Some(index) = &mut hits {
+                // A reflected box can include its transformed maximum edge.
+                // Use the window clip as a conservative envelope for any transform.
+                index.push(i, if transformed { clip } else { bounds }, clip);
             }
             let (ancestors, remaining) = boxes.split_at_mut(i);
             let inherited = parent.map_or(&self.snapshots.empty, |p| &ancestors[p].rounded_clips);
             let rounds_children = entry.style.clip_children
-                && (entry.style.clip_radius > 0.0 || transform != Affine::IDENTITY)
+                && (entry.style.clip_radius > 0.0 || transformed)
                 && !bounds.is_empty();
             let mask = rounds_children
                 .then(|| RoundedClip::new(bounds, entry.style.clip_radius).transformed(transform));
