@@ -54,6 +54,7 @@ jobs:
       - run: cargo run -p zest-layout-text-demo --locked
       - run: cargo bench -p zest-core --bench reconciliation --locked -- --smoke
       - run: cargo bench -p zest-widgets --bench frames --locked -- --smoke
+      - run: cargo bench -p zest-widgets --bench allocations --locked -- --smoke
       - if: runner.os == 'Linux'
         name: Vulkan software smoke and pixel checks
         shell: bash

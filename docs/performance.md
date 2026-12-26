@@ -111,6 +111,27 @@ for the active slot. Neither value measures CPU allocation traffic.
 
 ## Widget frames
 
+`Context` reuses empty node, layer, image and animation maps. It builds
+paragraphs in a second map and swaps them in after successful painting.
+This preserves the last completed text geometry during declaration. Scratch
+storage never owns a canvas callback between frames. Call
+`Context::trim_memory()` to discard these buffers under memory pressure.
+Previously returned frames still own their display lists and textures.
+
+Run `cargo bench -p zest-widgets --bench allocations --locked` for mean
+heap allocation counts, reallocations and requested bytes per pass. The
+[allocation benchmark](../crates/zest-widgets/benches/allocations.rs) uses
+a counting allocator in its own process. Bytes include positive growth
+from reallocations. Use a memory profiler to measure peak and resident
+memory. Timing benchmarks run separately with the normal allocator.
+
+The first case checks zero heap allocations for a warmed low-level scene
+of 256 borrowed buttons. The other cases measure whole CPU frames while
+holding the previous frame alive. They use 256 labels, buttons or panels,
+or a clipped column of 256 buttons in a 530-pixel viewport. They check
+that repeated frames reuse layout and text. Use `-- --smoke` to reduce
+the measured frames from 72 to four.
+
 Natural text measurement, menu sizing and painting use the same shape
 cache. Lookup borrows the label and includes font size and weight. A scale
 change clears the cache. Wrapped and ellipsized paragraphs retain separate

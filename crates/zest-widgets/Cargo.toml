@@ -23,6 +23,9 @@ unicode-segmentation.workspace = true
 serde = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
 
+[dev-dependencies]
+stats_alloc = "=0.1.10"
+
 [features]
 default = ["default-fonts"]
 default-fonts = []
@@ -35,5 +38,10 @@ workspace = true
 
 [[bench]]
 name = "frames"
+harness = false
+required-features = ["default-fonts"]
+
+[[bench]]
+name = "allocations"
 harness = false
 required-features = ["default-fonts"]

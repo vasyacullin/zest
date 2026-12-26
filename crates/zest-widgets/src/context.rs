@@ -18,6 +18,9 @@ use zest_text::{
     raster::{ParagraphLayout, RasterError},
 };
 
+#[cfg(all(test, feature = "default-fonts"))]
+mod tests;
+
 /// Committed text and geometry from the last frame. A placeholder is
 /// presented separately so it cannot become part of a selection.
 pub struct EditorSnapshot<'a> {
@@ -136,6 +139,19 @@ impl Frame {
     }
 }
 
+// Only empty maps survive between frames. In particular, never retain a
+// canvas callback, application image or stale text selection in scratch.
+// Paragraphs are double-buffered so the previous layout remains readable
+// throughout declaration and is only replaced after a successful paint.
+#[derive(Default)]
+struct FrameBuffers {
+    nodes: HashMap<WidgetId, Node>,
+    paragraphs: HashMap<WidgetId, Positioned>,
+    layers: HashMap<WidgetId, zest_paint::Layer>,
+    images: HashMap<ImageId, Texture>,
+    animations: HashMap<zest_core::ScopedKey, Motion>,
+}
+
 /// Persistent state for one window or offscreen UI. Keep it between frames.
 /// No native handles, event loop or renderer are required.
 pub struct Context {
@@ -157,6 +173,7 @@ pub struct Context {
     pub(crate) layout: LayoutTree,
     pub(crate) input: Input,
     cache: TextCache,
+    buffers: Option<FrameBuffers>,
     paragraphs: HashMap<WidgetId, Positioned>,
     motion: HashMap<WidgetId, Motion>,
     animations: HashMap<zest_core::ScopedKey, Motion>,
@@ -197,6 +214,7 @@ impl Context {
             layout: LayoutTree::default(),
             input: Input::default(),
             cache: TextCache::new(fonts)?,
+            buffers: None,
             paragraphs: HashMap::new(),
             motion: HashMap::new(),
             animations: HashMap::new(),
@@ -220,8 +238,10 @@ impl Context {
     /// survive. Visible text is rasterized again on the next frame. Previously
     /// returned [Frame]s keep their own references until the caller drops them.
     pub fn trim_memory(&mut self) {
+        self.buffers = None;
         self.scene.trim_memory();
         self.cache.trim_memory();
+        self.paragraphs.shrink_to_fit();
         for text in self.paragraphs.values_mut() {
             text.tiles = Default::default();
         }
@@ -381,7 +401,12 @@ impl Context {
             next
         });
         let mut tree = self.scene.begin_update();
+        let buffers = self.buffers.take().unwrap_or_default();
         let mut build = Build {
+            nodes: buffers.nodes,
+            layers: buffers.layers,
+            images: buffers.images,
+            animations: buffers.animations,
             repaint,
             edited_strings: std::mem::take(&mut self.edited_strings),
             dropped_files: std::mem::take(&mut self.input.dropped_files),
@@ -512,7 +537,7 @@ impl Context {
         let text_trace = frame_trace::span(Phase::Text);
         let focus = self.scene.focused();
         let mut textures = HashMap::new();
-        let mut paragraphs = HashMap::new();
+        let mut paragraphs = buffers.paragraphs;
         let mut ime_cursor = None;
         self.input.editors.clear();
         for bounds in layout.boxes() {
@@ -573,7 +598,7 @@ impl Context {
         drop(paint_trace);
         let list = Arc::new(list);
         let wants_text_input = focus.is_some_and(|id| id.role() == SemanticRole::TextField);
-        self.paragraphs = paragraphs;
+        std::mem::swap(&mut self.paragraphs, &mut paragraphs);
         if !build.images.is_empty() {
             for image in list.images() {
                 if let Some(data) = build.images.remove(&image.id) {
@@ -603,11 +628,24 @@ impl Context {
             self.theme = theme;
             build.request(Duration::ZERO);
         }
-        self.animations = build.animations;
+        std::mem::swap(&mut self.animations, &mut build.animations);
         build
             .edited_strings
             .retain(|_, (id, _)| build.nodes.contains_key(id));
         self.edited_strings = build.edited_strings;
+
+        build.nodes.clear();
+        build.layers.clear();
+        build.images.clear();
+        build.animations.clear();
+        paragraphs.clear();
+        self.buffers = Some(FrameBuffers {
+            nodes: build.nodes,
+            layers: build.layers,
+            images: build.images,
+            animations: build.animations,
+            paragraphs,
+        });
         Ok(Frame {
             window_commands: build.window_commands,
             layout,
