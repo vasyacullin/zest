@@ -316,3 +316,63 @@ fn plot_navigates_around_missing_samples_and_handles_extreme_values() {
     app.state.set_values([f64::INFINITY]);
     assert!(app.state.selection().is_none());
 }
+
+#[test]
+fn dense_plot_selects_original_samples_and_skips_missing_readings()
+-> Result<(), Box<dyn std::error::Error>> {
+    let mut values = vec![23.; 100_001];
+    values[0] = f64::NAN;
+    values[50_001] = f64::INFINITY;
+    values[100_000] = f64::NEG_INFINITY;
+    let mut app = Harness::new(
+        Context::new(),
+        FrameInput::new(400., 250.),
+        Plot::new(values),
+        |plot, ui| {
+            plot.show(ui, "Readings", 160.);
+        },
+    )?;
+    assert!(app.frame().stats.primitives < 4 * 400 + 10);
+    app.find_visible(Query::new().named("Readings"))?.click()?;
+    assert_eq!(app.state.selection(), Some((50_000, 23.)));
+    app.key(Key::Right)?;
+    assert_eq!(app.state.selection(), Some((50_002, 23.)));
+    app.key(Key::Home)?;
+    assert_eq!(app.state.selection(), Some((1, 23.)));
+    app.key(Key::End)?;
+    assert_eq!(app.state.selection(), Some((99_999, 23.)));
+    assert!(app.state.set_selection(Some(49_000)));
+    assert!(!app.state.set_selection(Some(49_000)));
+    assert!(app.state.set_selection(Some(usize::MAX)));
+    assert_eq!(app.state.selection(), None);
+    assert!(!app.state.set_selection(Some(50_001)));
+    app.state.set_values([]);
+    assert!(app.state.values().is_empty());
+    app.resize(Size::new(0., 0.), ScaleFactor::default())?;
+    app.resize(Size::new(320., 200.), ScaleFactor::new(2.)?)?;
+    assert_eq!(app.state.selection(), None);
+    Ok(())
+}
+
+#[test]
+fn dense_bars_preserve_both_signs_and_the_source_selection() -> Result<(), UiError> {
+    let mut values = vec![0.; 200_000];
+    values[100_000] = -f64::MAX;
+    values[100_001] = f64::MAX;
+    let mut plot = Plot::new(values).bars();
+    plot.set_selection(Some(100_002));
+    let frame = Context::new().frame(FrameInput::new(360., 200.), |ui| {
+        plot.show(ui, "Extremes", 120.);
+    })?;
+    let bars = frame.display_list.quads();
+    let peaks: Vec<_> = bars
+        .iter()
+        .filter(|q| q.bounds.size.height > 50. && q.bounds.size.width < 4.)
+        .collect();
+    assert_eq!(peaks.len(), 2);
+    assert_eq!(peaks[0].bounds.origin.x, peaks[1].bounds.origin.x);
+    assert!(peaks[0].bounds.origin.y + 50. < peaks[1].bounds.origin.y);
+    assert!(bars.len() <= 2 * 360 + 2);
+    assert_eq!(plot.selection(), Some((100_002, 0.)));
+    Ok(())
+}

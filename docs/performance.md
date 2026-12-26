@@ -26,6 +26,22 @@ per widget. A label can change text metrics without changing the hierarchy.
 When all inputs match, sync allocates no internal storage and computing at
 the same viewport reuses the previous snapshot.
 
+## Plot frames
+
+Run `cargo bench -p zest-extras --bench plot --locked` to compare 300,
+108,000 and one million samples in a 720 × 320 logical viewport at scale 1.
+The [benchmark](../crates/zest-extras/benches/plot.rs) reports index setup
+separately from median and p95 CPU frame time. The frame includes the UI
+closure, layout and display list generation. It excludes GPU submission and
+presentation. Use `-- --smoke` for a short run.
+
+The plot builds a hierarchy starting at 64 samples per group. Each coarser
+level combines two neighbors. Small groups are scanned directly within
+the visible range. Painting uses at most four line samples or two signed
+bars per group, plus the selected reading. This trades retained memory for
+bounded drawing work on long series. The [plot guide](extras.md#dense-plots)
+describes the selection and gap semantics.
+
 ## GPU batch preparation
 
 Each renderer keeps CPU space for packed instances (88 bytes each), layer

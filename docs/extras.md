@@ -248,9 +248,38 @@ ctx.frame(FrameInput::new(720., 850.), |ui| {
 # Ok::<(), UiError>(())
 ```
 
-Omit `.range()` for a single day. Omit `.bars()` for a line plot. Select
-a sample by pointer or arrow keys and read `plot.selection()`. Non-finite
-samples create gaps. Arrow keys skip those gaps.
+Omit `.range()` for a single day.
+
+## Dense plots
+
+`Plot::new` accepts evenly spaced samples and draws a line by default.
+Use `.bars()` to draw bars from zero. Click or drag to inspect a reading.
+Arrow keys step through the original finite values. Home and End select the
+first and last ones. Non-finite samples break the line. Read the zero-based
+source index and value from `plot.selection()`.
+
+```rust
+use zest::extras::Plot;
+
+let mut plot = Plot::new([5., f64::NAN, 7., 3.]);
+assert!(plot.set_selection(Some(2)));
+assert_eq!(plot.selection(), Some((2, 7.)));
+assert_eq!(plot.values().len(), 4);
+plot.set_values([2., 1.]);
+assert_eq!(plot.selection(), None);
+```
+
+Keep the plot in application state. Replacing the data via `set_values`
+rebuilds the index in linear time, except when passed the same `Arc<[f64]>`.
+If the selected index still has a finite value, it stays selected.
+
+On a dense plot, groups of adjacent readings share a small horizontal
+interval. A line retains each group's first, lowest, highest and last samples
+in chronological order. Gaps separate line segments even within one group.
+Bars retain the largest excursions above and below zero. The vertical scale
+uses the complete series. Resizing, changing DPI and clipping reuse the same
+index. See the [latency dashboard](../examples/dashboard.rs) for 108,000
+samples and a button that highlights the original peak.
 
 ## Inspecting data and editing code
 

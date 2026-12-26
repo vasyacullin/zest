@@ -23,3 +23,7 @@ dialogs = ["dep:rfd"]
 
 [lints]
 workspace = true
+
+[[bench]]
+name = "plot"
+harness = false

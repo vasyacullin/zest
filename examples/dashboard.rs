@@ -5,27 +5,41 @@ use zest::{desktop::Result, extras::Plot, prelude::*};
 struct Dashboard {
     minutes: usize,
     chart: Plot,
+    peak_index: usize,
     readings: [String; 3],
 }
 
 impl Dashboard {
     fn new(minutes: usize) -> Self {
-        // One synthetic reading per second. Recompute only on range changes.
-        let count = minutes * 60;
+        // At 120 readings per second the long view contains 108,000 samples.
+        // Generate and index them once per range change.
+        const RATE: usize = 120;
+        let count = minutes * 60 * RATE;
         let samples: Vec<_> = (0..count)
             .map(|i| {
-                let t = (count - i) as f64;
+                let t = (count - i) as f64 / RATE as f64;
                 64. + 8. * (t / 11.).sin()
                     + 5. * (t / 3.).cos()
                     + 36. * (-((t % 93. - 42.) / 6.).powi(2)).exp()
+                    + if (count - i) % 13_927 == 2_091 {
+                        47.
+                    } else {
+                        0.
+                    }
             })
             .collect();
         let mean = samples.iter().sum::<f64>() / count as f64;
-        let peak = samples.iter().copied().fold(0., f64::max);
+        let (peak_index, peak) = samples
+            .iter()
+            .copied()
+            .enumerate()
+            .max_by(|a, b| a.1.total_cmp(&b.1))
+            .unwrap_or_default();
         let slow = samples.iter().filter(|&&v| v > 90.).count();
         Self {
             minutes,
             chart: Plot::new(samples),
+            peak_index,
             readings: [
                 format!("{mean:.1} ms"),
                 format!("{peak:.1} ms"),
@@ -52,7 +66,7 @@ impl Dashboard {
             ui.panel(header.justify(Justify::SpaceBetween).gap(12.), |ui| {
                 ui.panel(Panel::column().gap(4.), |ui| {
                     ui.heading("Request latency");
-                    ui.caption("Checkout API  /  simulated traffic");
+                    ui.caption("Checkout API  /  simulated 120 Hz");
                 });
                 ui.panel(Panel::row().wrap().gap(6.), |ui| {
                     for (minutes, label) in [(1, "1 min"), (5, "5 min"), (15, "15 min")] {
@@ -91,7 +105,19 @@ impl Dashboard {
             });
 
             ui.panel(surface(Panel::column().padding(18.).gap(12.)), |ui| {
-                ui.label("Response time in milliseconds");
+                ui.panel(
+                    Panel::row()
+                        .align(Align::Center)
+                        .justify(Justify::SpaceBetween)
+                        .wrap()
+                        .gap(6.),
+                    |ui| {
+                        ui.label("Response time (ms)");
+                        if ui.add(Button::new("Show peak")).clicked() {
+                            self.chart.set_selection(Some(self.peak_index));
+                        }
+                    },
+                );
                 let fraction = if compact { 0.30 } else { 0.34 };
                 let height = (ui.viewport().height as f32 * fraction).clamp(136., 320.);
                 self.chart.show(ui, "Latency samples", height);
@@ -100,7 +126,7 @@ impl Dashboard {
                     ui.caption("Now");
                 });
             });
-            ui.caption("Click the chart and use the arrow keys to inspect adjacent readings.");
+            ui.caption("Click the chart, then use the arrow keys, Home or End.");
         });
     }
 }
@@ -153,6 +179,8 @@ mod tests {
         assert_eq!(average.origin.y, peak.origin.y);
         app.find_visible(Query::new().named("15 min"))?.click()?;
         assert_eq!(app.state.minutes, 15);
+        assert_eq!(app.state.chart.values().len(), 108_000);
+        assert!(app.frame().stats.primitives < 5_000);
         app.resize(Size::new(0., 0.), ScaleFactor::default())?;
         app.resize(Size::new(360., 820.), ScaleFactor::new(1.25)?)?;
         let narrow = app
@@ -175,8 +203,13 @@ mod tests {
             .ok_or("missing peak")?;
         assert!(peak.origin.y > average.origin.y);
         assert_eq!(app.state.minutes, 15);
+        app.find_visible(Query::new().named("Show peak"))?.click()?;
+        let (index, value) = app.state.chart.selection().ok_or("peak not selected")?;
+        assert_eq!(index, app.state.peak_index);
+        assert!(app.state.chart.values().iter().all(|&v| v <= value));
         app.find_visible(Query::new().named("1 min"))?.click()?;
         assert_eq!(app.state.minutes, 1);
+        assert!(app.state.chart.selection().is_none());
         Ok(())
     }
 }
