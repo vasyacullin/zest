@@ -47,3 +47,80 @@ fn preserves_top_key_after_insert_and_remeasurement() {
             .is_none()
     );
 }
+
+#[test]
+fn resizing_a_fixed_list_preserves_overscan_and_drops_obsolete_pins_and_reveals() {
+    let mut ctx = Context::new();
+    let mut list = ListLayout::fixed(100_000, 10.).unwrap().overscan(1);
+    list.scroll_to(90_000);
+    assert_eq!(show(&mut ctx, &mut list).rows, 89_999..90_008);
+    list.pin(99_999);
+    list.reveal(95_000);
+    assert!(list.resize_fixed(30));
+    assert!(list.resize_fixed(100_000));
+    let mut built = Vec::new();
+    ctx.frame(FrameInput::new(240., 260.), |ui| {
+        list.show(ui, "test", 70., |i| i, |_, i| built.push(i));
+    })
+    .unwrap();
+    assert_eq!(built, (89_999..90_008).collect::<Vec<_>>());
+    assert!(list.resize_fixed(30));
+    assert_eq!(show(&mut ctx, &mut list).rows, 22..30);
+    assert!(list.resize_fixed(0));
+    assert_eq!(show(&mut ctx, &mut list).rows, 0..0);
+    assert!(list.resize_fixed(4));
+    assert_eq!(show(&mut ctx, &mut list).rows, 0..4);
+
+    let mut huge = ListLayout::fixed(1, f32::MAX).unwrap();
+    assert!(!huge.resize_fixed(2));
+    assert_eq!(huge.len(), 1);
+    let mut mixed = ListLayout::variable([10., 15.]).unwrap();
+    assert!(!mixed.resize_fixed(12));
+    assert_eq!(mixed.position(12), 25.);
+}
+
+#[test]
+fn keyed_rows_receive_one_owned_key_per_index_including_duplicate_pins() {
+    struct Key(usize);
+    impl std::fmt::Display for Key {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            write!(f, "record:{}", self.0)
+        }
+    }
+    let mut list = ListLayout::fixed(100_000, 20.).unwrap().overscan(0);
+    let mut ctx = Context::new();
+    list.scroll_to(40);
+    for pass in 0..2 {
+        let mut requested = Vec::new();
+        let mut mounted = Vec::new();
+        if pass == 0 {
+            for i in [99_999, 40, 5, 41, 5, 50, 43, 50, usize::MAX] {
+                list.pin(i);
+            }
+        }
+        ctx.frame(FrameInput::new(300., 160.), |ui| {
+            let range = list.show_keyed(
+                ui,
+                "data",
+                60.,
+                |i| {
+                    requested.push(i);
+                    Key(i + 1)
+                },
+                |ui, i, key| {
+                    assert_eq!(key.0, i + 1);
+                    mounted.push(i);
+                    ui.label(key.to_string());
+                },
+            );
+            assert_eq!(range.rows, 40..43);
+        })
+        .unwrap();
+        assert_eq!(requested, mounted);
+        if pass == 0 {
+            assert_eq!(mounted, [5, 40, 41, 42, 43, 50, 99_999]);
+        } else {
+            assert_eq!(mounted, [40, 41, 42]);
+        }
+    }
+}

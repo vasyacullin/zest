@@ -4,6 +4,7 @@ use zest_widgets::prelude::*;
 mod grid;
 pub use grid::DataGrid;
 
+/// A table column with a fixed width or a weighted share of available space.
 #[derive(Clone, Debug)]
 #[must_use]
 pub struct Column {
@@ -23,15 +24,18 @@ impl Column {
             sortable: false,
         }
     }
+    /// Assign a fixed width in logical pixels.
     pub fn width(mut self, width: f32) -> Self {
         self.width = Some(width);
         self
     }
+    /// Distribute remaining space in proportion to this nonnegative weight.
     pub fn weight(mut self, weight: f32) -> Self {
         self.width = None;
         self.weight = weight;
         self
     }
+    /// Allow the header to request sorting by this column.
     pub fn sortable(mut self) -> Self {
         self.sortable = true;
         self
@@ -51,24 +55,33 @@ impl Column {
     }
 }
 
+/// Requested ordering of rows in a sortable column.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SortDirection {
+    /// Smallest values first.
     Ascending,
+    /// Largest values first.
     Descending,
 }
 
+/// Application-owned row ordering requested by the table.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Sort {
+    /// Zero-based column index.
     pub column: usize,
+    /// Direction indicated in the header.
     pub direction: SortDirection,
 }
 
+/// Mounted range and interaction changes from one [Table::show] call.
 #[derive(Clone, Debug)]
 pub struct TableResponse<K> {
+    /// Scrolled body range, excluding the header.
     pub range: ListRange,
     /// A column heading requested a new order. Sort the application index
     /// before the following frame. The selected key survives reordering.
     pub sort_changed: Option<Sort>,
+    /// A pointer or keyboard action changed the selection.
     pub selection_changed: bool,
     /// Activation is reported even for a click on an already selected row.
     pub activated: Option<K>,
@@ -85,6 +98,7 @@ pub struct Table<K> {
 }
 
 impl<K: Eq + ToString + Clone> Table<K> {
+    /// Create a table with a semantic name and columns in display order.
     pub fn new(name: impl Into<String>, columns: impl IntoIterator<Item = Column>) -> Self {
         Self {
             name: name.into(),
@@ -95,10 +109,13 @@ impl<K: Eq + ToString + Clone> Table<K> {
         }
     }
 
+    /// Current header sort indicator.
     pub fn sort(&self) -> Option<Sort> {
         self.sort
     }
 
+    /// Change or clear the indicator. Returns false for an invalid or
+    /// non-sortable column. The caller supplies rows in the requested order.
     pub fn set_sort(&mut self, sort: Option<Sort>) -> bool {
         if let Some(sort) = sort
             && !self.columns.get(sort.column).is_some_and(|c| c.sortable)
@@ -109,9 +126,12 @@ impl<K: Eq + ToString + Clone> Table<K> {
         true
     }
 
+    /// Selected application key, independent of the mounted viewport.
     pub fn selected(&self) -> Option<&K> {
         self.selected.as_ref()
     }
+    /// Set or clear the selection without moving focus or scrolling.
+    /// Call [ListLayout::reveal] with the corresponding row to scroll to it.
     pub fn select(&mut self, key: Option<K>) {
         self.selected = key;
         self.focus = None;
@@ -182,6 +202,8 @@ impl<K: Eq + ToString + Clone> Table<K> {
 
     /// `height` includes the header. `row_key` must be stable, cheap and unique
     /// when converted to text. `cell` receives the key and zero-based column.
+    /// Rendering looks up each mounted key once. Keyboard navigation and a
+    /// pending focus transfer can additionally look up their destination.
     pub fn show(
         &mut self,
         ui: &mut Ui<'_>,
@@ -213,8 +235,7 @@ impl<K: Eq + ToString + Clone> Table<K> {
                 let mut activated = None;
                 let mut navigation = None;
                 let mut selection_changed = false;
-                let range = layout.show(ui, "rows", body, &row_key, |ui, i| {
-                    let key = row_key(i);
+                let range = layout.show_keyed(ui, "rows", body, &row_key, |ui, i, key| {
                     let selected = self.selected.as_ref() == Some(&key);
                     let mut panel = Panel::row().fill();
                     if selected {
@@ -237,6 +258,9 @@ impl<K: Eq + ToString + Clone> Table<K> {
                         selection_changed = !selected;
                         self.selected = Some(key.clone());
                         activated = Some(key);
+                        if selection_changed {
+                            ui.request_repaint();
+                        }
                     }
                     if let Some(key) = navigation_key(&row) {
                         navigation = Some((i, key));

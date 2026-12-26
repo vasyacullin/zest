@@ -102,6 +102,11 @@ mounted rows. Supply keys whose string forms remain unique after sorting.
 The header is fixed. A sort request names a column and direction so the
 application can reorder its index or fetch a new page. Selection stays
 attached to the key. Child controls inside a cell can handle their own input.
+The [dashboard](../examples/dashboard.rs) switches between a plot and a
+table of up to 108,000 readings. Select a point, open **Samples** and use
+End to jump to the final reading. **Chart** highlights the same source row.
+The table looks up a key once per mounted row when rendering. Keyboard
+navigation and focus restoration can also query the destination key.
 
 ```rust
 use zest::{extras::{Column, SortDirection, Table}, prelude::*};

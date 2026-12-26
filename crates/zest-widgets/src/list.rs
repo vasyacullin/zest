@@ -1,5 +1,6 @@
 use crate::*;
 use std::ops::Range;
+use zest_core::semantics::SemanticRole;
 
 #[derive(Clone, Debug)]
 enum Heights {
@@ -27,22 +28,28 @@ enum Scroll {
 /// list changes to preserve the viewport even when rows above it change size.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ListAnchor<K> {
+    /// Stable application key of the first visible row.
     pub key: K,
+    /// Distance in logical pixels from the start of that row.
     pub offset: f64,
 }
 
+/// A half-open range of rows and the spacers representing unmounted content.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ListRange {
     /// Rows in the viewport, including overscan. Explicit pins can add offscreen rows.
     pub rows: Range<usize>,
-    /// Height on either side of the viewport and overscan range.
+    /// Height before the viewport and overscan range.
     pub before: f64,
+    /// Height after the viewport and overscan range.
     pub after: f64,
     /// Clamped absolute scroll offset.
     pub offset: f64,
 }
 
 impl ListLayout {
+    /// Create equally sized rows without allocating a per-row index.
+    /// Row height must be finite and positive and total height must fit in `f32`.
     pub fn fixed(count: usize, height: f32) -> Option<Self> {
         if height <= 0.0 || !height.is_finite() || !(height * count as f32).is_finite() {
             return None;
@@ -58,6 +65,29 @@ impl ListLayout {
         })
     }
 
+    /// Change the length of a fixed-height list without rebuilding it. Returns
+    /// false for a variable-height list or an unrepresentable total height.
+    /// Overscan is preserved. Removed rows lose their pins and reveal requests.
+    /// The scroll offset is clamped on the next [Self::show].
+    pub fn resize_fixed(&mut self, count: usize) -> bool {
+        let Heights::Fixed { count: old, height } = &mut self.heights else {
+            return false;
+        };
+        if !(*height as f32 * count as f32).is_finite() {
+            return false;
+        }
+        if count < *old {
+            self.pins.retain(|&row| row < count);
+            if matches!(self.scroll_to, Some(Scroll::Reveal(row)) if row >= count) {
+                self.scroll_to = None;
+            }
+        }
+        *old = count;
+        true
+    }
+
+    /// Build a prefix index for finite positive heights in logical pixels.
+    /// Returns `None` if the total overflows or an increment loses precision.
     pub fn variable(heights: impl IntoIterator<Item = f32>) -> Option<Self> {
         let mut prefix = vec![0.0];
         let mut total = 0.0;
@@ -77,6 +107,7 @@ impl ListLayout {
         })
     }
 
+    /// Include this many rows above and below the viewport. Defaults to two.
     #[must_use]
     pub fn overscan(mut self, rows: usize) -> Self {
         self.overscan = rows;
@@ -162,12 +193,14 @@ impl ListLayout {
             }
         }
     }
+    /// Number of rows, including those outside the viewport.
     pub fn len(&self) -> usize {
         match &self.heights {
             Heights::Fixed { count, .. } => *count,
             Heights::Variable(prefix) => prefix.len() - 1,
         }
     }
+    /// Whether the list contains no rows.
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
@@ -180,6 +213,8 @@ impl ListLayout {
             Heights::Variable(prefix) => prefix[row],
         }
     }
+    /// Compute the visible rows plus overscan without consuming a scroll request.
+    /// A nonpositive or non-finite viewport height gives an empty range.
     pub fn range(&self, offset: f64, height: f64) -> ListRange {
         let total = self.position(self.len());
         if height <= 0.0 || !height.is_finite() {
@@ -192,7 +227,7 @@ impl ListLayout {
         }
         let offset = offset.max(0.0).min((total - height).max(0.0));
         let end = (offset + height).min(total);
-        let first = self.row_at(offset);
+        let first = self.row_at(offset).min(self.len());
         let last = match &self.heights {
             Heights::Fixed { height, .. } => (end / height).ceil() as usize,
             Heights::Variable(prefix) => prefix.partition_point(|y| *y < end),
@@ -207,30 +242,52 @@ impl ListLayout {
         }
     }
 
-    /// Only the visible rows and overscan call `build`. Supply stable item keys
-    /// to preserve retained state when rows are filtered or reordered.
+    /// Only visible, overscanned and explicitly pinned rows call `build`.
+    /// Supply stable item keys to preserve state when rows are reordered.
     pub fn show<K: ToString>(
         &mut self,
         ui: &mut Ui<'_>,
         key: impl ToString,
         height: f32,
-        mut row_key: impl FnMut(usize) -> K,
+        row_key: impl FnMut(usize) -> K,
         mut build: impl FnMut(&mut Ui<'_>, usize),
     ) -> ListRange {
+        self.show_keyed(ui, key, height, row_key, |ui, index, _| build(ui, index))
+    }
+
+    /// Like [Self::show], passing each row's original key into its builder.
+    /// Both callbacks run once per mounted row in increasing index order,
+    /// even for duplicate pins or pins inside the visible range. Keys must
+    /// be unique when converted to text. They do not have to be cloneable.
+    pub fn show_keyed<K: ToString>(
+        &mut self,
+        ui: &mut Ui<'_>,
+        key: impl ToString,
+        height: f32,
+        mut row_key: impl FnMut(usize) -> K,
+        mut build: impl FnMut(&mut Ui<'_>, usize, K),
+    ) -> ListRange {
         ui.panel_with(key, Panel::column().height(height).scroll(), |ui, id| {
-            let style = &mut ui.build.nodes.get_mut(id).unwrap().style;
+            let Some(node) = ui.build.nodes.get_mut(id) else {
+                return self.range(0., 0.);
+            };
+            let style = &mut node.style;
             let offset = self.requested_offset(style.scroll_offset.y, f64::from(height));
             let range = self.range(offset, f64::from(height));
             style.scroll_offset.y = range.offset;
-            let mut indices = std::mem::take(&mut self.pins);
-            if indices.is_empty() {
-                self.show_rows(ui, range.rows.clone(), &mut row_key, &mut build);
-            } else {
-                indices.extend(range.rows.clone());
-                indices.sort_unstable();
-                indices.dedup();
-                self.show_rows(ui, indices, &mut row_key, &mut build);
-            }
+            // The viewport is already sorted. Only sort the usually tiny pin
+            // set and splice its two disjoint ends around that interval.
+            self.pins.sort_unstable();
+            self.pins.dedup();
+            let before = self.pins.partition_point(|&i| i < range.rows.start);
+            let after = self.pins.partition_point(|&i| i < range.rows.end);
+            let indices = self.pins[..before]
+                .iter()
+                .copied()
+                .chain(range.rows.clone())
+                .chain(self.pins[after..].iter().copied());
+            self.show_rows(ui, indices, &mut row_key, &mut build);
+            self.pins.clear();
             range
         })
         .1
@@ -240,7 +297,7 @@ impl ListLayout {
         ui: &mut Ui<'_>,
         indices: impl IntoIterator<Item = usize>,
         row_key: &mut impl FnMut(usize) -> K,
-        build: &mut impl FnMut(&mut Ui<'_>, usize),
+        build: &mut impl FnMut(&mut Ui<'_>, usize, K),
     ) {
         let mut indices = indices.into_iter().peekable();
         let first = indices.peek().copied().unwrap_or(0);
@@ -262,17 +319,24 @@ impl ListLayout {
                     right: 14.0,
                     ..Default::default()
                 });
-            ui.panel_with(
-                format!("row:{}", row_key(index).to_string()),
-                row,
-                |ui, _| build(ui, index),
-            );
+            let key = row_key(index);
+            let mut name = key.to_string();
+            name.insert_str(0, "row:");
+            ui.panel_node(name, row, None, SemanticRole::Group, |ui, _| {
+                build(ui, index, key)
+            });
             next = index + 1;
         }
         spacer(ui, "after", self.position(self.len()) - self.position(next));
     }
 }
 
-fn spacer(ui: &mut Ui<'_>, name: impl ToString, height: f64) {
-    ui.panel_with(name, Panel::column().height(height as f32), |_, _| {});
+fn spacer(ui: &mut Ui<'_>, name: impl Into<String>, height: f64) {
+    ui.panel_node(
+        name.into(),
+        Panel::column().height(height as f32),
+        None,
+        SemanticRole::Group,
+        |_, _| {},
+    );
 }

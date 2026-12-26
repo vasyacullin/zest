@@ -96,6 +96,38 @@ impl Model {
 }
 
 #[test]
+fn building_the_table_looks_up_each_mounted_source_key_once() {
+    let mut app = Model::new();
+    let lookups = std::cell::RefCell::new(Vec::new());
+    let mut cells = Vec::new();
+    app.layout.scroll_to(80_000);
+    app.layout.pin(1);
+    app.layout.pin(1);
+    app.ctx
+        .frame(FrameInput::new(600., 400.), |ui| {
+            let response = app.table.show(
+                ui,
+                "table",
+                260.,
+                &mut app.layout,
+                |i| {
+                    lookups.borrow_mut().push(i);
+                    i + 5
+                },
+                |_, &key, column| {
+                    if column == 0 {
+                        cells.push(key - 5);
+                    }
+                },
+            );
+            assert_eq!(cells.len(), response.range.rows.len() + 1);
+        })
+        .unwrap();
+    assert_eq!(cells.first(), Some(&1));
+    assert_eq!(cells, lookups.into_inner());
+}
+
+#[test]
 fn only_mounted_cells_are_built_and_nested_controls_do_not_select_the_row() {
     let mut app = Model::new();
     app.frame();

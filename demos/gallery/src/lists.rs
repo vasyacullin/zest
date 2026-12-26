@@ -48,32 +48,35 @@ impl Records {
                 .floor()
                 .clamp(4.0, 17.0) as f32
                 * 42.0;
-            let visible = self.list.show(ui, "samples", tall, key, |ui, i| {
-                let sample = key(i);
-                let fraction = ((sample * 73 + 31) % 101) as f32 / 100.0;
-                ui.row(|ui| {
-                    if ui
-                        .add(
-                            Button::new(format!("Sample {:06}", sample + 1))
-                                .selected(self.selected == sample)
-                                .width(160.0),
-                        )
-                        .clicked()
-                    {
-                        self.selected = sample;
-                    }
-                    ui.panel(Panel::column().width(0.0).grow(), |ui| {
-                        ui.add(ProgressBar::new(fraction).named(format!("Level {}", sample + 1)));
-                    });
-                    ui.panel(Panel::column().width(40.0), |ui| {
-                        ui.add(
-                            Label::new(format!("{:.0}%", fraction * 100.0))
-                                .align(Align::End)
-                                .font(ui.theme().caption),
-                        );
+            let visible = self
+                .list
+                .show_keyed(ui, "samples", tall, key, |ui, _, sample| {
+                    let fraction = ((sample * 73 + 31) % 101) as f32 / 100.0;
+                    ui.row(|ui| {
+                        if ui
+                            .add(
+                                Button::new(format!("Sample {:06}", sample + 1))
+                                    .selected(self.selected == sample)
+                                    .width(160.0),
+                            )
+                            .clicked()
+                        {
+                            self.selected = sample;
+                        }
+                        ui.panel(Panel::column().width(0.0).grow(), |ui| {
+                            ui.add(
+                                ProgressBar::new(fraction).named(format!("Level {}", sample + 1)),
+                            );
+                        });
+                        ui.panel(Panel::column().width(40.0), |ui| {
+                            ui.add(
+                                Label::new(format!("{:.0}%", fraction * 100.0))
+                                    .align(Align::End)
+                                    .font(ui.theme().caption),
+                            );
+                        });
                     });
                 });
-            });
             ui.separator();
             ui.caption(format!(
                 "{} rows built this frame    /    {} to {} including overscan",

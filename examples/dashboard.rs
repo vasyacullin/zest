@@ -1,19 +1,25 @@
 //! Run with `cargo run --example dashboard --features desktop,extras`.
-//! Resize the window or change the time range to explore the simulated data.
-use zest::{desktop::Result, extras::Plot, prelude::*};
+//! Resize, change the time range or switch between the chart and raw samples.
+use zest::{
+    desktop::Result,
+    extras::{Column, Plot, Table},
+    prelude::*,
+};
 
-struct Dashboard {
+const RATE: usize = 120;
+const ROW_HEIGHT: f32 = 32.;
+
+struct Readings {
     minutes: usize,
     chart: Plot,
     peak_index: usize,
     readings: [String; 3],
 }
 
-impl Dashboard {
+impl Readings {
     fn new(minutes: usize) -> Self {
         // At 120 readings per second the long view contains 108,000 samples.
         // Generate and index them once per range change.
-        const RATE: usize = 120;
         let count = minutes * 60 * RATE;
         let samples: Vec<_> = (0..count)
             .map(|i| {
@@ -47,6 +53,95 @@ impl Dashboard {
             ],
         }
     }
+}
+
+struct Dashboard {
+    data: Readings,
+    rows: ListLayout,
+    table: Table<usize>,
+    show_rows: bool,
+    visible_selection_height: Option<f32>,
+}
+
+impl Dashboard {
+    fn new(minutes: usize) -> Result<Self> {
+        let data = Readings::new(minutes);
+        let rows = ListLayout::fixed(data.chart.values().len(), ROW_HEIGHT)
+            .ok_or("invalid sample list size")?;
+        Ok(Self {
+            data,
+            rows,
+            table: Table::new(
+                "Reading",
+                [
+                    Column::new("Sample"),
+                    Column::new("Age (s)").weight(1.1),
+                    Column::new("Time (ms)"),
+                ],
+            ),
+            show_rows: false,
+            visible_selection_height: None,
+        })
+    }
+
+    fn change_range(&mut self, minutes: usize) {
+        let next = Readings::new(minutes);
+        if self.rows.resize_fixed(next.chart.values().len()) {
+            self.data = next;
+            self.table.select(None);
+            self.visible_selection_height = None;
+            self.rows.scroll_to(0);
+        }
+    }
+
+    fn reveal_selection(&mut self) {
+        let selected = self.data.chart.selection().map(|(i, _)| i);
+        self.table.select(selected.map(|i| i + 1));
+        if let Some(i) = selected {
+            self.rows.reveal(i);
+        }
+    }
+
+    fn samples(&mut self, ui: &mut Ui<'_>, height: f32) {
+        let values = self.data.chart.values();
+        let header = ui.theme().control_height;
+        let visible = ((height - header) / ROW_HEIGHT).floor().max(1.);
+        let body = visible * ROW_HEIGHT;
+        // Keep a visible selection in view on resize. A user who has scrolled
+        // away from it should stay at their current position.
+        if self.visible_selection_height.is_some_and(|old| body < old)
+            && let Some(&number) = self.table.selected()
+        {
+            self.rows.reveal(number - 1);
+        }
+        let response = self.table.show(
+            ui,
+            "samples",
+            header + body,
+            &mut self.rows,
+            |i| i + 1,
+            |ui, &number, column| {
+                let i = number - 1;
+                let cell = match column {
+                    0 => number.to_string(),
+                    1 => format!("{:.3}", (values.len() - i) as f64 / RATE as f64),
+                    _ => format!("{:.2}", values[i]),
+                };
+                ui.add(Label::new(cell).font(ui.theme().caption).ellipsize().grow());
+            },
+        );
+        let top = response.range.offset;
+        self.visible_selection_height = self.table.selected().and_then(|&number| {
+            (self.rows.position(number - 1) >= top
+                && self.rows.position(number) <= top + f64::from(body))
+            .then_some(body)
+        });
+        if response.selection_changed {
+            self.data
+                .chart
+                .set_selection(self.table.selected().map(|&number| number - 1));
+        }
+    }
 
     fn ui(&mut self, ui: &mut Ui<'_>) {
         let colors = ui.theme().colors;
@@ -70,9 +165,10 @@ impl Dashboard {
                 });
                 ui.panel(Panel::row().wrap().gap(6.), |ui| {
                     for (minutes, label) in [(1, "1 min"), (5, "5 min"), (15, "15 min")] {
-                        let select = Button::new(label).selected(self.minutes == minutes);
-                        if ui.add_keyed(minutes, select).clicked() && self.minutes != minutes {
-                            *self = Self::new(minutes);
+                        let select = Button::new(label).selected(self.data.minutes == minutes);
+                        if ui.add_keyed(minutes, select).clicked() && self.data.minutes != minutes {
+                            self.change_range(minutes);
+                            ui.request_repaint();
                         }
                     }
                 });
@@ -96,7 +192,7 @@ impl Dashboard {
             };
             ui.panel(Panel::grid(columns, &[]).gap(12.), |ui| {
                 let labels = ["Average", "Peak", "Over 90 ms"];
-                for (label, value) in labels.into_iter().zip(&self.readings) {
+                for (label, value) in labels.into_iter().zip(&self.data.readings) {
                     ui.panel_with(label, surface(tile), |ui, _| {
                         ui.caption(label);
                         ui.add(Label::new(value).heading().ellipsize());
@@ -105,28 +201,49 @@ impl Dashboard {
             });
 
             ui.panel(surface(Panel::column().padding(18.).gap(12.)), |ui| {
-                ui.panel(
+                let toolbar = if compact {
+                    Panel::column()
+                } else {
                     Panel::row()
                         .align(Align::Center)
                         .justify(Justify::SpaceBetween)
-                        .wrap()
-                        .gap(6.),
-                    |ui| {
-                        ui.label("Response time (ms)");
+                };
+                ui.panel(toolbar.gap(6.), |ui| {
+                    ui.label("Response time (ms)");
+                    ui.panel(Panel::row().wrap().gap(6.), |ui| {
                         if ui.add(Button::new("Show peak")).clicked() {
-                            self.chart.set_selection(Some(self.peak_index));
+                            self.data.chart.set_selection(Some(self.data.peak_index));
+                            if self.show_rows {
+                                self.reveal_selection();
+                            }
                         }
-                    },
-                );
-                let fraction = if compact { 0.30 } else { 0.34 };
-                let height = (ui.viewport().height as f32 * fraction).clamp(136., 320.);
-                self.chart.show(ui, "Latency samples", height);
-                ui.panel(Panel::row().justify(Justify::SpaceBetween), |ui| {
-                    ui.caption(format!("{} min ago", self.minutes));
-                    ui.caption("Now");
+                        let switch = if self.show_rows { "Chart" } else { "Samples" };
+                        if ui.add_keyed("view", Button::new(switch)).clicked() {
+                            self.show_rows = !self.show_rows;
+                            ui.request_repaint();
+                            if self.show_rows {
+                                self.reveal_selection();
+                            }
+                        }
+                    });
                 });
+                let fraction = if compact { 0.27 } else { 0.33 };
+                let height = (ui.viewport().height as f32 * fraction).clamp(136., 320.);
+                if self.show_rows {
+                    self.samples(ui, height + 30.);
+                } else {
+                    self.data.chart.show(ui, "Latency samples", height);
+                    ui.panel(Panel::row().justify(Justify::SpaceBetween), |ui| {
+                        ui.caption(format!("{} min ago", self.data.minutes));
+                        ui.caption("Now");
+                    });
+                }
             });
-            ui.caption("Click the chart, then use the arrow keys, Home or End.");
+            ui.caption(if self.show_rows {
+                "Select a row to highlight it on the chart. Use Home or End to jump."
+            } else {
+                "Click the chart, then use the arrow keys, Home or End."
+            });
         });
     }
 }
@@ -142,7 +259,7 @@ fn context() -> Context {
 }
 
 fn main() -> Result {
-    let mut dashboard = Dashboard::new(5);
+    let mut dashboard = Dashboard::new(5)?;
     run_with(
         WindowOptions::new("Latency monitor"),
         context(),
@@ -156,11 +273,61 @@ mod tests {
     use zest::widgets::testing::{Harness, Query};
 
     #[test]
+    fn table_and_chart_share_source_indices_without_mounting_all_readings() -> Result {
+        let mut app = Harness::new(
+            context(),
+            FrameInput::new(960., 720.),
+            Dashboard::new(15)?,
+            Dashboard::ui,
+        )?;
+        app.find_visible(Query::new().named("Show peak"))?.click()?;
+        let peak = app.state.data.peak_index + 1;
+        app.find_visible(Query::new().named("Samples"))?.click()?;
+        assert_eq!(app.state.table.selected(), Some(&peak));
+        assert_eq!(app.state.rows.len(), 108_000);
+        assert!(app.frame().layout.boxes().len() < 220);
+        app.find_visible(Query::new().named(&format!("Reading {peak}")))?
+            .click()?;
+        app.key(Key::End)?;
+        app.find_visible(Query::new().named("Reading 108000"))?;
+        assert_eq!(app.state.table.selected(), Some(&108_000));
+        app.resize(Size::new(1400., 760.), ScaleFactor::default())?;
+        app.resize(Size::new(620., 580.), ScaleFactor::default())?;
+        app.find_visible(Query::new().named("Reading 108000"))?;
+        assert_eq!(
+            app.frame().layout.boxes()[0].scroll.max_offset,
+            Point::new(0., 0.)
+        );
+        app.state.rows.scroll_to(0);
+        app.advance(std::time::Duration::from_millis(20))?;
+        app.resize(Size::new(620., 440.), ScaleFactor::default())?;
+        app.find_visible(Query::new().named("Reading 1"))?;
+        assert_eq!(app.state.data.chart.selection().map(|s| s.0), Some(107_999));
+        app.find_visible(Query::new().named("Chart"))?.click()?;
+        app.find_visible(Query::new().named("Latency samples"))?;
+        assert_eq!(app.state.data.chart.selection().map(|s| s.0), Some(107_999));
+        app.resize(Size::new(360., 820.), ScaleFactor::new(1.25)?)?;
+        app.find_visible(Query::new().named("Samples"))?.click()?;
+        app.find_visible(Query::new().named("Reading 108000"))?;
+        app.find_visible(Query::new().named("1 min"))?.click()?;
+        assert_eq!(app.state.rows.len(), 7_200);
+        assert_eq!(app.state.table.selected(), None);
+        app.find_visible(Query::new().named("Reading 1"))?;
+        app.find_visible(Query::new().named("Reading 2"))?.click()?;
+        assert_eq!(app.state.data.chart.selection().map(|s| s.0), Some(1));
+        assert_eq!(
+            app.frame().layout.boxes()[0].scroll.max_offset,
+            Point::new(0., 0.)
+        );
+        Ok(())
+    }
+
+    #[test]
     fn dashboard_reflows_and_preserves_range_across_resize() -> Result {
         let mut app = Harness::new(
             context(),
             FrameInput::new(1400., 760.),
-            Dashboard::new(5),
+            Dashboard::new(5)?,
             Dashboard::ui,
         )?;
         let wide = app
@@ -178,8 +345,8 @@ mod tests {
             .ok_or("missing peak")?;
         assert_eq!(average.origin.y, peak.origin.y);
         app.find_visible(Query::new().named("15 min"))?.click()?;
-        assert_eq!(app.state.minutes, 15);
-        assert_eq!(app.state.chart.values().len(), 108_000);
+        assert_eq!(app.state.data.minutes, 15);
+        assert_eq!(app.state.data.chart.values().len(), 108_000);
         assert!(app.frame().stats.primitives < 5_000);
         app.resize(Size::new(0., 0.), ScaleFactor::default())?;
         app.resize(Size::new(360., 820.), ScaleFactor::new(1.25)?)?;
@@ -202,14 +369,19 @@ mod tests {
             .bounds()
             .ok_or("missing peak")?;
         assert!(peak.origin.y > average.origin.y);
-        assert_eq!(app.state.minutes, 15);
+        assert_eq!(app.state.data.minutes, 15);
         app.find_visible(Query::new().named("Show peak"))?.click()?;
-        let (index, value) = app.state.chart.selection().ok_or("peak not selected")?;
-        assert_eq!(index, app.state.peak_index);
-        assert!(app.state.chart.values().iter().all(|&v| v <= value));
+        let (index, value) = app
+            .state
+            .data
+            .chart
+            .selection()
+            .ok_or("peak not selected")?;
+        assert_eq!(index, app.state.data.peak_index);
+        assert!(app.state.data.chart.values().iter().all(|&v| v <= value));
         app.find_visible(Query::new().named("1 min"))?.click()?;
-        assert_eq!(app.state.minutes, 1);
-        assert!(app.state.chart.selection().is_none());
+        assert_eq!(app.state.data.minutes, 1);
+        assert!(app.state.data.chart.selection().is_none());
         Ok(())
     }
 }

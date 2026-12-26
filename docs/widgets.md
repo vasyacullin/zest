@@ -702,9 +702,13 @@ the consumer with `LoadState::Cancelled`.
 
 ## Lists and headless testing
 
-`ListLayout::fixed` uses constant storage. `ListLayout::variable` takes row
-heights and uses a prefix sum with binary search. Only the visible range and
-overscan invoke the row builder. Keep data and selections outside the rows.
+`ListLayout::fixed` uses constant storage for row geometry. Change its count
+with `resize_fixed`. It retains overscan and removes pins for deleted rows.
+An invalid total height or a variable layout returns `false` without changes.
+`ListLayout::variable` takes row heights and uses a prefix sum with binary search.
+The visible range, overscan and explicit pins invoke the row builder. Keep
+data and selections outside the rows. Use `show_keyed` to receive the same
+key used to identify each row. A duplicate pin never causes a second lookup.
 Use `scroll_to` to mount an offscreen record before focusing or querying it.
 `reveal` moves only far enough to expose the row. `index_at` maps a content
 position to a row. To preserve the view across insertions or new heights,
@@ -723,8 +727,8 @@ let mut list = ListLayout::variable([28.0, 24.0, 40.0, 36.0]).unwrap();
 assert!(list.restore(&anchor, |key| updated.iter().position(|k| k == key)));
 let mut ctx = Context::new();
 ctx.frame(Size::new(300.0, 180.0), |ui| {
-    let range = list.show(ui, "list", 60.0, |i| updated[i], |ui, i| {
-        ui.label(updated[i].to_string());
+    let range = list.show_keyed(ui, "list", 60.0, |i| updated[i], |ui, _, key| {
+        ui.label(key.to_string());
     });
     assert_eq!(range.offset, 54.0);
 })?;
