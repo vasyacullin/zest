@@ -1,8 +1,10 @@
 use super::*;
 use bitflags::bitflags;
 bitflags! {
+    /// Выбор способа преобразования положения в значение ползунка.
     #[derive(Clone, Copy, Default)]
     pub struct SliderFlags: u8 {
+        /// Использует логарифмическую шкалу при положительном возрастающем диапазоне.
         const LOGARITHMIC = 1;
     }
 }
@@ -12,6 +14,7 @@ pub(crate) struct TabRow {
     bottom: f32,
     start: V,
 }
+/// Настройки строки выбора. Вызовите [Self::build], чтобы разместить её.
 pub struct Selectable<'a> {
     ui: &'a Ui,
     key: String,
@@ -19,14 +22,17 @@ pub struct Selectable<'a> {
     size: V,
 }
 impl Selectable<'_> {
+    /// Задаёт подсветку уже выбранной строки.
     pub fn selected(mut self, v: bool) -> Self {
         self.selected = v;
         self
     }
+    /// Задаёт ширину и высоту строки. Неположительные компоненты выбираются автоматически.
     pub fn size(mut self, v: V) -> Self {
         self.size = v;
         self
     }
+    /// Рисует строку и возвращает признак щелчка. Выбор в открытом всплывающем окне закрывает его.
     pub fn build(self) -> bool {
         let ui = self.ui;
         let mut size = self.size;
@@ -93,6 +99,8 @@ impl Ui {
             )
         });
     }
+    /// Размещает кнопку и сообщает о щелчке. Нулевой размер по оси подбирается по тексту,
+    /// отрицательный задаёт отступ от края свободной области.
     pub fn button_with_size(&self, key: impl AsRef<str>, mut size: V) -> bool {
         let key = key.as_ref();
         let text = label(key);
@@ -110,12 +118,15 @@ impl Ui {
         self.caption(it, text, true);
         it.clicked
     }
+    /// Рисует кнопку по размеру подписи с внутренними отступами и сообщает о щелчке.
     pub fn button(&self, key: impl AsRef<str>) -> bool {
         self.button_with_size(key, [0.; 2])
     }
+    /// Рисует кнопку высотой в строку текста и сообщает о щелчке.
     pub fn small_button(&self, key: impl AsRef<str>) -> bool {
         self.button_with_size(key, [0., self.text_line_height()])
     }
+    /// Меняет значение флажка при щелчке и сообщает, было ли оно изменено.
     pub fn checkbox(&self, key: impl AsRef<str>, checked: &mut bool) -> bool {
         let key = key.as_ref();
         let h = self.frame_height();
@@ -154,14 +165,18 @@ impl Ui {
         );
         it.clicked
     }
+    /// Рисует вариант с заданным признаком выбора и сообщает о щелчке.
+    /// Приложение хранит выбранный вариант и обновляет его по результату вызова.
     pub fn radio_button_bool(&self, k: impl AsRef<str>, mut selected: bool) -> bool {
         self.checkbox(k, &mut selected)
     }
+    /// Размещает всю текстуру в прямоугольнике указанного размера.
     pub fn image(&self, id: TextureId, size: V) {
         let it = self.item(None, size);
         self.get_window_draw_list()
             .add_image(id, it.a, it.b, [0.; 2], [1.; 2], [1.; 4]);
     }
+    /// Размещает кнопку с изображением на всю площадь и сообщает о щелчке.
     pub fn image_button(&self, k: impl AsRef<str>, id: TextureId, size: V) -> bool {
         let it = self.item(Some(k.as_ref()), size);
         self.frame_box(it, StyleColor::Button);
@@ -169,6 +184,7 @@ impl Ui {
             .add_image(id, it.a, it.b, [0.; 2], [1.; 2], [1.; 4]);
         it.clicked
     }
+    /// Начинает настройку строки с заданной подписью и ключом.
     pub fn selectable_config(&self, key: impl AsRef<str>) -> Selectable<'_> {
         Selectable {
             ui: self,
@@ -177,9 +193,12 @@ impl Ui {
             size: [0.; 2],
         }
     }
+    /// Рисует строку без постоянной подсветки и сообщает о щелчке.
     pub fn selectable(&self, key: impl AsRef<str>) -> bool {
         self.selectable_config(key).build()
     }
+    /// Показывает поле со значением `preview`. При раскрытии возвращает область для вариантов.
+    /// Удерживайте её до конца объявления содержимого списка.
     pub fn begin_combo(&self, key: impl AsRef<str>, preview: impl AsRef<str>) -> Option<Scope<'_>> {
         let key = key.as_ref();
         let k = format!("##combo{}", self.id(key));
@@ -206,6 +225,8 @@ impl Ui {
         self.follow_label(key);
         self.begin_popup(k)
     }
+    /// Выбирает индекс строки и сообщает об изменении. Для индекса за пределами
+    /// списка поле до выбора остаётся пустым.
     pub fn combo_simple_string<T: AsRef<str>>(
         &self,
         key: impl AsRef<str>,
@@ -224,6 +245,7 @@ impl Ui {
         }
         false
     }
+    /// Возвращает текущее состояние раскрытия секции. Начальное состояние читается один раз для ключа.
     pub fn collapsing_header(&self, key: impl AsRef<str>, initially_open: bool) -> bool {
         let key = key.as_ref();
         let id = self.id(key);
@@ -248,6 +270,7 @@ impl Ui {
         }
         open != it.clicked
     }
+    /// Открывает панель вкладок. Удерживайте область до последнего вызова [Self::tab_item].
     pub fn tab_bar(&self, key: impl AsRef<str>) -> Option<Scope<'_>> {
         let key = self.id(key.as_ref());
         let start = self.cursor_screen_pos();
@@ -259,6 +282,7 @@ impl Ui {
         });
         Some(self.scope(ScopeKind::TabRow))
     }
+    /// Рисует заголовок в текущей панели вкладок и возвращает область содержимого активной вкладки.
     pub fn tab_item(&self, name: impl AsRef<str>) -> Option<Scope<'_>> {
         let name = name.as_ref();
         let id = self.id(name);
@@ -315,6 +339,7 @@ impl Ui {
             self.state.borrow_mut().last = last;
         }
     }
+    /// Настраивает индикатор доли выполнения на всю доступную ширину.
     pub fn progress_bar(&self, v: f32) -> Progress<'_> {
         Progress {
             ui: self,
@@ -322,6 +347,7 @@ impl Ui {
             size: [self.content_region_avail()[0], self.frame_height()],
         }
     }
+    /// Настраивает ползунок в пределах от `min` до `max`.
     pub fn slider_config<T: Scalar>(&self, key: impl AsRef<str>, min: T, max: T) -> Slider<'_, T> {
         Slider {
             ui: self,
@@ -332,9 +358,11 @@ impl Ui {
             format: String::new(),
         }
     }
+    /// Рисует числовой ползунок и сообщает об изменении значения.
     pub fn slider<T: Scalar>(&self, key: impl AsRef<str>, min: T, max: T, value: &mut T) -> bool {
         self.slider_config(key, min, max).build(value)
     }
+    /// Изменяет целое число в заданном диапазоне и сообщает об изменении.
     pub fn slider_i32(&self, key: impl AsRef<str>, v: &mut i32, min: i32, max: i32) -> bool {
         self.slider(key, min, max, v)
     }
@@ -354,12 +382,15 @@ impl Ui {
         self.follow_label(key);
         changed
     }
+    /// Редактирует три компонента RGB от 0 до 1 и сообщает об изменении.
     pub fn color_edit3(&self, key: impl AsRef<str>, rgb: &mut [f32; 3]) -> bool {
         self.channels(key.as_ref(), rgb)
     }
+    /// Редактирует компоненты RGBA от 0 до 1 и сообщает об изменении.
     pub fn color_edit4(&self, key: impl AsRef<str>, rgb: &mut Color) -> bool {
         self.channels(key.as_ref(), rgb)
     }
+    /// Показывает три цветовые шкалы RGB и сообщает об изменении цвета.
     pub fn color_picker3(&self, key: impl AsRef<str>, rgb: &mut [f32; 3]) -> bool {
         let mut changed = false;
         for i in 0..3 {

@@ -8,101 +8,195 @@ use winit::{
     window::{CursorIcon, Window},
 };
 
+/// Форма системного указателя для текущего кадра.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum MouseCursor {
+    /// Указатель над ссылкой или кнопкой.
     Hand,
+    /// Перемещение во всех направлениях.
     ResizeAll,
+    /// Изменение ширины.
     ResizeEW,
+    /// Изменение высоты.
     ResizeNS,
+    /// Текстовый курсор для выбора позиции ввода.
     TextInput,
 }
+/// Физические клавиши для команд независимо от языка ввода.
+/// Символы текста читайте через [Io::input_chars].
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Key {
+    /// Буквенная клавиша A в раскладке QWERTY.
     A,
+    /// Буквенная клавиша B в раскладке QWERTY.
     B,
+    /// Удаление символа слева.
     Backspace,
+    /// Буквенная клавиша C в раскладке QWERTY.
     C,
+    /// Буквенная клавиша D в раскладке QWERTY.
     D,
+    /// Удаление символа справа.
     Delete,
+    /// Стрелка вниз.
     DownArrow,
+    /// Буквенная клавиша E в раскладке QWERTY.
     E,
+    /// Переход к концу строки.
     End,
+    /// Основная клавиша ввода.
     Enter,
+    /// Клавиша знака равенства.
     Equal,
+    /// Клавиша отмены.
     Escape,
+    /// Буквенная клавиша F в раскладке QWERTY.
     F,
+    /// Функциональная клавиша F1.
     F1,
+    /// Функциональная клавиша F10.
     F10,
+    /// Функциональная клавиша F11.
     F11,
+    /// Функциональная клавиша F12.
     F12,
+    /// Функциональная клавиша F2.
     F2,
+    /// Функциональная клавиша F3.
     F3,
+    /// Функциональная клавиша F4.
     F4,
+    /// Функциональная клавиша F5.
     F5,
+    /// Функциональная клавиша F6.
     F6,
+    /// Функциональная клавиша F7.
     F7,
+    /// Функциональная клавиша F8.
     F8,
+    /// Функциональная клавиша F9.
     F9,
+    /// Буквенная клавиша G в раскладке QWERTY.
     G,
+    /// Буквенная клавиша H в раскладке QWERTY.
     H,
+    /// Переход к началу строки.
     Home,
+    /// Буквенная клавиша I в раскладке QWERTY.
     I,
+    /// Клавиша вставки.
     Insert,
+    /// Буквенная клавиша J в раскладке QWERTY.
     J,
+    /// Буквенная клавиша K в раскладке QWERTY.
     K,
+    /// Цифра 0 в основном ряду клавиш.
     Key0,
+    /// Цифра 1 в основном ряду клавиш.
     Key1,
+    /// Цифра 2 в основном ряду клавиш.
     Key2,
+    /// Цифра 3 в основном ряду клавиш.
     Key3,
+    /// Цифра 4 в основном ряду клавиш.
     Key4,
+    /// Цифра 5 в основном ряду клавиш.
     Key5,
+    /// Цифра 6 в основном ряду клавиш.
     Key6,
+    /// Цифра 7 в основном ряду клавиш.
     Key7,
+    /// Цифра 8 в основном ряду клавиш.
     Key8,
+    /// Цифра 9 в основном ряду клавиш.
     Key9,
+    /// Цифра 0 на цифровой панели.
     Keypad0,
+    /// Цифра 1 на цифровой панели.
     Keypad1,
+    /// Цифра 2 на цифровой панели.
     Keypad2,
+    /// Цифра 3 на цифровой панели.
     Keypad3,
+    /// Цифра 4 на цифровой панели.
     Keypad4,
+    /// Цифра 5 на цифровой панели.
     Keypad5,
+    /// Цифра 6 на цифровой панели.
     Keypad6,
+    /// Цифра 7 на цифровой панели.
     Keypad7,
+    /// Цифра 8 на цифровой панели.
     Keypad8,
+    /// Цифра 9 на цифровой панели.
     Keypad9,
+    /// Плюс на цифровой панели.
     KeypadAdd,
+    /// Ввод на цифровой панели.
     KeypadEnter,
+    /// Минус на цифровой панели.
     KeypadSubtract,
+    /// Буквенная клавиша L в раскладке QWERTY.
     L,
+    /// Левая клавиша Alt.
     LeftAlt,
+    /// Стрелка влево.
     LeftArrow,
+    /// Левая клавиша Ctrl.
     LeftCtrl,
+    /// Левая клавиша Shift.
     LeftShift,
+    /// Буквенная клавиша M в раскладке QWERTY.
     M,
+    /// Минус в основном ряду цифр.
     Minus,
+    /// Буквенная клавиша N в раскладке QWERTY.
     N,
+    /// Буквенная клавиша O в раскладке QWERTY.
     O,
+    /// Буквенная клавиша P в раскладке QWERTY.
     P,
+    /// На страницу вниз.
     PageDown,
+    /// На страницу вверх.
     PageUp,
+    /// Клавиша точки.
     Period,
+    /// Буквенная клавиша Q в раскладке QWERTY.
     Q,
+    /// Буквенная клавиша R в раскладке QWERTY.
     R,
+    /// Правая клавиша Alt.
     RightAlt,
+    /// Стрелка вправо.
     RightArrow,
+    /// Правая клавиша Ctrl.
     RightCtrl,
+    /// Правая клавиша Shift.
     RightShift,
+    /// Буквенная клавиша S в раскладке QWERTY.
     S,
+    /// Клавиша косой черты.
     Slash,
+    /// Пробел.
     Space,
+    /// Буквенная клавиша T в раскладке QWERTY.
     T,
+    /// Табуляция и переход между полями.
     Tab,
+    /// Буквенная клавиша U в раскладке QWERTY.
     U,
+    /// Стрелка вверх.
     UpArrow,
+    /// Буквенная клавиша V в раскладке QWERTY.
     V,
+    /// Буквенная клавиша W в раскладке QWERTY.
     W,
+    /// Буквенная клавиша X в раскладке QWERTY.
     X,
+    /// Буквенная клавиша Y в раскладке QWERTY.
     Y,
+    /// Буквенная клавиша Z в раскладке QWERTY.
     Z,
 }
 impl Key {
@@ -198,6 +292,8 @@ impl Key {
     }
 }
 
+/// Ввод и параметры области рисования. Передайте события до вызова [Context::frame].
+/// После [Context::render] одноразовые события, повторы и введённый текст очищаются.
 #[derive(Default)]
 pub struct Io {
     pub(crate) display: V,
@@ -235,6 +331,7 @@ impl Io {
     pub fn set_display_size(&mut self, size: V) {
         self.display = size.map(|value| value.max(0.));
     }
+    /// Ширина и высота области интерфейса в логических пикселях.
     pub fn display_size(&self) -> V {
         self.display
     }
@@ -245,42 +342,54 @@ impl Io {
             self.scale = (width as f32 / w.max(1.)).min(height as f32 / h.max(1.));
         }
     }
+    /// Коэффициенты перевода логических координат в пиксели поверхности по обеим осям.
     pub fn display_framebuffer_scale(&self) -> V {
         [self.scale; 2]
     }
     pub(crate) fn tab_pressed(&self) -> bool {
         !self.key_ctrl() && !self.key_super() && self.typed.contains(&KeyCode::Tab)
     }
+    /// Время между началами двух кадров в секундах.
     pub fn delta_time(&self) -> f32 {
         self.dt
     }
+    /// Мгновенная частота кадров, обратная [Self::delta_time].
     pub fn framerate(&self) -> f32 {
         self.dt.recip()
     }
+    /// Смещение указателя с начала предыдущего кадра в логических пикселях.
     pub fn mouse_delta(&self) -> V {
         self.delta
     }
+    /// Последнее положение указателя относительно окна в логических пикселях.
     pub fn mouse_pos(&self) -> V {
         self.mouse
     }
+    /// Накопленная вертикальная прокрутка в строках.
     pub fn mouse_wheel(&self) -> f32 {
         self.wheel[1]
     }
+    /// Накопленная горизонтальная прокрутка в строках.
     pub fn mouse_wheel_h(&self) -> f32 {
         self.wheel[0]
     }
+    /// Получил ли контекст признак удержания Ctrl.
     pub fn key_ctrl(&self) -> bool {
         self.mods.control_key()
     }
+    /// Получил ли контекст признак удержания Shift.
     pub fn key_shift(&self) -> bool {
         self.mods.shift_key()
     }
+    /// Получил ли контекст признак удержания Alt.
     pub fn key_alt(&self) -> bool {
         self.mods.alt_key()
     }
+    /// Получил ли контекст признак удержания Super или Command.
     pub fn key_super(&self) -> bool {
         self.mods.super_key()
     }
+    /// Запрошен ли текстовый ввод для активного редактора, включая ввод через IME.
     pub fn want_text_input(&self) -> bool {
         self.editing || self.text.get()
     }
@@ -293,12 +402,15 @@ impl Io {
     pub fn has_keyboard_input(&self) -> bool {
         !self.repeated.is_empty() || !self.chars.is_empty()
     }
+    /// Просит ли интерфейс направлять ему события мыши в текущем кадре.
     pub fn want_capture_mouse(&self) -> bool {
         self.capture.get()
     }
+    /// Передаёт положение указателя в логических пикселях относительно окна.
     pub fn add_mouse_pos_event(&mut self, p: V) {
         self.mouse = p;
     }
+    /// Перебирает введённые символы текущего кадра, сохраняя порядок событий.
     pub fn input_chars(&self) -> impl Iterator<Item = char> + '_ {
         self.chars.chars()
     }
@@ -389,17 +501,20 @@ fn distance(a: V, b: V) -> f32 {
     x.hypot(y)
 }
 
+/// Адаптер событий окна winit, системного указателя и метода ввода.
 #[derive(Default)]
 pub struct WinitPlatform {
     cursor: Option<MouseCursor>,
 }
 impl WinitPlatform {
+    /// Обновляет масштаб и логический размер интерфейса по текущему окну.
     pub fn attach_window(&mut self, window: &Window, ctx: &mut Context) {
         let io = ctx.io_mut();
         io.scale = window.scale_factor() as f32;
         let size = window.inner_size().to_logical::<f32>(window.scale_factor());
         io.set_display_size([size.width, size.height]);
     }
+    /// Синхронизирует размеры окна, указатель и разрешение на ввод через IME.
     pub fn prepare_render(&mut self, ctx: &mut Context, window: &Window) {
         self.attach_window(window, ctx);
         let next = ctx.ui.cursor.take();
@@ -416,6 +531,7 @@ impl WinitPlatform {
         }
         window.set_ime_allowed(ctx.ui.io.want_text_input());
     }
+    /// Передаёт событие текущего окна, преобразуя физические координаты в логические.
     pub fn handle_window_event(&mut self, ctx: &mut Context, window: &Window, event: &WindowEvent) {
         let io = ctx.io_mut();
         let scale = window.scale_factor();
@@ -456,15 +572,19 @@ impl WinitPlatform {
     }
 }
 impl Ui {
+    /// Ввод и параметры отображения текущего кадра.
     pub fn io(&self) -> &Io {
         &self.io
     }
+    /// Удерживается ли физическая клавиша.
     pub fn is_key_down(&self, k: Key) -> bool {
         self.io.keys.contains(&k.code())
     }
+    /// Было ли в этом кадре нажатие или автоповтор клавиши.
     pub fn is_key_pressed(&self, k: Key) -> bool {
         self.is_key_pressed_with_repeat(k, true)
     }
+    /// Проверяет нажатие клавиши. При `repeat = false` учитывает только первое нажатие.
     pub fn is_key_pressed_with_repeat(&self, k: Key, repeat: bool) -> bool {
         let set = if repeat {
             &self.io.repeated
@@ -473,21 +593,28 @@ impl Ui {
         };
         set.contains(&k.code())
     }
+    /// Запрашивает форму указателя на этот кадр. `None` восстанавливает обычную стрелку.
     pub fn set_mouse_cursor(&self, c: Option<MouseCursor>) {
         self.cursor.set(c);
     }
+    /// Нажали ли кнопку мыши в текущем кадре.
     pub fn is_mouse_clicked(&self, b: MouseButton) -> bool {
         self.io.pressed.contains(&b)
     }
+    /// Распознано ли двойное нажатие этой кнопки.
     pub fn is_mouse_double_clicked(&self, b: MouseButton) -> bool {
         self.io.double == Some(b)
     }
+    /// Удерживается ли кнопка мыши.
     pub fn is_mouse_down(&self, b: MouseButton) -> bool {
         self.io.buttons.contains(&b)
     }
+    /// Удерживается ли кнопка после перемещения как минимум на четыре логических пикселя.
     pub fn is_mouse_dragging(&self, b: MouseButton) -> bool {
         self.is_mouse_down(b) && distance(self.io.mouse, self.io.drag.get()) >= 4.
     }
+    /// Смещение от начала перетаскивания при удержании и в кадре отпускания.
+    /// В остальное время возвращает нулевой вектор.
     pub fn mouse_drag_delta(&self, b: MouseButton) -> V {
         if self.is_mouse_down(b) || self.io.released.contains(&b) {
             sub(self.io.mouse, self.io.drag.get())
@@ -495,11 +622,14 @@ impl Ui {
             [0.; 2]
         }
     }
+    /// При удержании кнопки переносит начало отсчёта смещения в текущую позицию указателя.
     pub fn reset_mouse_drag_delta(&self, b: MouseButton) {
         if self.is_mouse_down(b) {
             self.io.drag.set(self.io.mouse);
         }
     }
+    /// Проверяет положение указателя в экранном прямоугольнике от `a` до `b`.
+    /// Правая и нижняя границы исключены. Проверка не учитывает перекрытие окон.
     pub fn is_mouse_hovering_rect(&self, a: V, b: V) -> bool {
         rect(a, b).contains(point(self.io.mouse))
     }

@@ -8,14 +8,36 @@ use std::{
 use web_time::Instant;
 use zest_text::TextBuffer;
 
+/// Обмен обычным текстом с системным буфером приложения.
 pub trait ClipboardBackend {
+    /// Возвращает копию текста или `None`, если прочитать его не удалось.
     fn get(&mut self) -> Option<String>;
+    /// Передаёт текст в буфер обмена.
     fn set(&mut self, value: &str);
 }
+/// Состояние встраиваемого интерфейса между кадрами.
+/// Передайте события в [Self::io_mut], постройте интерфейс через [Self::frame]
+/// и завершите кадр вызовом [Self::render].
+///
+/// ```
+/// use zest_immediate::{Context, Key};
+///
+/// let mut context = Context::create();
+/// context.io_mut().set_display_size([640., 480.]);
+/// context.io_mut().add_key_event(Key::F1, true);
+/// let ui = context.frame();
+/// assert_eq!(ui.frame_count(), 1);
+/// assert!(ui.is_key_pressed(Key::F1));
+/// ui.button("Help##toolbar");
+/// let _commands = context.render();
+/// ```
 pub struct Context {
     pub(crate) ui: Ui,
     last: Instant,
 }
+/// Интерфейс для объявления виджетов и команд рисования текущего кадра.
+/// Сохраняйте значения виджетов в приложении. Часть ключа после `##` скрыта
+/// от пользователя. Суффикс после `###` задаёт стабильный ключ для меняющейся подписи.
 pub struct Ui {
     pub(crate) io: Io,
     pub(crate) state: RefCell<State>,
@@ -29,6 +51,7 @@ pub struct Ui {
     start: Instant,
 }
 impl Context {
+    /// Создаёт независимый контекст со встроенным шрифтом и исходной темой.
     pub fn create() -> Self {
         Self {
             last: Instant::now(),
@@ -46,15 +69,20 @@ impl Context {
             },
         }
     }
+    /// Открывает доступ к событиям, размерам области отображения и масштабу.
     pub fn io_mut(&mut self) -> &mut Io {
         &mut self.ui.io
     }
+    /// Возвращает изменяемую тему для следующих кадров.
     pub fn style_mut(&mut self) -> &mut Style {
         self.ui.style.get_mut()
     }
+    /// Устанавливает обработчик буфера обмена, заменяя предыдущий.
     pub fn set_clipboard_backend(&mut self, b: impl ClipboardBackend + 'static) {
         self.ui.clipboard.replace(Some(Box::new(b)));
     }
+    /// Добавляет гарнитуру из файла. Загрузите её до первого кадра.
+    /// Возвращает `false`, если шрифт недоступен, повреждён или уже используется.
     pub fn load_font(&mut self, path: &str) -> bool {
         Rc::get_mut(&mut self.ui.font).is_some_and(|f| f.load(path))
     }
@@ -62,6 +90,8 @@ impl Context {
     pub fn load_font_bytes(&mut self, bytes: &'static [u8]) -> bool {
         Rc::get_mut(&mut self.ui.font).is_some_and(|font| font.load_bytes(bytes))
     }
+    /// Строит отдельный атлас для символов U+0020…U+00FF и U+0400…U+052F.
+    /// Размер округляется до целого числа пикселей в пределах от 1 до 256.
     pub fn font_atlas(&self, size: f32) -> Atlas {
         let mut atlas = Atlas::default();
         for c in (32..=255).chain(0x400..=0x52f).filter_map(char::from_u32) {
@@ -69,6 +99,8 @@ impl Context {
         }
         atlas
     }
+    /// Начинает кадр, обрабатывает накопленный ввод и очищает команды рисования.
+    /// Завершите все открытые области виджетов до вызова [Self::render].
     pub fn frame(&mut self) -> &Ui {
         let now = Instant::now();
         let ui = &mut self.ui;
@@ -89,6 +121,8 @@ impl Context {
         ui.begin_menus();
         ui
     }
+    /// Завершает обработку ввода и возвращает команды кадра для рендерера.
+    /// Следующий вызов [Self::frame] переиспользует хранилище команд.
     pub fn render(&mut self) -> &mut DrawData {
         let state = self.ui.state.get_mut();
         state.menus.finish(&mut state.popups);
@@ -215,9 +249,11 @@ impl State {
     }
 }
 impl Ui {
+    /// Время в секундах с момента создания контекста.
     pub fn time(&self) -> f64 {
         self.start.elapsed().as_secs_f64()
     }
+    /// Номер текущего кадра. Первый вызов [Context::frame] начинает кадр 1.
     pub fn frame_count(&self) -> usize {
         self.state.borrow().frame
     }
