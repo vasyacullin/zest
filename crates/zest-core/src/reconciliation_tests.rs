@@ -96,6 +96,55 @@ fn overlay_order_survives_inline_and_detailed_values() -> Result<(), ReconcileEr
 }
 
 #[test]
+fn scrolling_reuses_shifted_scopes_and_preserves_focus() -> Result<(), ReconcileError> {
+    fn window(ui: &mut Ui, keys: &[&str]) -> Vec<WidgetId> {
+        let mut rows = Vec::new();
+        ui.container_ref("list", |ui| {
+            ui.button_ref("pinned", "Pinned");
+            // The spacer between pinned and visible rows changes too.
+            ui.container_ref(&format!("gap:{}", keys[0]), |_| {});
+            for &key in keys {
+                ui.push_id_ref(key, |ui| rows.push(ui.button_ref("select", key)));
+            }
+        });
+        rows
+    }
+
+    let mut scene = Scene::default();
+    let mut ui = scene.begin_update();
+    let first = window(&mut ui, &["a", "b", "c", "d"]);
+    scene.commit(ui)?;
+    assert!(scene.focus(&first[2]));
+
+    let mut ui = scene.begin_update();
+    let second = window(&mut ui, &["b", "c", "d", "e"]);
+    for (a, b) in first[1..].iter().zip(&second) {
+        assert!(Arc::ptr_eq(&a.0, &b.0));
+    }
+    let stats = scene.commit(ui)?;
+    assert_eq!((stats.created, stats.removed, stats.updated), (2, 2, 3));
+    assert_eq!(scene.focused(), Some(&second[1]));
+
+    let mut ui = scene.begin_update();
+    let back = window(&mut ui, &["a", "b", "c", "d"]);
+    for (a, b) in second[..3].iter().zip(&back[1..]) {
+        assert!(Arc::ptr_eq(&a.0, &b.0));
+    }
+    assert_eq!(scene.commit(ui)?, stats);
+    let revision = scene.structure_revision();
+    let mut ui = scene.begin_update();
+    window(&mut ui, &["b", "c", "d", "c"]);
+    assert_eq!(
+        scene.commit(ui),
+        Err(ReconcileError::DuplicateId(first[2].clone()))
+    );
+    assert_eq!(scene.structure_revision(), revision);
+    assert_eq!(scene.focused(), Some(&first[2]));
+    check_hierarchy(&scene);
+    Ok(())
+}
+
+#[test]
 fn full_declarations_reuse_order_and_identities_without_retaining_metadata() {
     use semantics::SemanticProperties;
 

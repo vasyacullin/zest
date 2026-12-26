@@ -88,6 +88,38 @@ fn declarations(keys: &[String], samples: usize) -> Result<(), zest_core::Reconc
     Ok(())
 }
 
+fn shifted_rows(keys: &[String], samples: usize) -> Result<(), zest_core::ReconcileError> {
+    let mut scene = Scene::default();
+    let declare = |ui: &mut zest_core::Ui, offset: usize| {
+        ui.container_ref("list", |ui| {
+            for key in &keys[offset..offset + keys.len() - 1] {
+                ui.container_ref(key, |ui| {
+                    black_box(ui.button_ref("select", key));
+                });
+            }
+        });
+    };
+    scene.update(|ui| declare(ui, 0))?;
+    scene.update(|ui| declare(ui, 1))?;
+    let mut total = Stats::default();
+    for n in 0..samples {
+        let region = Region::new(ALLOCATOR);
+        let mut ui = scene.begin_update();
+        declare(&mut ui, n % 2);
+        let delta = region.change();
+        // Only the incoming row and button need a key, path and identity.
+        // The commit also rebuilds the hierarchy, outside this region.
+        assert!(delta.allocations <= 6);
+        assert_eq!(delta.reallocations, 0);
+        total.allocations += delta.allocations;
+        total.bytes_allocated += delta.bytes_allocated;
+        let stats = scene.commit(ui)?;
+        assert_eq!((stats.created, stats.removed), (2, 2));
+    }
+    report("Declare rows shifted by one", total, samples);
+    Ok(())
+}
+
 fn projection(keys: &[String], samples: usize) -> Result<(), Box<dyn std::error::Error>> {
     use zest_core::geometry::{Point, Size};
     use zest_layout::{LayoutTree, Length, Style};
@@ -406,6 +438,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let keys: Vec<_> = (0..256).map(|index| format!("slot-{index}")).collect();
     println!("Mean per pass, {} controls, {samples} samples", keys.len());
     declarations(&keys, samples)?;
+    shifted_rows(&keys, samples)?;
     commands(samples)?;
     projection(&keys, samples)?;
     pointer_motion(samples)?;

@@ -83,6 +83,9 @@ pub(super) struct Previous {
     // One byte per entry in a separate buffer avoids padding the identity table.
     // A failed validation discards this plan without mutating the scene.
     changes: Vec<Option<Change>>,
+    // Next candidate and lookahead for out-of-order ID reuse. This hint
+    // never participates in validation or the committed scene.
+    shift: Option<(usize, usize)>,
 }
 
 impl Previous {
@@ -90,28 +93,66 @@ impl Previous {
         self.entries.get(index)?.0.upgrade().map(WidgetId)
     }
 
-    pub(super) fn scope(&self, index: usize, depth: usize, key: &str) -> Segment {
-        if let Some(next) = self.get(index)
-            && let Some(Segment::Scope(old)) = next.0.path.get(depth)
-            && old.as_ref() == key
-        {
-            return Segment::Scope(Arc::clone(old));
+    // A scrolled list usually keeps a contiguous run at a new offset.
+    // Try the next old item without consuming it on insertion. An ID scope
+    // only peeks at the item, a declaration advances past it.
+    //
+    // Successful scans move through at most N entries in total. Halving
+    // the lookahead on each miss bounds failed scans by N + N/2 + ...,
+    // plus a constant per call, even when every key changes.
+    #[cold]
+    fn shifted<T>(
+        &mut self,
+        index: usize,
+        advance: bool,
+        reuse: impl Fn(WidgetId) -> Option<T>,
+    ) -> Option<T> {
+        if self.entries.is_empty() {
+            return None;
         }
-        Segment::Scope(key.into())
+        let (start, ahead) = self.shift.unwrap_or((index, self.entries.len()));
+        let end = (start + ahead + 1).min(self.entries.len());
+        for pos in start..end {
+            if pos != index
+                && let Some(item) = self.get(pos).and_then(&reuse)
+            {
+                self.shift = Some((pos + usize::from(advance), ahead));
+                return Some(item);
+            }
+        }
+        self.shift = Some((start, (ahead / 2).max(1)));
+        None
+    }
+
+    pub(super) fn scope(&mut self, index: usize, depth: usize, key: &str) -> Segment {
+        let scope = |id: WidgetId| {
+            let Segment::Scope(old) = id.0.path.get(depth)? else {
+                return None;
+            };
+            (old.as_ref() == key).then(|| Segment::Scope(Arc::clone(old)))
+        };
+        self.get(index)
+            .and_then(scope)
+            .or_else(|| self.shifted(index, false, scope))
+            .unwrap_or_else(|| Segment::Scope(key.into()))
     }
 
     pub(super) fn identity(
-        &self,
+        &mut self,
         index: usize,
         path: &[Segment],
         kind: NodeKind,
         key: &str,
     ) -> Option<WidgetId> {
-        let id = self.get(index)?;
-        let (Segment::Node(old_kind, old_key), parent) = id.0.path.split_last()? else {
-            return None;
+        let identity = |id: WidgetId| {
+            let (Segment::Node(old_kind, old_key), parent) = id.0.path.split_last()? else {
+                return None;
+            };
+            (*old_kind == kind && old_key.as_ref() == key && parent == path).then_some(id)
         };
-        (*old_kind == kind && old_key.as_ref() == key && parent == path).then_some(id)
+        self.get(index)
+            .and_then(identity)
+            .or_else(|| self.shifted(index, true, identity))
     }
 
     // The last successful declaration proves uniqueness only when all
@@ -181,6 +222,7 @@ impl Scene {
         ui.parent = None;
         ui.order = 0;
         ui.previous.revision = Some(self.structure_revision());
+        ui.previous.shift = None;
         self.reusable = ui;
     }
 
