@@ -167,6 +167,68 @@ fn full_declarations_reuse_order_and_identities_without_retaining_metadata() {
 }
 
 #[test]
+fn sparse_updates_dirty_only_changed_labels_including_overlays() -> Result<(), ReconcileError> {
+    use semantics::{SemanticProperties, SemanticRole, SemanticValue};
+
+    let mut scene = Scene::default();
+    let declare = |first, mixed, last| {
+        move |ui: &mut Ui| {
+            ui.overlay("menu", |ui| ui.button("close", last));
+            ui.button_ref("a", first);
+            ui.button("b", "Stable");
+            let choice = ui.leaf_ref(SemanticRole::Checkbox, "c", "All");
+            if mixed {
+                assert!(ui.set_semantics(
+                    &choice,
+                    SemanticProperties::default().value(SemanticValue::Mixed)
+                ));
+            }
+            ui.button_ref("d", "Stable");
+        }
+    };
+    scene.update(declare("A", false, "Close"))?;
+    let roots = scene.roots().to_vec();
+    let revision = scene.structure_revision();
+    for (first, mixed, last, updates, dirty) in [
+        ("Änderung", false, "Close", 1, &[0][..]),
+        ("Änderung", true, "Close", 1, &[]),
+        ("Änderung", true, "完了", 1, &[4]),
+        ("A", true, "Close", 2, &[0, 4]),
+        ("A", false, "Close", 1, &[]),
+    ] {
+        scene.clear_paint_invalidation();
+        let stats = scene.update(declare(first, mixed, last))?;
+        assert_eq!(
+            stats,
+            UpdateStats {
+                updated: updates,
+                ..Default::default()
+            }
+        );
+        assert_eq!(scene.structure_revision(), revision);
+        assert_eq!(scene.label(&roots[0]), Some(first));
+        assert_eq!(scene.label(&roots[4]), Some(last));
+        assert_eq!(
+            scene.semantic_snapshot().node(&roots[2]).unwrap().value,
+            mixed.then_some(SemanticValue::Mixed)
+        );
+        for (i, id) in roots.iter().enumerate() {
+            assert_eq!(scene.state(id).unwrap().paint_dirty(), dirty.contains(&i));
+        }
+        assert!(scene.reusable.declarations.is_empty());
+        assert!(scene.reusable.overlays.is_empty());
+        assert!(scene.reusable.labels.is_empty());
+        scene.clear_paint_invalidation();
+        assert_eq!(
+            scene.update(declare(first, mixed, last))?,
+            UpdateStats::default()
+        );
+        assert!(!scene.needs_paint());
+    }
+    Ok(())
+}
+
+#[test]
 fn duplicate_at_the_end_of_a_warm_update_rolls_back_the_whole_declaration() {
     let mut scene = Scene::default();
     scene

@@ -10,12 +10,19 @@ use zest_core::{Scene, Ui, UpdateStats, WidgetId};
 enum Scenario {
     Unchanged,
     Borrowed,
+    BorrowedOneLabel,
     Reorder,
     OneLabel,
     InsertRemove,
 }
 
 fn declare(ui: &mut Ui, keys: &[String], scenario: Scenario, alternate: bool) -> WidgetId {
+    let borrowed = matches!(scenario, Scenario::Borrowed | Scenario::BorrowedOneLabel);
+    let change_index = match scenario {
+        Scenario::OneLabel => Some(0),
+        Scenario::BorrowedOneLabel => Some(keys.len() / 2),
+        _ => None,
+    };
     let mut retained = None;
     let build = |ui: &mut Ui| {
         for index in 0..keys.len() {
@@ -24,13 +31,13 @@ fn declare(ui: &mut Ui, keys: &[String], scenario: Scenario, alternate: bool) ->
             } else {
                 index
             };
-            let label = if matches!(scenario, Scenario::OneLabel) && alternate && index == 0 {
+            let label = if alternate && change_index == Some(index) {
                 "Changed"
             } else {
                 "Item"
             };
             let key = keys[index].as_str();
-            let id = if matches!(scenario, Scenario::Borrowed) {
+            let id = if borrowed {
                 ui.button_ref(key, label)
             } else {
                 ui.button(key, label)
@@ -43,7 +50,7 @@ fn declare(ui: &mut Ui, keys: &[String], scenario: Scenario, alternate: bool) ->
             ui.button("extra", "Extra");
         }
     };
-    if matches!(scenario, Scenario::Borrowed) {
+    if borrowed {
         ui.container_ref("list", build);
     } else {
         ui.container("list", build);
@@ -58,7 +65,7 @@ fn expected(scenario: Scenario, alternate: bool, nodes: usize) -> UpdateStats {
             updated: nodes - nodes % 2,
             ..UpdateStats::default()
         },
-        Scenario::OneLabel => UpdateStats {
+        Scenario::OneLabel | Scenario::BorrowedOneLabel => UpdateStats {
             updated: 1,
             ..UpdateStats::default()
         },
@@ -218,6 +225,7 @@ fn main() {
         for scenario in [
             Scenario::Unchanged,
             Scenario::Borrowed,
+            Scenario::BorrowedOneLabel,
             Scenario::Reorder,
             Scenario::OneLabel,
             Scenario::InsertRemove,

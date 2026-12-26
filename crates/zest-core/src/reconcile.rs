@@ -37,7 +37,26 @@ impl Label {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Change {
+    Metadata,
+    Label,
+    Position,
+}
+
 impl Node<Label> {
+    fn change(&self, previous: &Node, labels: &str) -> Option<Change> {
+        if self.parent != previous.parent || self.metadata.order() != previous.metadata.order() {
+            Some(Change::Position)
+        } else if self.label.text(labels) != previous.label {
+            Some(Change::Label)
+        } else if self.metadata != previous.metadata {
+            Some(Change::Metadata)
+        } else {
+            None
+        }
+    }
+
     fn into_stored(self, buffer: &str, mut storage: String) -> Node {
         let label = match self.label {
             Label::Owned(text) => text,
@@ -61,6 +80,9 @@ impl Node<Label> {
 pub(super) struct Previous {
     revision: Option<StructureRevision>,
     entries: Vec<(Weak<Identity>, Entity)>,
+    // One byte per entry in a separate buffer avoids padding the identity table.
+    // A failed validation discards this plan without mutating the scene.
+    changes: Vec<Option<Change>>,
 }
 
 impl Previous {
@@ -92,48 +114,63 @@ impl Previous {
         (*old_kind == kind && old_key.as_ref() == key && parent == path).then_some(id)
     }
 
-    fn matches(&self, scene: &Scene, declarations: &[Declaration]) -> bool {
-        // Comparing only counts, digests or sibling positions could let a
-        // duplicate slip through. Exact, ordered equality with a validated
-        // full declaration proves uniqueness before any label is updated.
-        self.revision == Some(scene.structure_revision())
-            && self.entries.len() == declarations.len()
-            && self
-                .entries
-                .iter()
-                .zip(declarations)
-                .all(|((id, entity), d)| {
-                    (std::ptr::eq(id.as_ptr(), Arc::as_ptr(&d.id.0))
-                        || id.upgrade().is_some_and(|old| WidgetId(old) == d.id))
-                        && scene.world.get::<Node>(*entity).is_some_and(|old| {
-                            old.parent == d.node.parent
-                                && old.metadata.order() == d.node.metadata.order()
-                        })
-                })
+    // The last successful declaration proves uniqueness only when all
+    // identities and positions still agree. Verify the full sequence before
+    // allowing any mutation. Keep the first and last changed positions
+    // while each ECS node is already in hand.
+    fn plan_changes(
+        &mut self,
+        scene: &Scene,
+        declarations: &[Declaration],
+        labels: &str,
+    ) -> Option<std::ops::Range<usize>> {
+        if self.revision != Some(scene.structure_revision())
+            || self.entries.len() != declarations.len()
+            || self.changes.len() != declarations.len()
+        {
+            return None;
+        }
+        let mut range = 0..0;
+        let entries = self.entries.iter().zip(declarations).zip(&mut self.changes);
+        for (index, (((id, entity), d), change)) in entries.enumerate() {
+            if !std::ptr::eq(id.as_ptr(), Arc::as_ptr(&d.id.0)) && WidgetId(id.upgrade()?) != d.id {
+                return None;
+            }
+            let old = scene.world.get::<Node>(*entity)?;
+            *change = d.node.change(old, labels);
+            if *change == Some(Change::Position) {
+                return None;
+            }
+            if change.is_some() {
+                if range.is_empty() {
+                    range.start = index;
+                }
+                range.end = index + 1;
+            }
+        }
+        Some(range)
     }
 }
 
 impl Scene {
-    fn replace_node(&mut self, entity: Entity, node: Node<Label>, labels: &str) -> bool {
-        let Some(previous) = self.world.get::<Node>(entity) else {
+    fn apply_change(
+        &mut self,
+        entity: Entity,
+        node: Node<Label>,
+        labels: &str,
+        change: Change,
+    ) -> bool {
+        let Some(mut current) = self.world.get_mut::<Node>(entity) else {
             return false;
         };
-        let paint_changed = previous.label != node.label.text(labels)
-            || previous.parent != node.parent
-            || previous.metadata.order() != node.metadata.order();
-        if !paint_changed && previous.metadata == node.metadata {
-            return false;
-        }
-        if let Some(mut current) = self.world.get_mut::<Node>(entity) {
-            if paint_changed {
-                let storage = std::mem::take(&mut current.label);
-                *current = node.into_stored(labels, storage);
-            } else {
-                current.metadata = node.metadata;
+        if change == Change::Metadata {
+            current.metadata = node.metadata;
+        } else {
+            let storage = std::mem::take(&mut current.label);
+            *current = node.into_stored(labels, storage);
+            if let Some(mut state) = self.world.get_mut::<WidgetState>(entity) {
+                self.paint.mark(entity, &mut state);
             }
-        }
-        if paint_changed && let Some(mut state) = self.world.get_mut::<WidgetState>(entity) {
-            self.paint.mark(entity, &mut state);
         }
         true
     }
@@ -159,10 +196,19 @@ impl Scene {
             }
             ui.declarations.push(declaration);
         }
-        if scope.is_none() && ui.previous.matches(self, &ui.declarations) {
+        if scope.is_none()
+            && let Some(changes) = ui.previous.plan_changes(self, &ui.declarations, &ui.labels)
+        {
             let mut stats = UpdateStats::default();
-            for ((_, entity), d) in ui.previous.entries.iter().zip(ui.declarations.drain(..)) {
-                stats.updated += usize::from(self.replace_node(*entity, d.node, &ui.labels));
+            // Draining the whole buffer also drops the untouched ends, even
+            // when the range is empty. Keep its capacity for the next frame.
+            let start = changes.start;
+            for (index, d) in changes.zip(ui.declarations.drain(..).skip(start)) {
+                if let Some(change) = ui.previous.changes[index] {
+                    let entity = ui.previous.entries[index].1;
+                    stats.updated +=
+                        usize::from(self.apply_change(entity, d.node, &ui.labels, change));
+                }
             }
             self.recycle(ui);
             self.reconcile_modals();
@@ -231,6 +277,7 @@ impl Scene {
         if full {
             ui.previous.entries.clear();
             ui.previous.entries.reserve(ui.declarations.len());
+            ui.previous.changes.resize(ui.declarations.len(), None);
         }
         for Declaration { id, node } in ui.declarations.drain(..) {
             if let Some((canonical, &entity)) = self.entities.get_key_value(&id) {
@@ -239,7 +286,12 @@ impl Scene {
                         .entries
                         .push((Arc::downgrade(&canonical.0), entity));
                 }
-                stats.updated += usize::from(self.replace_node(entity, node, &ui.labels));
+                if let Some(previous) = self.world.get::<Node>(entity)
+                    && let Some(change) = node.change(previous, &ui.labels)
+                {
+                    stats.updated +=
+                        usize::from(self.apply_change(entity, node, &ui.labels, change));
+                }
             } else {
                 let mut state = WidgetState(WidgetState::PAINT_DIRTY);
                 if node
@@ -294,4 +346,45 @@ impl Scene {
         self.reconcile_modals();
         Ok(stats)
     }
+}
+
+#[test]
+fn stable_ranges_cover_only_the_span_between_changes() -> Result<(), ReconcileError> {
+    use semantics::SemanticProperties;
+
+    let mut scene = Scene::default();
+    scene.update(|ui| {
+        for key in ["a", "b", "c", "d"] {
+            ui.button_ref(key, key);
+        }
+    })?;
+    let mut ui = scene.begin_update();
+    let changed = |ui: &mut Ui| {
+        ui.previous
+            .plan_changes(&scene, &ui.declarations, &ui.labels)
+    };
+    assert_eq!(changed(&mut ui), None);
+    ui.button_ref("a", "a");
+    ui.button("b", "b");
+    let third = ui.button_ref("c", "c");
+    ui.button_ref("d", "d");
+    assert_eq!(changed(&mut ui), Some(0..0));
+    assert!(ui.set_semantics(&third, SemanticProperties::default().named("Third")));
+    assert_eq!(changed(&mut ui), Some(2..3));
+    ui.declarations[0].node.label = Label::Owned("First".into());
+    assert_eq!(changed(&mut ui), Some(0..3));
+    ui.declarations[3].node.label = Label::Owned("Last".into());
+    assert_eq!(changed(&mut ui), Some(0..4));
+    assert_eq!(
+        ui.previous.changes,
+        [
+            Some(Change::Label),
+            None,
+            Some(Change::Metadata),
+            Some(Change::Label)
+        ]
+    );
+    ui.declarations.swap(2, 3);
+    assert_eq!(changed(&mut ui), None);
+    Ok(())
 }

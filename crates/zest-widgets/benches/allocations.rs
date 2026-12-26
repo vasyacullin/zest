@@ -35,24 +35,43 @@ fn report(name: &str, total: Stats, samples: usize) {
 
 fn declarations(keys: &[String], samples: usize) -> Result<(), zest_core::ReconcileError> {
     let mut scene = Scene::default();
-    let declare = |ui: &mut zest_core::Ui| {
+    let declare = |ui: &mut zest_core::Ui, middle: &str| {
         ui.container_ref("list", |ui| {
-            for key in keys {
-                black_box(ui.button_ref(key, "Item"));
+            for (index, key) in keys.iter().enumerate() {
+                let label = if index == keys.len() / 2 {
+                    middle
+                } else {
+                    "Item"
+                };
+                black_box(ui.button_ref(key, label));
             }
         });
     };
-    scene.update(declare)?;
-    scene.update(declare)?;
+    let stable = |ui: &mut zest_core::Ui| declare(ui, "Item");
+    scene.update(stable)?;
+    scene.update(stable)?;
     let region = Region::new(ALLOCATOR);
     for _ in 0..samples {
-        assert_eq!(scene.update(declare)?, UpdateStats::default());
+        assert_eq!(scene.update(stable)?, UpdateStats::default());
     }
     let total = region.change();
     report("Borrowed declarations", total, samples);
     assert_eq!((total.allocations, total.reallocations), (0, 0));
 
     scene.clear_paint_invalidation();
+    scene.update(|ui| declare(ui, "Changed"))?;
+    scene.clear_paint_invalidation();
+    let region = Region::new(ALLOCATOR);
+    for n in 0..samples {
+        let middle = if n % 2 == 0 { "Item" } else { "Changed" };
+        assert_eq!(scene.update(|ui| declare(ui, middle))?.updated, 1);
+        assert!(scene.needs_paint());
+        scene.clear_paint_invalidation();
+    }
+    let total = region.change();
+    report("Change one borrowed label", total, samples);
+    assert_eq!((total.allocations, total.reallocations), (0, 0));
+
     let id = scene.roots()[0].clone();
     assert!(scene.invalidate_paint(&id));
     scene.clear_paint_invalidation();
