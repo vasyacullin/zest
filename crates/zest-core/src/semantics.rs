@@ -195,54 +195,6 @@ impl SemanticProperties {
         self
     }
 }
-// The common checkbox states live directly in the declaration and the
-// retained node. Only controls with additional metadata need a box.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(super) enum Properties {
-    #[default]
-    Empty,
-    Checked(bool),
-    Mixed,
-    Selected(bool),
-    Expanded(bool),
-    Full(Box<SemanticProperties>),
-}
-
-impl From<SemanticProperties> for Properties {
-    fn from(properties: SemanticProperties) -> Self {
-        if let SemanticProperties {
-            name: None,
-            description: None,
-            test_id: None,
-            value,
-        } = &properties
-        {
-            match value {
-                None => return Self::Empty,
-                Some(SemanticValue::Checked(on)) => return Self::Checked(*on),
-                Some(SemanticValue::Mixed) => return Self::Mixed,
-                Some(SemanticValue::Selected(on)) => return Self::Selected(*on),
-                Some(SemanticValue::Expanded(on)) => return Self::Expanded(*on),
-                _ => {}
-            }
-        }
-        Self::Full(Box::new(properties))
-    }
-}
-
-impl Properties {
-    fn snapshot(&self) -> SemanticProperties {
-        let value = match self {
-            Self::Empty => return SemanticProperties::default(),
-            Self::Checked(on) => SemanticValue::Checked(*on),
-            Self::Mixed => SemanticValue::Mixed,
-            Self::Selected(on) => SemanticValue::Selected(*on),
-            Self::Expanded(on) => SemanticValue::Expanded(*on),
-            Self::Full(properties) => return (**properties).clone(),
-        };
-        SemanticProperties::default().value(value)
-    }
-}
 
 /// Interaction state captured when the semantic snapshot was taken.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -498,7 +450,7 @@ impl Scene {
             let children = self.children(&id).unwrap().to_vec();
             pending.extend(children.iter().rev().cloned());
             let state = self.state(&id).unwrap();
-            let properties = node.semantics.snapshot();
+            let properties = node.metadata.snapshot();
             index.insert(id.clone(), nodes.len());
             entities.push(entity);
             nodes.push(SemanticNode {

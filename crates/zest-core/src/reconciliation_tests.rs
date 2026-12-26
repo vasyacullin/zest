@@ -56,6 +56,46 @@ fn structure_revision_tracks_order_across_full_and_partial_updates() {
 }
 
 #[test]
+fn overlay_order_survives_inline_and_detailed_values() -> Result<(), ReconcileError> {
+    use semantics::{SemanticProperties, SemanticRole, SemanticValue};
+
+    let mut scene = Scene::default();
+    let mut focused = None;
+    for (count, detailed) in [(1, false), (4, true), (0, true), (0, false), (2, false)] {
+        let declare = |ui: &mut Ui| {
+            let choice = ui.overlay("tools", |ui| {
+                let choice = ui.leaf_ref(SemanticRole::Checkbox, "all", "All");
+                ui.button_ref("cancel", "Cancel");
+                choice
+            });
+            let mut properties = SemanticProperties::default().value(SemanticValue::Mixed);
+            if detailed {
+                properties = properties.test_id("group");
+            }
+            assert!(ui.set_semantics(&choice, properties));
+            for i in 0..count {
+                ui.button(i.to_string(), "Page");
+            }
+        };
+        scene.update(declare)?;
+        assert_eq!(scene.update(declare)?, UpdateStats::default());
+        check_hierarchy(&scene);
+        let id = scene.roots()[count].clone();
+        if focused.is_none() {
+            assert!(scene.focus(&id));
+            focused = Some(id.clone());
+        }
+        assert_eq!(scene.focused(), focused.as_ref());
+        let snapshot = scene.semantic_snapshot();
+        let item = snapshot.node(&id).unwrap();
+        assert_eq!(item.value, Some(SemanticValue::Mixed));
+        assert_eq!(item.test_id.as_deref(), detailed.then_some("group"));
+        assert_eq!(scene.label(&scene.roots()[count + 1]), Some("Cancel"));
+    }
+    Ok(())
+}
+
+#[test]
 fn full_declarations_reuse_order_and_identities_without_retaining_metadata() {
     use semantics::SemanticProperties;
 
@@ -236,7 +276,7 @@ fn check_hierarchy(scene: &Scene) {
             assert!(visited.insert(id.clone()), "each node occurs exactly once");
             let node = scene.world.get::<Node>(scene.entities[id]).unwrap();
             assert_eq!(node.parent, parent);
-            assert_eq!(node.order, order);
+            assert_eq!(node.metadata.order(), order);
             if id.kind() == NodeKind::Container {
                 assert!(scene.children.contains_key(&Some(id.clone())));
                 pending.push(Some(id.clone()));

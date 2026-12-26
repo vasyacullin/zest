@@ -7,6 +7,7 @@ mod focus;
 pub mod frame_trace;
 pub mod geometry;
 pub mod input;
+mod metadata;
 mod modal;
 mod paint_invalidation;
 mod reconcile;
@@ -185,8 +186,7 @@ impl WidgetState {
 struct Node<L = String> {
     label: L,
     parent: Option<WidgetId>,
-    order: usize,
-    semantics: semantics::Properties,
+    metadata: metadata::Metadata,
 }
 struct Declaration {
     id: WidgetId,
@@ -382,7 +382,7 @@ impl Ui {
         else {
             return false;
         };
-        declaration.node.semantics = properties.into();
+        declaration.node.metadata.set_properties(properties);
         true
     }
     fn declare(&mut self, kind: NodeKind, key: &str, label: Cow<'_, str>) -> WidgetId {
@@ -395,8 +395,7 @@ impl Ui {
             node: Node {
                 label: reconcile::Label::stage(&mut self.labels, label),
                 parent: self.parent.clone(),
-                order: self.order,
-                semantics: semantics::Properties::Empty,
+                metadata: metadata::Metadata::new(self.order),
             },
         });
         self.order += 1;

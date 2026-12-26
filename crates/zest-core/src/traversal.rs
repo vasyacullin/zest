@@ -42,8 +42,9 @@ impl Scene {
             let siblings = self.children.get(&group.parent)?;
             // Replacing a builder inside a container can restart its ordinal
             // counter. Never resume at the same group in that case.
-            let position = if siblings.get(group.order) == Some(parent) {
-                group.order
+            let order = group.metadata.order();
+            let position = if siblings.get(order) == Some(parent) {
+                order
             } else {
                 siblings.iter().position(|sibling| sibling == parent)?
             };

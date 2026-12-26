@@ -49,8 +49,7 @@ impl Node<Label> {
         Node {
             label,
             parent: self.parent,
-            order: self.order,
-            semantics: self.semantics,
+            metadata: self.metadata,
         }
     }
 }
@@ -107,7 +106,8 @@ impl Previous {
                     (std::ptr::eq(id.as_ptr(), Arc::as_ptr(&d.id.0))
                         || id.upgrade().is_some_and(|old| WidgetId(old) == d.id))
                         && scene.world.get::<Node>(*entity).is_some_and(|old| {
-                            old.parent == d.node.parent && old.order == d.node.order
+                            old.parent == d.node.parent
+                                && old.metadata.order() == d.node.metadata.order()
                         })
                 })
     }
@@ -120,8 +120,8 @@ impl Scene {
         };
         let paint_changed = previous.label != node.label.text(labels)
             || previous.parent != node.parent
-            || previous.order != node.order;
-        if !paint_changed && previous.semantics == node.semantics {
+            || previous.metadata.order() != node.metadata.order();
+        if !paint_changed && previous.metadata == node.metadata {
             return false;
         }
         if let Some(mut current) = self.world.get_mut::<Node>(entity) {
@@ -129,7 +129,7 @@ impl Scene {
                 let storage = std::mem::take(&mut current.label);
                 *current = node.into_stored(labels, storage);
             } else {
-                current.semantics = node.semantics;
+                current.metadata = node.metadata;
             }
         }
         if paint_changed && let Some(mut state) = self.world.get_mut::<WidgetState>(entity) {
@@ -154,7 +154,7 @@ impl Scene {
     ) -> Result<UpdateStats, ReconcileError> {
         for mut declaration in ui.overlays.drain(..) {
             if declaration.node.parent.is_none() {
-                declaration.node.order = ui.order;
+                declaration.node.metadata.set_order(ui.order);
                 ui.order += 1;
             }
             ui.declarations.push(declaration);
